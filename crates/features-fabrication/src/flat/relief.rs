@@ -12,7 +12,7 @@
 //!
 //! Deviations: none (no upstream counterpart). No recursion.
 
-use super::{KernelResult as Result, P2, SolidError, Vec3, det};
+use super::{KernelResult as Result, P2, SolidError, Vec3};
 use crate::dogbone::{self, Options, Skip};
 
 const OP: &str = "flat::relief";
@@ -118,6 +118,7 @@ mod tests {
 
     use super::*;
     use crate::dogbone::{Side, Style};
+    use crate::flat::det;
 
     const R: f64 = 1.5;
 
