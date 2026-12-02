@@ -431,7 +431,6 @@ fn nearest_end(pieces: &[Ring], p: P2, tol: f64) -> Option<(usize, bool)> {
 mod tests {
     use super::*;
     use crate::flat::api_primitives::{create_box, create_cylinder, create_sphere, create_torus};
-    use solidcore::boolean::api_brep::boolean_difference;
     use solidcore::curve::curve::CurveKind;
     use std::f64::consts::PI;
 
@@ -590,17 +589,20 @@ mod tests {
 
     #[test]
     fn a_hollow_box_has_a_hole() {
-        let mut k = Kernel::default();
-        let outer = create_box(&mut k, Point3::ZERO, 50.0, 50.0, 50.0).unwrap();
-        let inner = create_box(&mut k, Point3::new(10.0, 10.0, 10.0), 30.0, 30.0, 30.0).unwrap();
-        let mut b = boolean_difference(&mut k, outer, inner).unwrap();
-        let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
-        let r = s.section(Axis::Z, 25.0).unwrap();
+        let outer = solidcore_ops::make_box([0.0; 3], [50.0; 3]).unwrap();
+        let inner = solidcore_ops::make_box([10.0; 3], [30.0; 3]).unwrap();
+        let b = solidcore_ops::boolean::boolean(outer, inner, solidcore_ops::BooleanOp::Difference).unwrap().unwrap();
+        let (r, solid) = solidcore_ops::session::with_body("test_hollow_box", &b, |k, b| {
+            let mut s = BrepSection::new(k, b, CHORD).unwrap();
+            // through the cavity, then below it
+            Ok(Some((s.section(Axis::Z, 25.0).unwrap(), s.section(Axis::Z, 5.0).unwrap())))
+        })
+        .unwrap()
+        .unwrap();
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].holes.len(), 1);
         assert!(close(region::area(&r), 2500.0 - 900.0, 1e-6));
         // below the cavity: solid
-        let solid = s.section(Axis::Z, 5.0).unwrap();
         assert!(close(region::area(&solid), 2500.0, 1e-6));
     }
 
