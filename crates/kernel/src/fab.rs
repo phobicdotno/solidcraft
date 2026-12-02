@@ -1,9 +1,10 @@
 //! Slice for Laser / CNC: a body cut into flat parts for sheet stock and those parts packed onto
-//! sheets, through solidcore's recipe ([`solidcore_ops::fab`]). Nothing here computes geometry;
-//! every call into solidcore runs under [`crate::guard`].
+//! sheets, through the fabrication crate's recipe ([`solidcraft_features_fabrication::ops::fab`]).
+//! Nothing here computes geometry; every call into solidcore runs under [`crate::guard`].
 
-use solidcore_ops::fab::Sheet;
-pub use solidcore_ops::fab::{
+use solidcraft_features_fabrication::ops::fab as ops_fab;
+use solidcraft_features_fabrication::ops::fab::Sheet;
+pub use solidcraft_features_fabrication::ops::fab::{
     Axis, DEFAULT_KERF, DEFAULT_SETTINGS, DEFAULT_SHEETS, DEFAULT_TOOL_DIAMETER, FabResult, FabSettings, FlatError, Frame, Loose, MAX_DOWELS,
     MAX_SLICES, Machine, PartKind, Shape, SheetSettings, Style, Warning,
 };
@@ -25,14 +26,14 @@ use crate::{Body, KernelError, Result};
 pub fn slice_body(body: &Body, settings: &FabSettings) -> Result<std::result::Result<FabResult, FlatError>> {
     if let Some((points, triangles)) = body.packed_triangle_mesh() {
         return crate::guard("slice for laser / CNC", || {
-            solidcore_ops::fab::slice_mesh(&points, triangles, settings).map_err(|e| KernelError::Failed(format!("slicing the mesh body: {e}")))
+            ops_fab::slice_mesh(&points, triangles, settings).map_err(|e| KernelError::Failed(format!("slicing the mesh body: {e}")))
         });
     }
     body.require_brep("Slice for Laser / CNC")?;
     crate::guard("slice for laser / CNC", || {
         let form = body.ops_body().ok_or_else(|| KernelError::Failed("slicing: the kernel cannot take this body".into()))?;
         let (ops_body, _) = &*form;
-        solidcore_ops::fab::slice_body(ops_body, settings).map_err(|e| KernelError::Failed(format!("slicing the body: {e}")))
+        ops_fab::slice_body(ops_body, settings).map_err(|e| KernelError::Failed(format!("slicing the body: {e}")))
     })
 }
 
@@ -40,18 +41,18 @@ pub fn slice_body(body: &Body, settings: &FabSettings) -> Result<std::result::Re
 /// error when the kernel fails, the inner one when the packing refuses (a part that fits on no
 /// sheet).
 pub fn layout_sheets(result: &FabResult, sheets: &SheetSettings) -> Result<std::result::Result<Vec<Sheet>, FlatError>> {
-    crate::guard("packing parts onto sheets", || Ok(solidcore_ops::fab::layout_sheets(result, sheets)))
+    crate::guard("packing parts onto sheets", || Ok(ops_fab::layout_sheets(result, sheets)))
 }
 
 /// The area of a part's material (mm²).
 pub fn part_area(shape: &Shape) -> Result<f64> {
-    crate::guard("the area of a flat part", || Ok(solidcore_ops::fab::part_area(shape)))
+    crate::guard("the area of a flat part", || Ok(ops_fab::part_area(shape)))
 }
 
 /// The width and height `[w, h]` of a part's outline in its own frame (mm), `None` without
 /// points.
 pub fn part_size(shape: &Shape) -> Result<Option<[f64; 2]>> {
-    crate::guard("the size of a flat part", || Ok(solidcore_ops::fab::part_size(shape)))
+    crate::guard("the size of a flat part", || Ok(ops_fab::part_size(shape)))
 }
 
 /// The mesh of a flat part `thickness` thick, its `rings` (outer first, then holes, in the part's
