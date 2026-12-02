@@ -28,10 +28,10 @@
 use crate::flat::region;
 use std::collections::VecDeque;
 
-use crate::flat::section::{drop_repeats, near, nudge, sorted_coords, MAX_SECTION_SAMPLES};
-use crate::flat::slice::{Axis, Sectioner, Warning, MAX_LENGTH, MESH_GAP_LIMIT};
-use crate::flat::{FlatError, FlatResult, Region, Ring, P2};
-use solidcore::math::det;
+use super::det;
+use crate::flat::section::{MAX_SECTION_SAMPLES, drop_repeats, near, nudge, sorted_coords};
+use crate::flat::slice::{Axis, MAX_LENGTH, MESH_GAP_LIMIT, Sectioner, Warning};
+use crate::flat::{FlatError, FlatResult, P2, Region, Ring};
 
 /// How close (mm) two points of a ring must be to repeat each other (the B-rep sectioner's):
 /// the zero-length segments of a plane through a vertex.
@@ -167,26 +167,11 @@ impl Buckets {
     fn new(points: &[[f64; 3]], triangles: &[[usize; 3]], i: usize, lo: f64, hi: f64) -> Self {
         let n = triangles.len();
         let root = n.isqrt();
-        let want = if root.saturating_mul(root) < n {
-            root + 1
-        } else {
-            root
-        }
-        .clamp(1, MAX_SLABS);
+        let want = if root.saturating_mul(root) < n { root + 1 } else { root }.clamp(1, MAX_SLABS);
         let width = (hi - lo) / want as f64;
         // a mesh flat along the axis (or empty) gets one slab
-        let (count, width) = if width > 0.0 && width.is_finite() {
-            (want, width)
-        } else {
-            (1, 1.0)
-        };
-        let coord = |v: usize| {
-            points
-                .get(v)
-                .and_then(|p| p.get(i))
-                .copied()
-                .unwrap_or(f64::NAN)
-        };
+        let (count, width) = if width > 0.0 && width.is_finite() { (want, width) } else { (1, 1.0) };
+        let coord = |v: usize| points.get(v).and_then(|p| p.get(i)).copied().unwrap_or(f64::NAN);
         let spans: Vec<[f64; 2]> = triangles
             .iter()
             .map(|t| {
@@ -194,13 +179,7 @@ impl Buckets {
                 [a.min(b).min(c), a.max(b).max(c)]
             })
             .collect();
-        let mut buckets = Buckets {
-            lo,
-            width,
-            count,
-            spans: Vec::new(),
-            slabs: vec![Vec::new(); count],
-        };
+        let mut buckets = Buckets { lo, width, count, spans: Vec::new(), slabs: vec![Vec::new(); count] };
         for (t, &[min, max]) in spans.iter().enumerate() {
             for k in buckets.slab(min)..=buckets.slab(max) {
                 if let Some(slab) = buckets.slabs.get_mut(k) {
@@ -231,16 +210,7 @@ impl Buckets {
     fn query(&self, plane: f64) -> Vec<usize> {
         self.slabs
             .get(self.slab(plane))
-            .map(|slab| {
-                slab.iter()
-                    .copied()
-                    .filter(|&t| {
-                        self.spans
-                            .get(t)
-                            .is_some_and(|&[min, max]| min <= plane && plane <= max)
-                    })
-                    .collect()
-            })
+            .map(|slab| slab.iter().copied().filter(|&t| self.spans.get(t).is_some_and(|&[min, max]| min <= plane && plane <= max)).collect())
             .unwrap_or_default()
     }
 }
@@ -253,28 +223,15 @@ impl MeshSection {
     /// # Errors
     /// [`FlatError::Setting`] for a point that is not a number or a `mesh_gap` that is negative
     /// or not a number; [`FlatError::TooBig`] for more than [`MAX_MESH_TRIANGLES`] triangles.
-    pub fn new(
-        positions: &[[f64; 3]],
-        triangles: &[[u32; 3]],
-        chord: f64,
-        mesh_gap: Option<f64>,
-    ) -> FlatResult<Self> {
+    pub fn new(positions: &[[f64; 3]], triangles: &[[u32; 3]], chord: f64, mesh_gap: Option<f64>) -> FlatResult<Self> {
         if positions.iter().flatten().any(|c| !c.is_finite()) {
-            return Err(FlatError::Setting {
-                name: "mesh points",
-                limit: "numbers (the mesh has a point that is not a number)",
-            });
+            return Err(FlatError::Setting { name: "mesh points", limit: "numbers (the mesh has a point that is not a number)" });
         }
         if mesh_gap.is_some_and(|g| !(0.0..=MAX_LENGTH).contains(&g)) {
-            return Err(FlatError::Setting {
-                name: "mesh_gap",
-                limit: MESH_GAP_LIMIT,
-            });
+            return Err(FlatError::Setting { name: "mesh_gap", limit: MESH_GAP_LIMIT });
         }
         if triangles.len() > MAX_MESH_TRIANGLES {
-            return Err(FlatError::TooBig(
-                "the mesh has more than 20 000 000 triangles",
-            ));
+            return Err(FlatError::TooBig("the mesh has more than 20 000 000 triangles"));
         }
         let (points, weld_id) = weld(positions);
         let mut report = MeshReport::default();
@@ -299,20 +256,11 @@ impl MeshSection {
                 *u = true;
             }
         }
-        let used_points = || {
-            points
-                .iter()
-                .zip(&used)
-                .filter(|(_, u)| **u)
-                .map(|(p, _)| p)
-        };
+        let used_points = || points.iter().zip(&used).filter(|(_, u)| **u).map(|(p, _)| p);
         let bounds = box_of(used_points());
-        let axis_coords =
-            |i: usize| sorted_coords(used_points().filter_map(|p| p.get(i).copied()).collect());
+        let axis_coords = |i: usize| sorted_coords(used_points().filter_map(|p| p.get(i).copied()).collect());
         let sorted = [axis_coords(0), axis_coords(1), axis_coords(2)];
-        let largest = (0..3)
-            .filter_map(|i| Some(bounds.get(i + 3)? - bounds.get(i)?))
-            .fold(0.0_f64, f64::max);
+        let largest = (0..3).filter_map(|i| Some(bounds.get(i + 3)? - bounds.get(i)?)).fold(0.0_f64, f64::max);
         let mesh_gap = mesh_gap.unwrap_or_else(|| MIN_AUTO_GAP.max(AUTO_GAP_SHARE * largest));
         let component = components(points.len(), &kept);
         Ok(MeshSection {
@@ -340,13 +288,7 @@ impl MeshSection {
         let lo = self.bounds.get(i).copied().unwrap_or(f64::NAN);
         let hi = self.bounds.get(i + 3).copied().unwrap_or(f64::NAN);
         let (points, triangles) = (&self.points, &self.triangles);
-        self.buckets
-            .get_mut(i)
-            .map(|b| {
-                b.get_or_insert_with(|| Buckets::new(points, triangles, i, lo, hi))
-                    .query(plane)
-            })
-            .unwrap_or_default()
+        self.buckets.get_mut(i).map(|b| b.get_or_insert_with(|| Buckets::new(points, triangles, i, lo, hi)).query(plane)).unwrap_or_default()
     }
 
     /// What was repaired or found in the mesh.
@@ -426,14 +368,9 @@ impl MeshSection {
             let Some(&[a, b, c]) = self.triangles.get(t) else {
                 continue;
             };
-            let mut ends = [(a, b), (b, c), (c, a)]
-                .into_iter()
-                .filter_map(|(p, q)| crossing(&self.points, i, plane, (u, v), p, q));
+            let mut ends = [(a, b), (b, c), (c, a)].into_iter().filter_map(|(p, q)| crossing(&self.points, i, plane, (u, v), p, q));
             if let (Some(from), Some(to)) = (ends.next(), ends.next()) {
-                out.push(Segment {
-                    ends: [from, to],
-                    triangle: t,
-                });
+                out.push(Segment { ends: [from, to], triangle: t });
             }
         }
         out
@@ -446,12 +383,7 @@ impl MeshSection {
     fn record(&mut self, axis: Axis, at: f64, bridged: Bridged) {
         self.bridged = bridged;
         if bridged.gaps > 0 {
-            self.gap_warnings.push(Warning::GapsClosed {
-                axis,
-                at,
-                gaps: bridged.gaps,
-                widest: bridged.widest,
-            });
+            self.gap_warnings.push(Warning::GapsClosed { axis, at, gaps: bridged.gaps, widest: bridged.widest });
         }
     }
 }
@@ -476,29 +408,17 @@ impl Sectioner for MeshSection {
     /// than [`MAX_SECTION_SAMPLES`] points in the thinned rings.
     fn section(&mut self, axis: Axis, at: f64) -> FlatResult<Region> {
         if !(at.is_finite() && at.abs() < region::KM) {
-            return Err(FlatError::Setting {
-                name: "section position",
-                limit: "finite and less than 1000000 mm from the origin",
-            });
+            return Err(FlatError::Setting { name: "section position", limit: "finite and less than 1000000 mm from the origin" });
         }
         let key = at.to_bits();
-        let hit = self
-            .memo
-            .iter()
-            .find(|m| m.axis == axis && m.at == key)
-            .map(|m| (m.region.clone(), m.bridged));
+        let hit = self.memo.iter().find(|m| m.axis == axis && m.at == key).map(|m| (m.region.clone(), m.bridged));
         if let Some((region, bridged)) = hit {
             self.record(axis, at, bridged);
             return Ok(region);
         }
         let plane = self.nudged(axis, at);
         let mut segments = self.cut(axis, plane);
-        let component = |s: &Segment| {
-            self.component
-                .get(s.triangle)
-                .copied()
-                .unwrap_or(usize::MAX)
-        };
+        let component = |s: &Segment| self.component.get(s.triangle).copied().unwrap_or(usize::MAX);
         // stable: one component keeps the cut order, so its rings are as without components
         segments.sort_by_key(component);
         let mut regions: Vec<Region> = Vec::new();
@@ -506,40 +426,21 @@ impl Sectioner for MeshSection {
         let mut budget = MAX_SECTION_SAMPLES;
         let tol = self.chord * THIN_SHARE;
         for group in segments.chunk_by(|a, b| component(a) == component(b)) {
-            let (rings, b) = chain(group, self.mesh_gap).map_err(|gap| FlatError::MeshOpen {
-                axis,
-                at,
-                gap,
-                limit: self.mesh_gap,
-            })?;
+            let (rings, b) = chain(group, self.mesh_gap).map_err(|gap| FlatError::MeshOpen { axis, at, gap, limit: self.mesh_gap })?;
             bridged.gaps += b.gaps;
             bridged.widest = bridged.widest.max(b.widest);
-            let rings: Vec<Ring> = rings
-                .iter()
-                .map(|r| region::simplify_ring(r, tol))
-                .collect();
+            let rings: Vec<Ring> = rings.iter().map(|r| region::simplify_ring(r, tol)).collect();
             let points: usize = rings.iter().map(Vec::len).sum();
-            budget = budget
-                .checked_sub(points)
-                .ok_or(FlatError::TooBig("section sample points"))?;
+            budget = budget.checked_sub(points).ok_or(FlatError::TooBig("section sample points"))?;
             regions.push(region::from_rings(&rings, true));
         }
-        let united = if regions.len() > 1 {
-            region::union_all(&regions)
-        } else {
-            regions.pop().unwrap_or_default()
-        };
+        let united = if regions.len() > 1 { region::union_all(&regions) } else { regions.pop().unwrap_or_default() };
         let result = region::pieces(&united, MIN_PIECE_AREA);
         self.record(axis, at, bridged);
         if self.memo.len() >= MEMO_SIZE {
             self.memo.pop_front();
         }
-        self.memo.push_back(Memo {
-            axis,
-            at: key,
-            region: result.clone(),
-            bridged,
-        });
+        self.memo.push_back(Memo { axis, at: key, region: result.clone(), bridged });
         Ok(result)
     }
 
@@ -601,12 +502,7 @@ fn chain(segments: &[Segment], mesh_gap: f64) -> Result<(Vec<Ring>, Bridged), f6
             *slot = id;
         }
     }
-    let odd: Vec<(usize, P2)> = nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, segs))| segs.len() & 1 == 1)
-        .map(|(id, (p, _))| (id, *p))
-        .collect();
+    let odd: Vec<(usize, P2)> = nodes.iter().enumerate().filter(|(_, (_, segs))| segs.len() & 1 == 1).map(|(id, (p, _))| (id, *p)).collect();
     let (pairs, bridged) = pair_open_ends(&odd, mesh_gap)?;
     // each pair becomes a straight segment after the cut ones
     for [a, b] in pairs {
@@ -639,12 +535,7 @@ fn chain(segments: &[Segment], mesh_gap: f64) -> Result<(Vec<Ring>, Bridged), f6
             ring.extend(point(at));
         }
         let mut ring = drop_repeats(ring);
-        while ring.len() > 1
-            && ring
-                .first()
-                .zip(ring.last())
-                .is_some_and(|(f, l)| near(*f, *l, REPEAT))
-        {
+        while ring.len() > 1 && ring.first().zip(ring.last()).is_some_and(|(f, l)| near(*f, *l, REPEAT)) {
             ring.pop();
         }
         if ring.len() >= 3 {
@@ -666,11 +557,7 @@ fn chain(segments: &[Segment], mesh_gap: f64) -> Result<(Vec<Ring>, Bridged), f6
 fn pair_open_ends(odd: &[(usize, P2)], mesh_gap: f64) -> Result<(Vec<[usize; 2]>, Bridged), f64> {
     let dist = |[x, y]: P2, [qx, qy]: P2| det::hypot(qx - x, qy - y);
     if odd.len() > MAX_OPEN_ENDS {
-        let gap = odd.split_first().map_or(f64::INFINITY, |(&(_, p), rest)| {
-            rest.iter()
-                .map(|&(_, q)| dist(p, q))
-                .fold(f64::INFINITY, f64::min)
-        });
+        let gap = odd.split_first().map_or(f64::INFINITY, |(&(_, p), rest)| rest.iter().map(|&(_, q)| dist(p, q)).fold(f64::INFINITY, f64::min));
         return Err(gap);
     }
     let (pairs, bridged, closed) = pair_closest_first(odd, mesh_gap.max(JOIN));
@@ -722,12 +609,7 @@ fn pair_closest_first(odd: &[(usize, P2)], limit: f64) -> (Vec<[usize; 2]>, Brid
 }
 
 /// The next unused segment at node `at`, marked used; `None` when all are used.
-fn take_unused(
-    nodes: &[Joint],
-    cursor: &mut [usize],
-    used: &mut [bool],
-    at: usize,
-) -> Option<usize> {
+fn take_unused(nodes: &[Joint], cursor: &mut [usize], used: &mut [bool], at: usize) -> Option<usize> {
     let segs = &nodes.get(at)?.1;
     let c = cursor.get_mut(at)?;
     while let Some(&s) = segs.get(*c) {
@@ -764,14 +646,7 @@ pub struct Segment {
 
 /// Where the plane at `plane` along axis `i` crosses the edge between vertices `a` and `b`,
 /// projected on `(u, v)`; `None` when both ends are on the same side by the sign rule.
-fn crossing(
-    points: &[[f64; 3]],
-    i: usize,
-    plane: f64,
-    (u, v): ([f64; 3], [f64; 3]),
-    a: usize,
-    b: usize,
-) -> Option<Node> {
+fn crossing(points: &[[f64; 3]], i: usize, plane: f64, (u, v): ([f64; 3], [f64; 3]), a: usize, b: usize) -> Option<Node> {
     let edge = if a < b { [a, b] } else { [b, a] };
     let [lo, hi] = edge;
     let p = *points.get(lo)?;
@@ -787,10 +662,7 @@ fn crossing(
     let [qx, qy, qz] = q;
     let (x, y, z) = (px + (qx - px) * s, py + (qy - py) * s, pz + (qz - pz) * s);
     let dot = |[dx, dy, dz]: [f64; 3]| x * dx + y * dy + z * dz;
-    Some(Node {
-        edge,
-        at: [dot(u), dot(v)],
-    })
+    Some(Node { edge, at: [dot(u), dot(v)] })
 }
 
 /// Each of `triangles`' connected component, numbered from 0 in order of first triangle:
@@ -853,11 +725,7 @@ fn weld_key(p: &[f64; 3]) -> [i64; 3] {
 /// Welds `positions` on the [`WELD`] grid by sorting their keys: the welded points (the first
 /// original point of each key, in key order) and each original point's welded id.
 fn weld(positions: &[[f64; 3]]) -> (Vec<[f64; 3]>, Vec<usize>) {
-    let mut keyed: Vec<([i64; 3], usize)> = positions
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (weld_key(p), i))
-        .collect();
+    let mut keyed: Vec<([i64; 3], usize)> = positions.iter().enumerate().map(|(i, p)| (weld_key(p), i)).collect();
     keyed.sort_unstable();
     let mut points = Vec::new();
     let mut id = vec![0_usize; positions.len()];
@@ -878,17 +746,8 @@ fn weld(positions: &[[f64; 3]]) -> (Vec<[f64; 3]>, Vec<usize>) {
 
 /// Triangle `t` on the welded ids, or `None` when it is degenerate: an index out of range, two
 /// equal welded corners, or a doubled area of at most `limit.sqrt()`.
-fn welded_triangle(
-    t: &[u32; 3],
-    weld_id: &[usize],
-    points: &[[f64; 3]],
-    limit: f64,
-) -> Option<[usize; 3]> {
-    let id = |c: u32| {
-        usize::try_from(c)
-            .ok()
-            .and_then(|c| weld_id.get(c).copied())
-    };
+fn welded_triangle(t: &[u32; 3], weld_id: &[usize], points: &[[f64; 3]], limit: f64) -> Option<[usize; 3]> {
+    let id = |c: u32| usize::try_from(c).ok().and_then(|c| weld_id.get(c).copied());
     let [t0, t1, t2] = *t;
     let (w0, w1, w2) = (id(t0)?, id(t1)?, id(t2)?);
     if w0 == w1 || w1 == w2 || w0 == w2 {
@@ -925,11 +784,8 @@ fn without_duplicates(triangles: Vec<[usize; 3]>) -> Vec<[usize; 3]> {
 
 /// The number of undirected edges used once (open) and more than twice (non-manifold).
 fn edge_census(triangles: &[[usize; 3]]) -> (usize, usize) {
-    let mut edges: Vec<(usize, usize)> = triangles
-        .iter()
-        .flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)])
-        .map(|(a, b)| (a.min(b), a.max(b)))
-        .collect();
+    let mut edges: Vec<(usize, usize)> =
+        triangles.iter().flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)]).map(|(a, b)| (a.min(b), a.max(b))).collect();
     edges.sort_unstable();
     let (mut open, mut non_manifold) = (0, 0);
     let mut count = |run: usize| match run {
@@ -958,32 +814,14 @@ fn edge_census(triangles: &[[usize; 3]]) -> (usize, usize) {
 
 /// `[x0, y0, z0, x1, y1, z1]` of `points`; NaN when there are none.
 fn box_of<'a>(points: impl Iterator<Item = &'a [f64; 3]>) -> [f64; 6] {
-    let mut b = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
     let mut any = false;
     for &[x, y, z] in points {
         any = true;
         let [x0, y0, z0, x1, y1, z1] = b;
-        b = [
-            x0.min(x),
-            y0.min(y),
-            z0.min(z),
-            x1.max(x),
-            y1.max(y),
-            z1.max(z),
-        ];
+        b = [x0.min(x), y0.min(y), z0.min(z), x1.max(x), y1.max(y), z1.max(z)];
     }
-    if any {
-        b
-    } else {
-        [f64::NAN; 6]
-    }
+    if any { b } else { [f64::NAN; 6] }
 }
 
 /// The squared diagonal of box `b` (0 for an empty box).
@@ -991,11 +829,7 @@ fn diagonal_squared(b: &[f64; 6]) -> f64 {
     let [x0, y0, z0, x1, y1, z1] = *b;
     let (dx, dy, dz) = (x1 - x0, y1 - y0, z1 - z0);
     let d2 = dx * dx + dy * dy + dz * dz;
-    if d2.is_finite() {
-        d2
-    } else {
-        0.0
-    }
+    if d2.is_finite() { d2 } else { 0.0 }
 }
 
 #[cfg(test)]
@@ -1005,30 +839,9 @@ mod tests {
     /// A cube of side `s` centred on the origin: 8 corners, 12 outward triangles.
     fn cube(s: f64) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
         let h = s / 2.0;
-        let p = vec![
-            [-h, -h, -h],
-            [h, -h, -h],
-            [h, h, -h],
-            [-h, h, -h],
-            [-h, -h, h],
-            [h, -h, h],
-            [h, h, h],
-            [-h, h, h],
-        ];
-        let t = vec![
-            [0, 2, 1],
-            [0, 3, 2],
-            [4, 5, 6],
-            [4, 6, 7],
-            [0, 1, 5],
-            [0, 5, 4],
-            [1, 2, 6],
-            [1, 6, 5],
-            [2, 3, 7],
-            [2, 7, 6],
-            [3, 0, 4],
-            [3, 4, 7],
-        ];
+        let p = vec![[-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h], [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]];
+        let t =
+            vec![[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
         (p, t)
     }
 
@@ -1063,13 +876,7 @@ mod tests {
         t.push([0, 2, 1]);
         t.push([0, 1, 2]);
         let m = MeshSection::new(&p, &t, 0.01, None).unwrap();
-        assert_eq!(
-            *m.report(),
-            MeshReport {
-                duplicates: 2,
-                ..MeshReport::default()
-            }
-        );
+        assert_eq!(*m.report(), MeshReport { duplicates: 2, ..MeshReport::default() });
         assert_eq!(m.triangles().len(), 12);
     }
 
@@ -1078,13 +885,7 @@ mod tests {
         let (p, mut t) = cube(20.0);
         t.remove(6);
         let m = MeshSection::new(&p, &t, 0.01, None).unwrap();
-        assert_eq!(
-            *m.report(),
-            MeshReport {
-                open_edges: 3,
-                ..MeshReport::default()
-            }
-        );
+        assert_eq!(*m.report(), MeshReport { open_edges: 3, ..MeshReport::default() });
     }
 
     #[test]
@@ -1128,13 +929,7 @@ mod tests {
         t.push([2, 2, 3]);
         t.push([0, 8, 1]);
         let m = MeshSection::new(&p, &t, 0.01, None).unwrap();
-        assert_eq!(
-            *m.report(),
-            MeshReport {
-                degenerate: 3,
-                ..MeshReport::default()
-            }
-        );
+        assert_eq!(*m.report(), MeshReport { degenerate: 3, ..MeshReport::default() });
         // the unused point does not widen the bounds
         assert_eq!(m.bounds(), [-10.0, -10.0, -10.0, 10.0, 10.0, 10.0]);
     }
@@ -1143,10 +938,7 @@ mod tests {
     fn mesh_section_refuses_nan_point() {
         let (mut p, t) = cube(20.0);
         p[3][1] = f64::NAN;
-        assert!(matches!(
-            MeshSection::new(&p, &t, 0.01, None),
-            Err(FlatError::Setting { .. })
-        ));
+        assert!(matches!(MeshSection::new(&p, &t, 0.01, None), Err(FlatError::Setting { .. })));
     }
 
     #[test]
@@ -1154,9 +946,7 @@ mod tests {
         // deterministic LCG
         let mut state = 0x2545_f491_4f6c_dd1d_u64;
         let mut next = move || {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
             (state >> 11) as f64 / (1_u64 << 53) as f64
         };
         let mut p = Vec::new();
@@ -1166,11 +956,7 @@ mod tests {
             let size = if k % 10 == 0 { 60.0 } else { 3.0 };
             let c = [next() * 100.0 - 50.0, next() * 80.0, next() * 40.0 - 5.0];
             for _ in 0..3 {
-                p.push([
-                    c[0] + (next() - 0.5) * size,
-                    c[1] + (next() - 0.5) * size,
-                    c[2] + (next() - 0.5) * size,
-                ]);
+                p.push([c[0] + (next() - 0.5) * size, c[1] + (next() - 0.5) * size, c[2] + (next() - 0.5) * size]);
             }
             t.push([3 * k, 3 * k + 1, 3 * k + 2]);
         }
@@ -1182,9 +968,7 @@ mod tests {
         for axis in [Axis::X, Axis::Y, Axis::Z] {
             let i = axis.index();
             let (lo, hi) = (b[i], b[i + 3]);
-            let mut planes: Vec<f64> = (0..100)
-                .map(|_| lo - 5.0 + next() * (hi - lo + 10.0))
-                .collect();
+            let mut planes: Vec<f64> = (0..100).map(|_| lo - 5.0 + next() * (hi - lo + 10.0)).collect();
             // the bounds themselves and a triangle corner exactly
             planes.extend([lo, hi, m.points()[m.triangles()[7][0]][i]]);
             for plane in planes {
@@ -1230,24 +1014,8 @@ mod tests {
 
     /// An octahedron with tips at distance `r` on each axis: 6 corners, 8 outward triangles.
     fn octahedron(r: f64) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
-        let p = vec![
-            [r, 0.0, 0.0],
-            [0.0, r, 0.0],
-            [-r, 0.0, 0.0],
-            [0.0, -r, 0.0],
-            [0.0, 0.0, r],
-            [0.0, 0.0, -r],
-        ];
-        let t = vec![
-            [0, 1, 4],
-            [1, 2, 4],
-            [2, 3, 4],
-            [3, 0, 4],
-            [1, 0, 5],
-            [2, 1, 5],
-            [3, 2, 5],
-            [0, 3, 5],
-        ];
+        let p = vec![[r, 0.0, 0.0], [0.0, r, 0.0], [-r, 0.0, 0.0], [0.0, -r, 0.0], [0.0, 0.0, r], [0.0, 0.0, -r]];
+        let t = vec![[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4], [1, 0, 5], [2, 1, 5], [3, 2, 5], [0, 3, 5]];
         (p, t)
     }
 
@@ -1315,18 +1083,12 @@ mod tests {
         let mut corners: Vec<[f64; 2]> = s.iter().flat_map(|s| s.ends).map(|n| n.at).collect();
         corners.sort_by(|a, b| a.partial_cmp(b).unwrap());
         corners.dedup();
-        assert_eq!(
-            corners,
-            vec![[-10.0, 0.0], [0.0, -10.0], [0.0, 10.0], [10.0, 0.0]]
-        );
+        assert_eq!(corners, vec![[-10.0, 0.0], [0.0, -10.0], [0.0, 10.0], [10.0, 0.0]]);
         // halfway up: a diamond |u| + |v| = 5 from the upper 4 triangles
         let s = m.cut(Axis::Z, 5.0);
         assert_eq!(s.len(), 4);
         assert_eq!(closed_nodes(&s), 4);
-        assert!(s
-            .iter()
-            .flat_map(|s| s.ends)
-            .all(|n| (n.at[0].abs() + n.at[1].abs() - 5.0).abs() < 1e-12));
+        assert!(s.iter().flat_map(|s| s.ends).all(|n| (n.at[0].abs() + n.at[1].abs() - 5.0).abs() < 1e-12));
         // at the top tip: 4 zero-length segments there, still closed, never a refusal
         let s = m.cut(Axis::Z, 10.0);
         assert_eq!(s.len(), 4);
@@ -1342,19 +1104,12 @@ mod tests {
         let mut corners: Vec<[f64; 2]> = s.iter().flat_map(|s| s.ends).map(|n| n.at).collect();
         corners.sort_by(|a, b| a.partial_cmp(b).unwrap());
         corners.dedup();
-        assert_eq!(
-            corners,
-            vec![[-10.0, 0.0], [0.0, -10.0], [0.0, 10.0], [10.0, 0.0]]
-        );
+        assert_eq!(corners, vec![[-10.0, 0.0], [0.0, -10.0], [0.0, 10.0], [10.0, 0.0]]);
     }
 
     /// The area and bounds of two sections agree within `tol`, and both are empty or neither.
     fn same_section(got: &Region, want: &Region, tol: f64, what: &str) {
-        assert_eq!(
-            got.is_empty(),
-            want.is_empty(),
-            "{what}: {got:?} vs {want:?}"
-        );
+        assert_eq!(got.is_empty(), want.is_empty(), "{what}: {got:?} vs {want:?}");
         let (a, b) = (region::area(got), region::area(want));
         assert!((a - b).abs() <= tol, "{what}: area {a} vs {b}");
         if let (Some(g), Some(w)) = (region::bounds(got), region::bounds(want)) {
@@ -1390,11 +1145,10 @@ mod tests {
 
     #[test]
     fn mesh_section_cube_equals_brep_cube() {
+        use crate::flat::api_primitives::create_box;
         use crate::flat::section::BrepSection;
-        use crate::flat::slice::{make, Style};
-        use solidcore::geom::vector3d::Point3;
-        use solidcore::kernel::Kernel;
-        use solidcore::primitive::api_primitives::create_box;
+        use crate::flat::slice::{Style, make};
+        use crate::flat::{Kernel, Point3};
         let (p, t) = cube(20.0);
         let mut m = MeshSection::new(&p, &t, 0.01, None).unwrap();
         let mut k = Kernel::default();
@@ -1411,10 +1165,7 @@ mod tests {
         assert!(m.section(Axis::Z, 10.0).unwrap().is_empty());
         assert!((region::area(&m.section(Axis::Z, -10.0).unwrap()) - 400.0).abs() < 1e-9);
         assert!(m.section(Axis::Z, 50.0).unwrap().is_empty());
-        assert!(matches!(
-            m.section(Axis::Z, f64::NAN),
-            Err(FlatError::Setting { .. })
-        ));
+        assert!(matches!(m.section(Axis::Z, f64::NAN), Err(FlatError::Setting { .. })));
         for style in [Style::Stacked, Style::Waffle] {
             let s = settings(style);
             let got = make(&mut m, &s).unwrap();
@@ -1431,11 +1182,7 @@ mod tests {
     #[test]
     fn mesh_section_inconsistent_winding_changes_nothing() {
         let (p, t) = cube(20.0);
-        let flipped: Vec<[u32; 3]> = t
-            .iter()
-            .enumerate()
-            .map(|(i, &[a, b, c])| if i % 2 == 0 { [a, c, b] } else { [a, b, c] })
-            .collect();
+        let flipped: Vec<[u32; 3]> = t.iter().enumerate().map(|(i, &[a, b, c])| if i % 2 == 0 { [a, c, b] } else { [a, b, c] }).collect();
         let mut plain = MeshSection::new(&p, &t, 0.01, None).unwrap();
         let mut m = MeshSection::new(&p, &flipped, 0.01, None).unwrap();
         for axis in [Axis::X, Axis::Y, Axis::Z] {
@@ -1457,11 +1204,7 @@ mod tests {
             let r = m.section(axis, 0.0).unwrap();
             assert_eq!(r.len(), 1, "{axis}");
             // within the overlay's integer grid rounding
-            assert!(
-                (region::area(&r) - square).abs() < 1e-6,
-                "{axis}: {}",
-                region::area(&r)
-            );
+            assert!((region::area(&r) - square).abs() < 1e-6, "{axis}: {}", region::area(&r));
         }
         // at the top tip the plane is nudged out: nothing
         assert!(m.section(Axis::Z, 10.0).unwrap().is_empty());
@@ -1470,11 +1213,7 @@ mod tests {
     }
 
     /// `b` moved by `d`, its triangles after `a`'s points.
-    fn joined(
-        (mut p, mut t): (Vec<[f64; 3]>, Vec<[u32; 3]>),
-        (q, u): (Vec<[f64; 3]>, Vec<[u32; 3]>),
-        d: [f64; 3],
-    ) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+    fn joined((mut p, mut t): (Vec<[f64; 3]>, Vec<[u32; 3]>), (q, u): (Vec<[f64; 3]>, Vec<[u32; 3]>), d: [f64; 3]) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
         let n = p.len() as u32;
         p.extend(q.iter().map(|&[x, y, z]| [x + d[0], y + d[1], z + d[2]]));
         t.extend(u.iter().map(|tri| tri.map(|i| i + n)));
@@ -1507,12 +1246,7 @@ mod tests {
         assert_eq!(m.report().non_manifold_edges, 1);
         assert_eq!(m.mesh_gap(), 1.25);
         match m.section(Axis::Z, 5.0) {
-            Err(FlatError::MeshOpen {
-                axis,
-                at,
-                gap,
-                limit,
-            }) => {
+            Err(FlatError::MeshOpen { axis, at, gap, limit }) => {
                 assert_eq!((axis, at, limit), (Axis::Z, 5.0, 1.25));
                 assert!((gap - det::hypot(2.5, 2.5)).abs() < 1e-12, "{gap}");
             }
@@ -1529,10 +1263,7 @@ mod tests {
             assert_eq!(b.gaps, 1, "{at}");
             // the fin's tip at Z = at is 5 * (1 - |at| / 10) mm out along the diagonal
             let reach = 5.0 * (1.0 - at.abs() / 10.0);
-            assert!(
-                (b.widest - det::hypot(reach, reach)).abs() < 1e-9,
-                "{at}: {b:?}"
-            );
+            assert!((b.widest - det::hypot(reach, reach)).abs() < 1e-9, "{at}: {b:?}");
         }
     }
 
@@ -1553,22 +1284,11 @@ mod tests {
             }
         }
         m.section(Axis::Z, 0.0).unwrap();
-        assert_eq!(
-            m.bridged(),
-            Bridged {
-                gaps: 1,
-                widest: 10.0
-            }
-        );
+        assert_eq!(m.bridged(), Bridged { gaps: 1, widest: 10.0 });
         // mesh_gap 0 never bridges: the layer is refused, naming the position asked for
         let mut m = MeshSection::new(&p, &open, 0.01, Some(0.0)).unwrap();
         match m.section(Axis::Z, 7.5) {
-            Err(FlatError::MeshOpen {
-                axis,
-                at,
-                gap,
-                limit,
-            }) => {
+            Err(FlatError::MeshOpen { axis, at, gap, limit }) => {
                 assert_eq!((axis, at, limit), (Axis::Z, 7.5, 0.0));
                 assert!((gap - 2.5).abs() < 1e-12, "{gap}");
             }
@@ -1584,12 +1304,7 @@ mod tests {
         t.drain(0..2);
         let mut m = MeshSection::new(&p, &t, 0.01, None).unwrap();
         match m.section(Axis::X, -3.0) {
-            Err(FlatError::MeshOpen {
-                axis,
-                at,
-                gap,
-                limit,
-            }) => {
+            Err(FlatError::MeshOpen { axis, at, gap, limit }) => {
                 assert_eq!((axis, at, limit), (Axis::X, -3.0, 1.0));
                 assert!((gap - 20.0).abs() < 1e-12, "{gap}");
             }
@@ -1614,12 +1329,7 @@ mod tests {
         t.drain(0..3);
         let mut m = MeshSection::new(&p, &t, 0.01, None).unwrap();
         let gap = match m.section(Axis::X, -3.0) {
-            Err(FlatError::MeshOpen {
-                axis,
-                at,
-                gap,
-                limit,
-            }) => {
+            Err(FlatError::MeshOpen { axis, at, gap, limit }) => {
                 assert_eq!((axis, at, limit), (Axis::X, -3.0, 1.0));
                 assert!((gap - 20.0).abs() < 1e-12, "{gap}");
                 gap
@@ -1629,13 +1339,7 @@ mod tests {
         let mut m = MeshSection::new(&p, &t, 0.01, Some(gap)).unwrap();
         let r = m.section(Axis::X, -3.0).unwrap();
         assert!((region::area(&r) - 400.0).abs() < 1e-9, "{r:?}");
-        assert_eq!(
-            m.bridged(),
-            Bridged {
-                gaps: 2,
-                widest: 20.0
-            }
-        );
+        assert_eq!(m.bridged(), Bridged { gaps: 2, widest: 20.0 });
         // the closest pair's 7 mm alone still leaves the 20 mm one open, and says so
         let mut m = MeshSection::new(&p, &t, 0.01, Some(7.0)).unwrap();
         assert!(matches!(
@@ -1649,10 +1353,7 @@ mod tests {
         let (mut p, mut t) = cube(20.0);
         let (q, s) = cube(20.0);
         let base = p.len() as u32;
-        p.extend(
-            q.iter()
-                .map(|c| [c[0] + shift[0], c[1] + shift[1], c[2] + shift[2]]),
-        );
+        p.extend(q.iter().map(|c| [c[0] + shift[0], c[1] + shift[1], c[2] + shift[2]]));
         t.extend(s.iter().map(|tri| tri.map(|i| i + base)));
         (p, t)
     }
@@ -1709,7 +1410,7 @@ mod tests {
 
     #[test]
     fn mesh_section_make_warns_repair_first_then_once_per_bridged_layer() {
-        use crate::flat::slice::{make, PartKind, Style, Warning};
+        use crate::flat::slice::{PartKind, Style, Warning, make};
         // the cube of the missing-triangle test, with one face repeated: at Z = z the side
         // x = 10 is open from y = z to y = 10, a gap every stacked layer bridges
         let (p, t) = cube(20.0);
@@ -1720,41 +1421,21 @@ mod tests {
         let res = make(&mut m, &settings(Style::Stacked)).unwrap();
         assert_eq!(
             res.warnings.first(),
-            Some(&Warning::MeshRepaired {
-                duplicates: 1,
-                degenerate: 0,
-                non_manifold_edges: 0,
-                open_edges: 3,
-            }),
+            Some(&Warning::MeshRepaired { duplicates: 1, degenerate: 0, non_manifold_edges: 0, open_edges: 3 }),
             "{:?}",
             res.warnings
         );
-        let repaired = res
-            .warnings
-            .iter()
-            .filter(|w| matches!(w, Warning::MeshRepaired { .. }))
-            .count();
+        let repaired = res.warnings.iter().filter(|w| matches!(w, Warning::MeshRepaired { .. })).count();
         assert_eq!(repaired, 1);
         let mut closed: Vec<f64> = Vec::new();
         for w in &res.warnings {
-            if let Warning::GapsClosed {
-                axis,
-                at,
-                gaps,
-                widest,
-            } = w
-            {
+            if let Warning::GapsClosed { axis, at, gaps, widest } = w {
                 assert_eq!((*axis, *gaps), (Axis::Z, 1), "{w:?}");
                 assert!((widest - (10.0 - at)).abs() < 1e-9, "{w:?}");
                 closed.push(*at);
             }
         }
-        let mut layers: Vec<f64> = res
-            .parts
-            .iter()
-            .filter(|q| q.kind == PartKind::Slice)
-            .filter_map(|q| q.frame.origin.get(2).copied())
-            .collect();
+        let mut layers: Vec<f64> = res.parts.iter().filter(|q| q.kind == PartKind::Slice).filter_map(|q| q.frame.origin.get(2).copied()).collect();
         layers.sort_by(f64::total_cmp);
         closed.sort_by(f64::total_cmp);
         assert!(!layers.is_empty());
@@ -1795,10 +1476,7 @@ mod tests {
 
     impl Lcg {
         fn next(&mut self) -> u64 {
-            self.0 = self
-                .0
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
             self.0 >> 33
         }
 
@@ -1848,15 +1526,7 @@ mod tests {
         }
         let mut m = MeshSection::new(&p, &t, 0.01, None).unwrap();
         let mut want = MeshSection::new(&p, &clean, 0.01, None).unwrap();
-        assert_eq!(
-            *m.report(),
-            MeshReport {
-                duplicates: dups,
-                degenerate: 5,
-                non_manifold_edges: 1,
-                open_edges: 9 + 2,
-            }
-        );
+        assert_eq!(*m.report(), MeshReport { duplicates: dups, degenerate: 5, non_manifold_edges: 1, open_edges: 9 + 2 });
         let mut layers: Vec<f64> = (-6..=6).map(|k| f64::from(k) * 3.0).collect();
         layers.push(0.5);
         for at in layers {
@@ -1866,16 +1536,10 @@ mod tests {
             assert!(c > 0.0 && (a - c).abs() <= 0.01 * c, "Z = {at}: {a} vs {c}");
             assert_eq!(got.len(), 1, "Z = {at}");
             let w = m.take_warnings();
-            let closed: Vec<&Warning> = w
-                .iter()
-                .filter(|w| matches!(w, Warning::GapsClosed { .. }))
-                .collect();
+            let closed: Vec<&Warning> = w.iter().filter(|w| matches!(w, Warning::GapsClosed { .. })).collect();
             // Z = 0 is on the equator ring, nudged up into the band of the deleted triangles
             if (0.0..1.0).contains(&at) {
-                assert!(
-                    matches!(closed.as_slice(), [Warning::GapsClosed { gaps: 3, .. }]),
-                    "{w:?}"
-                );
+                assert!(matches!(closed.as_slice(), [Warning::GapsClosed { gaps: 3, .. }]), "{w:?}");
             } else {
                 assert!(closed.is_empty(), "Z = {at}: {w:?}");
             }
@@ -1910,10 +1574,7 @@ mod tests {
         assert_eq!(m.memo.len(), 1);
         // the repeated plane repeats its gap warning; make keeps one per plane
         let w = m.take_warnings();
-        let closed = w
-            .iter()
-            .filter(|w| matches!(w, Warning::GapsClosed { .. }))
-            .count();
+        let closed = w.iter().filter(|w| matches!(w, Warning::GapsClosed { .. })).count();
         assert_eq!(closed, 2, "{w:?}");
         for k in 0..6 {
             m.section(Axis::X, f64::from(k)).unwrap();
@@ -1959,10 +1620,7 @@ mod tests {
             let plane = m.nudged(Axis::Z, at);
             let candidates = m.candidates(Axis::Z, plane).len();
             // the slab the query scans, before its span filter: bucketing, not a full scan
-            let scanned = m.buckets[2]
-                .as_ref()
-                .and_then(|b| b.slabs.get(b.slab(plane)))
-                .map_or(usize::MAX, Vec::len);
+            let scanned = m.buckets[2].as_ref().and_then(|b| b.slabs.get(b.slab(plane))).map_or(usize::MAX, Vec::len);
             assert!(candidates <= scanned, "Z = {at}");
             assert!(scanned * 10 < n, "Z = {at}: {scanned} of {n}");
         }
@@ -1972,7 +1630,7 @@ mod tests {
     #[test]
     #[ignore = "timing; release builds only"]
     fn mesh_slice_speed() {
-        use crate::flat::slice::{make, Style};
+        use crate::flat::slice::{Style, make};
         let (p, t) = big_sphere();
         let start = std::time::Instant::now();
         let mut m = MeshSection::new(&p, &t, 0.01, None).unwrap();

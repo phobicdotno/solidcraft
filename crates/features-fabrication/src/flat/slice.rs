@@ -13,13 +13,13 @@
 //!
 //! Deviations: none (no upstream counterpart). No recursion.
 
-use solidcore::math::det;
+use super::det;
 use serde::{Deserialize, Serialize};
 
 use super::finish::LABEL_MARGIN;
 use super::region::{self, Join};
 use super::section;
-use super::{FlatError, FlatResult, Region, Ring, Shape, P2};
+use super::{FlatError, FlatResult, P2, Region, Ring, Shape};
 
 /// How the model is built back up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,11 +186,7 @@ impl Frame {
     #[must_use]
     pub fn to3d(&self, x: f64, y: f64, z: f64) -> [f64; 3] {
         let (o, u, v, n) = (self.origin, self.u, self.v, self.n);
-        [
-            o[0] + x * u[0] + y * v[0] + z * n[0],
-            o[1] + x * u[1] + y * v[1] + z * n[1],
-            o[2] + x * u[2] + y * v[2] + z * n[2],
-        ]
+        [o[0] + x * u[0] + y * v[0] + z * n[0], o[1] + x * u[1] + y * v[1] + z * n[1], o[2] + x * u[2] + y * v[2] + z * n[2]]
     }
 }
 
@@ -441,60 +437,19 @@ pub fn validate(s: &FabSettings) -> FlatResult<()> {
     let within = |x: f64, lo: f64, hi: f64| x.is_finite() && x >= lo && x <= hi;
     let positive = |x: f64, hi: f64| x.is_finite() && x > 0.0 && x <= hi;
     let checks: [(bool, &'static str, &'static str); 14] = [
-        (
-            positive(s.thickness, 1000.0),
-            "thickness",
-            "more than 0 and at most 1000 mm",
-        ),
-        (
-            within(s.spacing, 0.0, MAX_LENGTH),
-            "spacing",
-            "0 (automatic) to 10000 mm",
-        ),
+        (positive(s.thickness, 1000.0), "thickness", "more than 0 and at most 1000 mm"),
+        (within(s.spacing, 0.0, MAX_LENGTH), "spacing", "0 (automatic) to 10000 mm"),
         (s.count as usize <= MAX_SLICES, "count", COUNT_LIMIT),
-        (
-            within(s.play, 0.0, s.thickness),
-            "play",
-            "0 to the sheet thickness",
-        ),
-        (
-            positive(s.rod_diameter, MAX_LENGTH),
-            "rod_diameter",
-            "more than 0 and at most 10000 mm",
-        ),
-        (
-            s.rod_at
-                .is_none_or(|p| p.iter().all(|c| c.abs() < region::KM)),
-            "rod_at",
-            "within 1000000 mm of the origin on every axis",
-        ),
+        (within(s.play, 0.0, s.thickness), "play", "0 to the sheet thickness"),
+        (positive(s.rod_diameter, MAX_LENGTH), "rod_diameter", "more than 0 and at most 10000 mm"),
+        (s.rod_at.is_none_or(|p| p.iter().all(|c| c.abs() < region::KM)), "rod_at", "within 1000000 mm of the origin on every axis"),
         (s.dowels <= MAX_DOWELS, "dowels", DOWELS_LIMIT),
-        (
-            positive(s.dowel_diameter, MAX_LENGTH),
-            "dowel_diameter",
-            "more than 0 and at most 10000 mm",
-        ),
+        (positive(s.dowel_diameter, MAX_LENGTH), "dowel_diameter", "more than 0 and at most 10000 mm"),
         (within(s.wall, 0.0, MAX_LENGTH), "wall", "0 to 10000 mm"),
-        (
-            within(s.plate_margin, 0.0, MAX_LENGTH),
-            "plate_margin",
-            "0 to 10000 mm",
-        ),
-        (
-            within(s.min_area, 0.0, MAX_AREA),
-            "min_area",
-            MIN_AREA_LIMIT,
-        ),
-        (
-            within(s.chord, section::CHORD_RANGE.0, section::CHORD_RANGE.1),
-            "chord",
-            section::CHORD_LIMIT,
-        ),
-        (
-            s.mesh_gap.is_none_or(|g| within(g, 0.0, MAX_LENGTH)),
-            "mesh_gap",
-            MESH_GAP_LIMIT,
-        ),
+        (within(s.plate_margin, 0.0, MAX_LENGTH), "plate_margin", "0 to 10000 mm"),
+        (within(s.min_area, 0.0, MAX_AREA), "min_area", MIN_AREA_LIMIT),
+        (within(s.chord, section::CHORD_RANGE.0, section::CHORD_RANGE.1), "chord", section::CHORD_LIMIT),
+        (s.mesh_gap.is_none_or(|g| within(g, 0.0, MAX_LENGTH)), "mesh_gap", MESH_GAP_LIMIT),
         (
             match s.loose {
                 Loose::DropBelow { area } => positive(area, MAX_AREA),
@@ -508,18 +463,12 @@ pub fn validate(s: &FabSettings) -> FlatResult<()> {
         return Err(FlatError::Setting { name, limit });
     }
     if matches!(s.style, Style::Base | Style::Back) && s.axis == Axis::Z {
-        return Err(FlatError::Setting {
-            name: "axis",
-            limit: "X or Y for a base or back plate",
-        });
+        return Err(FlatError::Setting { name: "axis", limit: "X or Y for a base or back plate" });
     }
     // a spacer ring is `wall` wide around a bore half the play wider than the rod: a
     // wall of at most that leaves no ring
     if s.style == Style::Rod && s.wall <= s.play / 2.0 {
-        return Err(FlatError::Setting {
-            name: "wall",
-            limit: "more than half the play for slices on a rod",
-        });
+        return Err(FlatError::Setting { name: "wall", limit: "more than half the play for slices on a rod" });
     }
     Ok(())
 }
@@ -537,16 +486,10 @@ pub fn validate(s: &FabSettings) -> FlatResult<()> {
 pub fn positions(lo: f64, hi: f64, s: &FabSettings, stacked: bool) -> FlatResult<Vec<f64>> {
     let (length, t) = (hi - lo, s.thickness);
     if !(lo.is_finite() && hi.is_finite() && length.is_finite() && length >= 0.0) {
-        return Err(FlatError::Setting {
-            name: "model bounds",
-            limit: "finite",
-        });
+        return Err(FlatError::Setting { name: "model bounds", limit: "finite" });
     }
     if !(t.is_finite() && t > 0.0) {
-        return Err(FlatError::Setting {
-            name: "thickness",
-            limit: "more than 0",
-        });
+        return Err(FlatError::Setting { name: "thickness", limit: "more than 0" });
     }
     let too_many = FlatError::TooBig("more slices than allowed");
     if stacked {
@@ -555,9 +498,7 @@ pub fn positions(lo: f64, hi: f64, s: &FabSettings, stacked: bool) -> FlatResult
             return Err(too_many);
         }
         let first = lo + (length - n * t) / 2.0;
-        return Ok((0..n as usize)
-            .map(|i| first + (i as f64 + 0.5) * t)
-            .collect());
+        return Ok((0..n as usize).map(|i| first + (i as f64 + 0.5) * t).collect());
     }
     if s.count > 0 {
         if s.count as usize > MAX_SLICES {
@@ -565,20 +506,12 @@ pub fn positions(lo: f64, hi: f64, s: &FabSettings, stacked: bool) -> FlatResult
         }
         let n = f64::from(s.count);
         if s.count > 1 && length / n < t {
-            return Err(FlatError::Setting {
-                name: "count",
-                limit: "at most the body's length divided by the sheet thickness",
-            });
+            return Err(FlatError::Setting { name: "count", limit: "at most the body's length divided by the sheet thickness" });
         }
-        return Ok((0..s.count)
-            .map(|i| lo + length * (f64::from(i) + 0.5) / n)
-            .collect());
+        return Ok((0..s.count).map(|i| lo + length * (f64::from(i) + 0.5) / n).collect());
     }
     if s.spacing > 0.0 && s.spacing < t {
-        return Err(FlatError::Setting {
-            name: "spacing",
-            limit: "at least the sheet thickness",
-        });
+        return Err(FlatError::Setting { name: "spacing", limit: "at least the sheet thickness" });
     }
     let step = if s.spacing > 0.0 {
         s.spacing
@@ -621,11 +554,7 @@ pub fn make(model: &mut dyn Sectioner, s: &FabSettings) -> FlatResult<FabResult>
     }
     let mut warnings = model_warnings(model.take_warnings());
     warnings.extend(out.warnings);
-    Ok(FabResult {
-        parts: out.parts,
-        warnings,
-        thickness: s.thickness,
-    })
+    Ok(FabResult { parts: out.parts, warnings, thickness: s.thickness })
 }
 
 /// The sectioner's warnings in their order, each [`Warning::GapsClosed`] once per plane (a
@@ -667,10 +596,7 @@ fn model_bounds(model: &dyn Sectioner) -> FlatResult<[f64; 6]> {
 /// The span `(lo, hi)` of bounds `b` along `axis`.
 fn extent(b: [f64; 6], axis: Axis) -> (f64, f64) {
     let i = axis.index();
-    (
-        b.get(i).copied().unwrap_or(0.0),
-        b.get(i + 3).copied().unwrap_or(0.0),
-    )
+    (b.get(i).copied().unwrap_or(0.0), b.get(i + 3).copied().unwrap_or(0.0))
 }
 
 /// The parts and warnings gathered so far.
@@ -689,14 +615,7 @@ struct Cut {
 
 /// The slices at `cs` across `axis` that cut material, named `prefix1`, `prefix2`... in
 /// order; those that miss the model get a [`Warning::NoMaterial`].
-fn slices(
-    model: &mut dyn Sectioner,
-    axis: Axis,
-    cs: &[f64],
-    s: &FabSettings,
-    out: &mut Out,
-    prefix: &str,
-) -> FlatResult<Vec<Cut>> {
+fn slices(model: &mut dyn Sectioner, axis: Axis, cs: &[f64], s: &FabSettings, out: &mut Out, prefix: &str) -> FlatResult<Vec<Cut>> {
     let mut cuts = Vec::new();
     for &c in cs {
         let raw = model.section(axis, c)?;
@@ -708,11 +627,7 @@ fn slices(
             out.warnings.push(Warning::NoMaterial { axis, at: c });
             continue;
         }
-        cuts.push(Cut {
-            name: format!("{prefix}{}", cuts.len() + 1),
-            at: c,
-            region: reg,
-        });
+        cuts.push(Cut { name: format!("{prefix}{}", cuts.len() + 1), at: c, region: reg });
     }
     Ok(cuts)
 }
@@ -749,22 +664,14 @@ fn add_pieces(
 ) -> FlatResult<()> {
     let (pieces, dropped, gone) = drop_loose(region::pieces(reg, s.min_area), held, s.loose);
     if dropped > 0 {
-        out.warnings.push(Warning::LoosePiecesDropped {
-            part: name.to_string(),
-            pieces: dropped,
-            area: gone,
-        });
+        out.warnings.push(Warning::LoosePiecesDropped { part: name.to_string(), pieces: dropped, area: gone });
     }
     if out.parts.len() + pieces.len() > MAX_PARTS {
         return Err(FlatError::TooBig("more parts than allowed"));
     }
     let several = pieces.len() > 1;
     for (i, shape) in pieces.iter().enumerate() {
-        let nm = if several {
-            format!("{name}{}", piece_suffix(i))
-        } else {
-            name.to_string()
-        };
+        let nm = if several { format!("{name}{}", piece_suffix(i)) } else { name.to_string() };
         let one = std::slice::from_ref(shape);
         out.parts.push(FabPart {
             name: nm,
@@ -772,20 +679,13 @@ fn add_pieces(
             shape: shape.clone(),
             frame,
             engrave: region::clip_lines(engrave, one),
-            marks: marks
-                .iter()
-                .filter(|m| region::contains(one, m.at))
-                .cloned()
-                .collect(),
+            marks: marks.iter().filter(|m| region::contains(one, m.at)).cloned().collect(),
             copies: 1,
             places: Vec::new(),
         });
     }
     if several {
-        out.warnings.push(Warning::FallsApart {
-            part: name.to_string(),
-            pieces: pieces.len(),
-        });
+        out.warnings.push(Warning::FallsApart { part: name.to_string(), pieces: pieces.len() });
     }
     Ok(())
 }
@@ -801,8 +701,7 @@ fn drop_loose(pieces: Region, held: &[Shape], loose: Loose) -> (Region, usize, f
     let (mut kept, mut dropped, mut gone) = (Vec::new(), 0, 0.0);
     for (i, p) in pieces.into_iter().enumerate() {
         let a = region::shape_area(&p);
-        let is_held =
-            !held.is_empty() && !region::intersection(std::slice::from_ref(&p), held).is_empty();
+        let is_held = !held.is_empty() && !region::intersection(std::slice::from_ref(&p), held).is_empty();
         if i == 0 || is_held || a >= below {
             kept.push(p);
         } else {
@@ -824,22 +723,12 @@ const COVER_TOLERANCE: f64 = 0.01;
 
 /// Layers one sheet thick along `s.axis`, with dowel holes where every layer has room and the
 /// outline of each smaller neighbour engraved as a placement guide.
-fn stacked(
-    model: &mut dyn Sectioner,
-    s: &FabSettings,
-    b: [f64; 6],
-    out: &mut Out,
-) -> FlatResult<()> {
+fn stacked(model: &mut dyn Sectioner, s: &FabSettings, b: [f64; 6], out: &mut Out) -> FlatResult<()> {
     let (lo, hi) = extent(b, s.axis);
     let at = positions(lo, hi, s, true)?;
     let (covered, length) = (at.len() as f64 * s.thickness, hi - lo);
     if length - covered > COVER_TOLERANCE {
-        out.warnings.push(Warning::NotCovered {
-            axis: s.axis,
-            layers: at.len(),
-            covered,
-            length,
-        });
+        out.warnings.push(Warning::NotCovered { axis: s.axis, layers: at.len(), covered, length });
     }
     let layers = slices(model, s.axis, &at, s, out, "L")?;
     let holes = dowel_holes(&layers, s, out);
@@ -848,11 +737,7 @@ fn stacked(
     let discs = region::union_all(&discs);
     let areas: Vec<f64> = layers.iter().map(|l| region::area(&l.region)).collect();
     for (i, layer) in layers.iter().enumerate() {
-        let cut = if discs.is_empty() {
-            layer.region.clone()
-        } else {
-            region::difference(&layer.region, &discs)
-        };
+        let cut = if discs.is_empty() { layer.region.clone() } else { region::difference(&layer.region, &discs) };
         let mut guide = Vec::new();
         if s.guide_outline {
             let here = areas.get(i).copied().unwrap_or(0.0);
@@ -866,17 +751,7 @@ fn stacked(
             }
         }
         let frame = s.axis.frame(layer.at);
-        add_pieces(
-            out,
-            &layer.name,
-            PartKind::Slice,
-            &cut,
-            frame,
-            s,
-            &guide,
-            &[],
-            &[],
-        )?;
+        add_pieces(out, &layer.name, PartKind::Slice, &cut, frame, s, &guide, &[], &[])?;
     }
     Ok(())
 }
@@ -910,10 +785,7 @@ fn dowel_holes(layers: &[Cut], s: &FabSettings, out: &mut Out) -> Vec<P2> {
     let safe = region::offset(&common, -(s.dowel_diameter / 2.0 + s.wall), round_join(s));
     let holes = spread_points(&safe, s.dowels as usize);
     if holes.len() < s.dowels as usize {
-        out.warnings.push(Warning::DowelsShort {
-            placed: holes.len() as u32,
-            wanted: s.dowels,
-        });
+        out.warnings.push(Warning::DowelsShort { placed: holes.len() as u32, wanted: s.dowels });
     }
     holes
 }
@@ -953,10 +825,7 @@ pub fn spread_points(r: &[Shape], n: usize) -> Vec<P2> {
         return Vec::new();
     }
     let m = cand.len() as f64;
-    let c = [
-        cand.iter().map(|p| p[0]).sum::<f64>() / m,
-        cand.iter().map(|p| p[1]).sum::<f64>() / m,
-    ];
+    let c = [cand.iter().map(|p| p[0]).sum::<f64>() / m, cand.iter().map(|p| p[1]).sum::<f64>() / m];
     let d2 = |p: P2, q: P2| det::powi(p[0] - q[0], 2) + det::powi(p[1] - q[1], 2);
     let pick = |score: &dyn Fn(P2) -> f64| -> Option<(P2, f64)> {
         let mut best: Option<(P2, f64)> = None;
@@ -973,12 +842,7 @@ pub fn spread_points(r: &[Shape], n: usize) -> Vec<P2> {
     }
     let mut picked: Vec<P2> = pick(&|p| d2(p, c)).into_iter().map(|(p, _)| p).collect();
     while picked.len() < n {
-        let nearest = |p: P2| {
-            picked
-                .iter()
-                .map(|&q| d2(p, q))
-                .fold(f64::INFINITY, f64::min)
-        };
+        let nearest = |p: P2| picked.iter().map(|&q| d2(p, q)).fold(f64::INFINITY, f64::min);
         match pick(&nearest) {
             Some((p, v)) if v >= 1e-6 => picked.push(p),
             _ => break,
@@ -999,9 +863,7 @@ fn rod(model: &mut dyn Sectioner, s: &FabSettings, b: [f64; 6], out: &mut Out) -
         return Ok(());
     }
     let centre = s.rod_at.unwrap_or_else(|| {
-        let outlines = cuts
-            .iter()
-            .flat_map(|c| c.region.iter().map(|sh| &sh.outer));
+        let outlines = cuts.iter().flat_map(|c| c.region.iter().map(|sh| &sh.outer));
         let [x0, y0, x1, y1] = region::ring_bounds(outlines).unwrap_or([0.0; 4]);
         [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
     });
@@ -1011,32 +873,16 @@ fn rod(model: &mut dyn Sectioner, s: &FabSettings, b: [f64; 6], out: &mut Out) -
     for cut in &cuts {
         let mut reg = cut.region.clone();
         let reach = hub_r - HUB_SLACK;
-        let inner = if reach > 0.0 {
-            region::offset(&reg, -reach, round_join(s))
-        } else {
-            reg.clone()
-        };
+        let inner = if reach > 0.0 { region::offset(&reg, -reach, round_join(s)) } else { reg.clone() };
         if !region::contains(&inner, centre) {
             let hub = region::disk(centre, hub_r, s.chord);
             let width = (2.0 * s.wall).max(s.rod_diameter);
             reg = region::union_all(&[reg.clone(), hub, bridges(&reg, centre, width)]);
-            out.warnings.push(Warning::RodHub {
-                part: cut.name.clone(),
-            });
+            out.warnings.push(Warning::RodHub { part: cut.name.clone() });
         }
         let frame = axis.frame(cut.at);
         let shape = region::difference(&reg, &hole);
-        add_pieces(
-            out,
-            &cut.name,
-            PartKind::Slice,
-            &shape,
-            frame,
-            s,
-            &[],
-            &[],
-            &[],
-        )?;
+        add_pieces(out, &cut.name, PartKind::Slice, &shape, frame, s, &[], &[], &[])?;
     }
     spacers(&cuts, s, centre, bore, hub_r, out)
 }
@@ -1062,12 +908,7 @@ fn bridges(reg: &[Shape], p: P2, width: f64) -> Region {
         let (ex, ey) = (dx / len, dy / len);
         let far = [q[0] + ex * width, q[1] + ey * width];
         let (nx, ny) = (-ey * width / 2.0, ex * width / 2.0);
-        rings.push(vec![
-            [p[0] + nx, p[1] + ny],
-            [far[0] + nx, far[1] + ny],
-            [far[0] - nx, far[1] - ny],
-            [p[0] - nx, p[1] - ny],
-        ]);
+        rings.push(vec![[p[0] + nx, p[1] + ny], [far[0] + nx, far[1] + ny], [far[0] - nx, far[1] - ny], [p[0] - nx, p[1] - ny]]);
     }
     region::from_rings(&rings, false)
 }
@@ -1076,14 +917,7 @@ fn bridges(reg: &[Shape], p: P2, width: f64) -> Region {
 /// slices, a whole number of sheets each, and where each copy goes; a
 /// [`Warning::GapsNotWhole`] when a gap is more than half a millimetre off a whole number of
 /// sheets.
-fn spacers(
-    cuts: &[Cut],
-    s: &FabSettings,
-    centre: P2,
-    bore: f64,
-    hub_r: f64,
-    out: &mut Out,
-) -> FlatResult<()> {
+fn spacers(cuts: &[Cut], s: &FabSettings, centre: P2, bore: f64, hub_r: f64, out: &mut Out) -> FlatResult<()> {
     let t = s.thickness;
     let gaps: Vec<(f64, f64)> = cuts
         .windows(2)
@@ -1097,25 +931,14 @@ fn spacers(
     if total > MAX_SPACERS as f64 {
         return Err(FlatError::TooBig("more spacer rings than allowed"));
     }
-    let ring = region::pieces(
-        &region::difference(
-            &region::disk([0.0, 0.0], hub_r, s.chord),
-            &region::disk([0.0, 0.0], bore, s.chord),
-        ),
-        0.0,
-    );
+    let ring = region::pieces(&region::difference(&region::disk([0.0, 0.0], hub_r, s.chord), &region::disk([0.0, 0.0], bore, s.chord)), 0.0);
     if let (true, Some(shape)) = (total > 0.0, ring.into_iter().next()) {
         let mut places = Vec::new();
         for &(a, g) in &gaps {
             let n = sheets(g) as u64;
             for r in 0..n {
-                let f = s
-                    .axis
-                    .frame(a + t / 2.0 + (r as f64 + 0.5) * (g / n as f64));
-                places.push(Frame {
-                    origin: f.to3d(centre[0], centre[1], 0.0),
-                    ..f
-                });
+                let f = s.axis.frame(a + t / 2.0 + (r as f64 + 0.5) * (g / n as f64));
+                places.push(Frame { origin: f.to3d(centre[0], centre[1], 0.0), ..f });
             }
         }
         if let Some(&first) = places.first() {
@@ -1131,10 +954,7 @@ fn spacers(
             });
         }
     }
-    if gaps
-        .iter()
-        .any(|&(_, g)| (g - (g / t).round_ties_even() * t).abs() > GAP_SLACK)
-    {
+    if gaps.iter().any(|&(_, g)| (g - (g / t).round_ties_even() * t).abs() > GAP_SLACK) {
         out.warnings.push(Warning::GapsNotWhole { thickness: t });
     }
     Ok(())
@@ -1155,19 +975,11 @@ struct PlateMap {
 
 impl PlateMap {
     fn to_local(self, [x, y]: P2) -> P2 {
-        if self.back {
-            [y, self.u1 - x]
-        } else {
-            [x, y - self.v0]
-        }
+        if self.back { [y, self.u1 - x] } else { [x, y - self.v0] }
     }
 
     fn to_slice(self, [p, q]: P2) -> P2 {
-        if self.back {
-            [self.u1 - q, p]
-        } else {
-            [p, q + self.v0]
-        }
+        if self.back { [self.u1 - q, p] } else { [p, q + self.v0] }
     }
 }
 
@@ -1182,20 +994,11 @@ struct Slot {
 
 /// Upright slices across X or Y with tabs in slots of a base plate under the model (or a back
 /// plate behind it, `back`).
-fn plated(
-    model: &mut dyn Sectioner,
-    s: &FabSettings,
-    b: [f64; 6],
-    back: bool,
-    out: &mut Out,
-) -> FlatResult<()> {
+fn plated(model: &mut dyn Sectioner, s: &FabSettings, b: [f64; 6], back: bool, out: &mut Out) -> FlatResult<()> {
     let axis = s.axis;
     let (lo, hi) = extent(b, axis);
     let cuts = slices(model, axis, &positions(lo, hi, s, false)?, s, out, "S")?;
-    let Some([u0, _, _, v1]) = region::ring_bounds(
-        cuts.iter()
-            .flat_map(|c| c.region.iter().map(|sh| &sh.outer)),
-    ) else {
+    let Some([u0, _, _, v1]) = region::ring_bounds(cuts.iter().flat_map(|c| c.region.iter().map(|sh| &sh.outer))) else {
         return Ok(());
     };
     // the plate goes against the model itself, not just its outermost slice
@@ -1206,24 +1009,9 @@ fn plated(
     for (k, cut) in cuts.iter().enumerate() {
         let loc = region::map(&cut.region, |p| map.to_local(p), false);
         let (loc, tabs) = with_foot_and_tabs(&loc, s.thickness);
-        slots.extend(tabs.iter().map(|&(a, b)| Slot {
-            slice: k + 1,
-            at: cut.at,
-            a,
-            b,
-        }));
+        slots.extend(tabs.iter().map(|&(a, b)| Slot { slice: k + 1, at: cut.at, a, b }));
         let shape = region::map(&loc, |p| map.to_slice(p), false);
-        add_pieces(
-            out,
-            &cut.name,
-            PartKind::Slice,
-            &shape,
-            axis.frame(cut.at),
-            s,
-            &[],
-            &[],
-            &[],
-        )?;
+        add_pieces(out, &cut.name, PartKind::Slice, &shape, axis.frame(cut.at), s, &[], &[], &[])?;
     }
     let corners = [[u0, v0], [u1, v1], [u0, v1], [u1, v0]];
     let along: Vec<f64> = corners.iter().map(|&c| map.to_local(c)[0]).collect();
@@ -1253,18 +1041,11 @@ fn with_foot_and_tabs(loc: &[Shape], t: f64) -> (Region, Vec<(f64, f64)>) {
     let w = fb - fa;
     let tabs: Vec<(f64, f64)> = if w >= TWO_TABS_SHEETS * t {
         let tw = (TAB_SHEETS * t).max(TAB_SHARE * w).min(TAB_MAX);
-        [0.25, 0.75]
-            .iter()
-            .map(|f| (fa + w * f - tw / 2.0, fa + w * f + tw / 2.0))
-            .collect()
+        [0.25, 0.75].iter().map(|f| (fa + w * f - tw / 2.0, fa + w * f + tw / 2.0)).collect()
     } else {
         vec![(fa + w / 4.0, fb - w / 4.0)]
     };
-    let rects: Vec<Region> = tabs
-        .iter()
-        .map(|&(a, b)| region::rect(a, -t, b, 0.01))
-        .chain(std::iter::once(loc))
-        .collect();
+    let rects: Vec<Region> = tabs.iter().map(|&(a, b)| region::rect(a, -t, b, 0.01)).chain(std::iter::once(loc)).collect();
     (region::union_all(&rects), tabs)
 }
 
@@ -1279,28 +1060,15 @@ const NUMBER_HEIGHT: f64 = 3.0;
 /// The plate in its `(a, p)` coordinates (`a` along the slicing axis, `p` along the plate):
 /// at least a margin past the slices, grown to hold the slice numbers, a slot (sheet plus
 /// play wide) for every tab, and each slice's number engraved below its slots.
-fn plate_outline(
-    cs: &[f64],
-    along: &[f64],
-    slots: &[Slot],
-    s: &FabSettings,
-) -> (Region, Vec<Mark>) {
+fn plate_outline(cs: &[f64], along: &[f64], slots: &[Slot], s: &FabSettings) -> (Region, Vec<Mark>) {
     let (t, play, m) = (s.thickness, s.play, s.plate_margin);
     let lo = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min);
     let hi = |v: &[f64]| v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let mut marks = Vec::new();
     for (k, &c) in cs.iter().enumerate() {
-        let low = slots
-            .iter()
-            .filter(|sl| sl.slice == k + 1)
-            .map(|sl| sl.a)
-            .fold(f64::INFINITY, f64::min);
+        let low = slots.iter().filter(|sl| sl.slice == k + 1).map(|sl| sl.a).fold(f64::INFINITY, f64::min);
         if low.is_finite() {
-            marks.push(Mark {
-                text: (k + 1).to_string(),
-                at: [c, low - NUMBER_DROP],
-                height: NUMBER_HEIGHT,
-            });
+            marks.push(Mark { text: (k + 1).to_string(), at: [c, low - NUMBER_DROP], height: NUMBER_HEIGHT });
         }
     }
     // the margin is the least the plate reaches; it grows wherever a number, with the label
@@ -1317,17 +1085,7 @@ fn plate_outline(
     }
     let plate = region::rect(a0, p0, a1, hi(along) + m);
     let w = t + play;
-    let cuts: Vec<Shape> = slots
-        .iter()
-        .flat_map(|sl| {
-            region::rect(
-                sl.at - w / 2.0,
-                sl.a - play / 2.0,
-                sl.at + w / 2.0,
-                sl.b + play / 2.0,
-            )
-        })
-        .collect();
+    let cuts: Vec<Shape> = slots.iter().flat_map(|sl| region::rect(sl.at - w / 2.0, sl.a - play / 2.0, sl.at + w / 2.0, sl.b + play / 2.0)).collect();
     (region::difference(&plate, &cuts), marks)
 }
 
@@ -1335,79 +1093,22 @@ fn plate_outline(
 /// slices' u, its `(a, p)` mapping straight to (along the axis, z); a base plate lies at
 /// `zmin - t/2`, its `(a, p)` being `(x, y)` for X slices and `(y, x)` (mirrored back to
 /// `(x, y)`) for Y slices.
-fn plate_part(
-    plate: Region,
-    marks: Vec<Mark>,
-    axis: Axis,
-    back: bool,
-    u1: f64,
-    v0: f64,
-    s: &FabSettings,
-    out: &mut Out,
-) -> FlatResult<()> {
+fn plate_part(plate: Region, marks: Vec<Mark>, axis: Axis, back: bool, u1: f64, v0: f64, s: &FabSettings, out: &mut Out) -> FlatResult<()> {
     let t = s.thickness;
     let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
     let (frame, shape, marks) = match (back, axis) {
-        (true, Axis::Y) => (
-            Frame {
-                origin: [u1 + t / 2.0, 0.0, 0.0],
-                u: y,
-                v: z,
-                n: x,
-            },
-            plate,
-            marks,
-        ),
-        (true, _) => (
-            Frame {
-                origin: [0.0, u1 + t / 2.0, 0.0],
-                u: x,
-                v: z,
-                n: [0.0, -1.0, 0.0],
-            },
-            plate,
-            marks,
-        ),
+        (true, Axis::Y) => (Frame { origin: [u1 + t / 2.0, 0.0, 0.0], u: y, v: z, n: x }, plate, marks),
+        (true, _) => (Frame { origin: [0.0, u1 + t / 2.0, 0.0], u: x, v: z, n: [0.0, -1.0, 0.0] }, plate, marks),
         (false, Axis::Y) => (
-            Frame {
-                origin: [0.0, 0.0, v0 - t / 2.0],
-                u: x,
-                v: y,
-                n: z,
-            },
+            Frame { origin: [0.0, 0.0, v0 - t / 2.0], u: x, v: y, n: z },
             region::map(&plate, |[a, p]| [p, a], true),
-            marks
-                .into_iter()
-                .map(|m| Mark {
-                    at: [m.at[1], m.at[0]],
-                    ..m
-                })
-                .collect(),
+            marks.into_iter().map(|m| Mark { at: [m.at[1], m.at[0]], ..m }).collect(),
         ),
-        (false, _) => (
-            Frame {
-                origin: [0.0, 0.0, v0 - t / 2.0],
-                u: x,
-                v: y,
-                n: z,
-            },
-            plate,
-            marks,
-        ),
+        (false, _) => (Frame { origin: [0.0, 0.0, v0 - t / 2.0], u: x, v: y, n: z }, plate, marks),
     };
     let name = if back { "Back plate" } else { "Base plate" };
     // every piece of a plate holds slices in its slots: none is loose
-    add_pieces(
-        out,
-        name,
-        PartKind::Plate,
-        &shape,
-        frame,
-        s,
-        &[],
-        &marks,
-        &shape,
-    )
+    add_pieces(out, name, PartKind::Plate, &shape, frame, s, &[], &marks, &shape)
 }
 
 // ---- waffle ---------------------------------------------------------------------------------
@@ -1420,11 +1121,7 @@ fn column(r: &[Shape], u: f64, half: f64) -> Vec<(f64, f64)> {
         return Vec::new();
     };
     let inside = region::intersection(r, &region::rect(u - half, v0, u + half, v1));
-    let mut all: Vec<(f64, f64)> = inside
-        .iter()
-        .filter_map(|p| region::ring_bounds(std::iter::once(&p.outer)))
-        .map(|b| (b[1], b[3]))
-        .collect();
+    let mut all: Vec<(f64, f64)> = inside.iter().filter_map(|p| region::ring_bounds(std::iter::once(&p.outer))).map(|b| (b[1], b[3])).collect();
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out: Vec<(f64, f64)> = Vec::new();
     for (a, b) in all {
@@ -1443,12 +1140,7 @@ fn column(r: &[Shape], u: f64, half: f64) -> Vec<(f64, f64)> {
 /// so the X slices stand first and the Y slices drop on from above. Where the line runs through
 /// more material, the X slice is cut through above and the Y slice below; the pieces this frees
 /// are reported.
-fn waffle(
-    model: &mut dyn Sectioner,
-    s: &FabSettings,
-    b: [f64; 6],
-    out: &mut Out,
-) -> FlatResult<()> {
+fn waffle(model: &mut dyn Sectioner, s: &FabSettings, b: [f64; 6], out: &mut Out) -> FlatResult<()> {
     let (t, play) = (s.thickness, s.play);
     let w = t + play;
     let (x0, x1) = extent(b, Axis::X);
@@ -1484,37 +1176,14 @@ fn waffle(
             let zm = (z0 + z1) / 2.0;
             hx.extend(region::rect(yc.at - reach, lo, yc.at + reach, hi));
             hy.extend(region::rect(xc.at - reach, lo, xc.at + reach, hi));
-            cx.extend(region::rect(
-                yc.at - w / 2.0,
-                zm - play / 2.0,
-                yc.at + w / 2.0,
-                hi,
-            ));
-            cy.extend(region::rect(
-                xc.at - w / 2.0,
-                lo,
-                xc.at + w / 2.0,
-                zm + play / 2.0,
-            ));
+            cx.extend(region::rect(yc.at - w / 2.0, zm - play / 2.0, yc.at + w / 2.0, hi));
+            cy.extend(region::rect(xc.at - w / 2.0, lo, xc.at + w / 2.0, zm + play / 2.0));
         }
     }
-    for (set, cuts, holds, axis) in [
-        (&xs, &cut_x, &hold_x, Axis::X),
-        (&ys, &cut_y, &hold_y, Axis::Y),
-    ] {
+    for (set, cuts, holds, axis) in [(&xs, &cut_x, &hold_x, Axis::X), (&ys, &cut_y, &hold_y, Axis::Y)] {
         for ((c, cut), held) in set.iter().zip(cuts).zip(holds) {
             let shape = region::difference(&c.region, cut);
-            add_pieces(
-                out,
-                &c.name,
-                PartKind::Slice,
-                &shape,
-                axis.frame(c.at),
-                s,
-                &[],
-                &[],
-                held,
-            )?;
+            add_pieces(out, &c.name, PartKind::Slice, &shape, axis.frame(c.at), s, &[], &[], held)?;
         }
     }
     if cut_x.iter().all(Vec::is_empty) {
@@ -1533,40 +1202,13 @@ mod tests {
         // a mark between them lies on neither and goes
         let mut reg = region::rect(0.0, 0.0, 40.0, 20.0);
         reg.extend(region::rect(60.0, 0.0, 90.0, 20.0));
-        let mark = |text: &str, x: f64| Mark {
-            text: text.to_string(),
-            at: [x, 10.0],
-            height: 4.0,
-        };
+        let mark = |text: &str, x: f64| Mark { text: text.to_string(), at: [x, 10.0], height: 4.0 };
         let marks = [mark("S1", 10.0), mark("S2", 70.0), mark("S3", 50.0)];
-        let mut out = Out {
-            parts: Vec::new(),
-            warnings: Vec::new(),
-        };
+        let mut out = Out { parts: Vec::new(), warnings: Vec::new() };
         let s = settings(Style::Base);
         let frame = Axis::Z.frame(0.0);
-        add_pieces(
-            &mut out,
-            "P",
-            PartKind::Plate,
-            &reg,
-            frame,
-            &s,
-            &[],
-            &marks,
-            &[],
-        )
-        .unwrap();
-        let got: Vec<(&str, Vec<&str>)> = out
-            .parts
-            .iter()
-            .map(|p| {
-                (
-                    p.name.as_str(),
-                    p.marks.iter().map(|m| m.text.as_str()).collect(),
-                )
-            })
-            .collect();
+        add_pieces(&mut out, "P", PartKind::Plate, &reg, frame, &s, &[], &marks, &[]).unwrap();
+        let got: Vec<(&str, Vec<&str>)> = out.parts.iter().map(|p| (p.name.as_str(), p.marks.iter().map(|m| m.text.as_str()).collect())).collect();
         assert_eq!(got, [("Pa", vec!["S1"]), ("Pb", vec!["S2"])]);
         assert!(out.parts.iter().all(|p| p.kind == PartKind::Plate));
         assert!(matches!(
@@ -1580,15 +1222,11 @@ mod tests {
         assert_eq!(COUNT_LIMIT, format!("0 to {MAX_SLICES}"));
         assert_eq!(DOWELS_LIMIT, format!("0 to {MAX_DOWELS}"));
         assert_eq!(MIN_AREA_LIMIT, format!("0 to {MAX_AREA} mm²"));
-        assert_eq!(
-            LOOSE_AREA_LIMIT,
-            format!("more than 0 and at most {MAX_AREA} mm²")
-        );
+        assert_eq!(LOOSE_AREA_LIMIT, format!("more than 0 and at most {MAX_AREA} mm²"));
     }
+    use crate::flat::api_primitives::create_sphere;
     use crate::flat::section::BrepSection;
-    use solidcore::geom::vector3d::Point3;
-    use solidcore::kernel::Kernel;
-    use solidcore::primitive::api_primitives::create_sphere;
+    use crate::flat::{Kernel, Point3};
     use std::f64::consts::{PI, TAU};
 
     // ---- analytic models ----------------------------------------------------------------
@@ -1661,20 +1299,13 @@ mod tests {
             if d.abs() >= self.r {
                 return Ok(Vec::new());
             }
-            Ok(region::disk(
-                uv(axis, self.c),
-                (self.r * self.r - d * d).sqrt(),
-                0.005,
-            ))
+            Ok(region::disk(uv(axis, self.c), (self.r * self.r - d * d).sqrt(), 0.005))
         }
     }
 
     /// A sphere of radius 50 standing on z = 0.
     fn test_sphere() -> Sphere {
-        Sphere {
-            c: [0.0, 0.0, 50.0],
-            r: 50.0,
-        }
+        Sphere { c: [0.0, 0.0, 50.0], r: 50.0 }
     }
 
     /// A torus about the Z axis through `c`: annuli across Z, the two-lobed or one-lobed
@@ -1701,10 +1332,7 @@ mod tests {
                 }
                 let h = (small * small - d * d).sqrt();
                 let centre = [c[0], c[1]];
-                return Ok(region::difference(
-                    &region::disk(centre, big + h, 0.005),
-                    &region::disk(centre, big - h, 0.005),
-                ));
+                return Ok(region::difference(&region::disk(centre, big + h, 0.005), &region::disk(centre, big - h, 0.005)));
             }
             // across X the slice's u is y; across Y it is x; v is z either way
             let uc = if axis == Axis::X { c[1] } else { c[0] };
@@ -1715,28 +1343,14 @@ mod tests {
             let n = 720_u32;
             let at_phi = |phi: f64, sign: f64| {
                 let rho = big + small * det::cos(phi);
-                [
-                    uc + sign * (rho * rho - a * a).max(0.0).sqrt(),
-                    c[2] + small * det::sin(phi),
-                ]
+                [uc + sign * (rho * rho - a * a).max(0.0).sqrt(), c[2] + small * det::sin(phi)]
             };
             let rings: Vec<Ring> = if a < big - small {
-                [1.0, -1.0]
-                    .iter()
-                    .map(|&sg| {
-                        (0..n)
-                            .map(|k| at_phi(TAU * f64::from(k) / f64::from(n), sg))
-                            .collect()
-                    })
-                    .collect()
+                [1.0, -1.0].iter().map(|&sg| (0..n).map(|k| at_phi(TAU * f64::from(k) / f64::from(n), sg)).collect()).collect()
             } else {
                 let phi0 = det::acos(((a - big) / small).clamp(-1.0, 1.0));
-                let mut ring: Ring = (0..n)
-                    .map(|k| at_phi(-phi0 + 2.0 * phi0 * f64::from(k) / f64::from(n), 1.0))
-                    .collect();
-                ring.extend(
-                    (0..n).map(|k| at_phi(phi0 - 2.0 * phi0 * f64::from(k) / f64::from(n), -1.0)),
-                );
+                let mut ring: Ring = (0..n).map(|k| at_phi(-phi0 + 2.0 * phi0 * f64::from(k) / f64::from(n), 1.0)).collect();
+                ring.extend((0..n).map(|k| at_phi(phi0 - 2.0 * phi0 * f64::from(k) / f64::from(n), -1.0)));
                 vec![ring]
             };
             Ok(region::from_rings(&rings, true))
@@ -1745,11 +1359,7 @@ mod tests {
 
     /// A torus of major radius 40 and minor radius 15 about z = 20.
     fn test_torus() -> Torus {
-        Torus {
-            c: [0.0, 0.0, 20.0],
-            big: 40.0,
-            small: 15.0,
-        }
+        Torus { c: [0.0, 0.0, 20.0], big: 40.0, small: 15.0 }
     }
 
     /// A model with no material at all, finite bounds.
@@ -1778,10 +1388,7 @@ mod tests {
 
         fn section(&mut self, _: Axis, _: f64) -> FlatResult<Region> {
             if self.bad {
-                return Ok(vec![Shape {
-                    outer: vec![[0.0, 0.0], [f64::NAN, 1.0], [1.0, f64::INFINITY]],
-                    holes: Vec::new(),
-                }]);
+                return Ok(vec![Shape { outer: vec![[0.0, 0.0], [f64::NAN, 1.0], [1.0, f64::INFINITY]], holes: Vec::new() }]);
             }
             Ok(region::rect(0.0, 0.0, 10.0, 10.0))
         }
@@ -1816,27 +1423,16 @@ mod tests {
 
     /// Three 3 mm layers of a 100 x 60 block with a 1600 mm² and a 25 mm² island beside it.
     fn islands() -> Boxes {
-        Boxes(vec![
-            ([0.0, 0.0, 0.0], [100.0, 60.0, 9.0]),
-            ([150.0, 0.0, 0.0], [190.0, 40.0, 9.0]),
-            ([120.0, 0.0, 0.0], [125.0, 5.0, 9.0]),
-        ])
+        Boxes(vec![([0.0, 0.0, 0.0], [100.0, 60.0, 9.0]), ([150.0, 0.0, 0.0], [190.0, 40.0, 9.0]), ([120.0, 0.0, 0.0], [125.0, 5.0, 9.0])])
     }
 
     fn stacked_loose(loose: Loose) -> FabResult {
-        let s = FabSettings {
-            dowels: 0,
-            loose,
-            ..settings(Style::Stacked)
-        };
+        let s = FabSettings { dowels: 0, loose, ..settings(Style::Stacked) };
         make(&mut islands(), &s).unwrap()
     }
 
     fn names_areas(r: &FabResult) -> Vec<(String, f64)> {
-        r.parts
-            .iter()
-            .map(|p| (p.name.clone(), region::shape_area(&p.shape).round()))
-            .collect()
+        r.parts.iter().map(|p| (p.name.clone(), region::shape_area(&p.shape).round())).collect()
     }
 
     #[test]
@@ -1849,16 +1445,9 @@ mod tests {
             want.push((format!("L{l}c"), 25.0));
         }
         assert_eq!(names_areas(&r), want);
-        let falls: Vec<&Warning> = r
-            .warnings
-            .iter()
-            .filter(|w| matches!(w, Warning::FallsApart { pieces: 3, .. }))
-            .collect();
+        let falls: Vec<&Warning> = r.warnings.iter().filter(|w| matches!(w, Warning::FallsApart { pieces: 3, .. })).collect();
         assert_eq!(falls.len(), 3);
-        assert!(!r
-            .warnings
-            .iter()
-            .any(|w| matches!(w, Warning::LoosePiecesDropped { .. })));
+        assert!(!r.warnings.iter().any(|w| matches!(w, Warning::LoosePiecesDropped { .. })));
         // the setting left out of a saved slicing reads as keep
         let json = serde_json::to_value(settings(Style::Stacked)).unwrap();
         let mut old = json.as_object().unwrap().clone();
@@ -1880,24 +1469,12 @@ mod tests {
             .warnings
             .iter()
             .filter_map(|w| match w {
-                Warning::LoosePiecesDropped { part, pieces, area } => {
-                    Some((part.clone(), *pieces, area.round()))
-                }
+                Warning::LoosePiecesDropped { part, pieces, area } => Some((part.clone(), *pieces, area.round())),
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            dropped,
-            [
-                ("L1".to_string(), 1, 25.0),
-                ("L2".to_string(), 1, 25.0),
-                ("L3".to_string(), 1, 25.0)
-            ]
-        );
-        assert!(r
-            .warnings
-            .iter()
-            .all(|w| !matches!(w, Warning::FallsApart { pieces, .. } if *pieces != 2)));
+        assert_eq!(dropped, [("L1".to_string(), 1, 25.0), ("L2".to_string(), 1, 25.0), ("L3".to_string(), 1, 25.0)]);
+        assert!(r.warnings.iter().all(|w| !matches!(w, Warning::FallsApart { pieces, .. } if *pieces != 2)));
     }
 
     #[test]
@@ -1905,10 +1482,7 @@ mod tests {
         let r = stacked_loose(Loose::DropAll);
         let want: Vec<(String, f64)> = (1..=3).map(|l| (format!("L{l}"), 6000.0)).collect();
         assert_eq!(names_areas(&r), want);
-        assert!(!r
-            .warnings
-            .iter()
-            .any(|w| matches!(w, Warning::FallsApart { .. })));
+        assert!(!r.warnings.iter().any(|w| matches!(w, Warning::FallsApart { .. })));
         assert!(r.warnings.iter().all(|w| matches!(
             w,
             Warning::LoosePiecesDropped { pieces: 2, area, .. } if area.round() == 1625.0
@@ -1920,29 +1494,16 @@ mod tests {
         // a bar floating over the block along X crosses the Y slice at y = 30: its pieces in
         // the X slices border that slice's slot, and its piece in Y2 crosses the X slices; a
         // small cube over the block at x = 50 crosses no Y slice and is loose in X3
-        let model = || {
-            Boxes(vec![
-                ([0.0, 0.0, 0.0], [100.0, 60.0, 40.0]),
-                ([0.0, 25.0, 50.0], [100.0, 35.0, 60.0]),
-                ([45.0, 2.0, 50.0], [55.0, 6.0, 56.0]),
-            ])
-        };
+        let model =
+            || Boxes(vec![([0.0, 0.0, 0.0], [100.0, 60.0, 40.0]), ([0.0, 25.0, 50.0], [100.0, 35.0, 60.0]), ([45.0, 2.0, 50.0], [55.0, 6.0, 56.0])]);
         let run = |loose| {
-            let s = FabSettings {
-                spacing: 20.0,
-                loose,
-                ..settings(Style::Waffle)
-            };
+            let s = FabSettings { spacing: 20.0, loose, ..settings(Style::Waffle) };
             make(&mut model(), &s).unwrap()
         };
         let keep = run(Loose::Keep);
         let all = run(Loose::DropAll);
         assert_eq!(all.parts.len() + 1, keep.parts.len());
-        let dropped: Vec<&Warning> = all
-            .warnings
-            .iter()
-            .filter(|w| matches!(w, Warning::LoosePiecesDropped { .. }))
-            .collect();
+        let dropped: Vec<&Warning> = all.warnings.iter().filter(|w| matches!(w, Warning::LoosePiecesDropped { .. })).collect();
         assert!(
             matches!(
                 dropped.as_slice(),
@@ -1952,22 +1513,14 @@ mod tests {
             "{dropped:?}"
         );
         // the bar's piece in Y2 stays
-        assert!(all.parts.iter().any(
-            |p| p.name.starts_with("Y2") && (region::shape_area(&p.shape) - 1000.0).abs() < 1.0
-        ));
+        assert!(all.parts.iter().any(|p| p.name.starts_with("Y2") && (region::shape_area(&p.shape) - 1000.0).abs() < 1.0));
     }
 
     #[test]
     fn loose_drop_area_is_validated() {
         for area in [0.0, -1.0, f64::NAN, f64::INFINITY, 2e8] {
-            let s = FabSettings {
-                loose: Loose::DropBelow { area },
-                ..settings(Style::Stacked)
-            };
-            assert!(matches!(
-                validate(&s),
-                Err(FlatError::Setting { name: "loose", .. })
-            ));
+            let s = FabSettings { loose: Loose::DropBelow { area }, ..settings(Style::Stacked) };
+            assert!(matches!(validate(&s), Err(FlatError::Setting { name: "loose", .. })));
         }
     }
 
@@ -1986,18 +1539,11 @@ mod tests {
 
     fn centroid(r: &Ring) -> P2 {
         let n = r.len() as f64;
-        [
-            r.iter().map(|p| p[0]).sum::<f64>() / n,
-            r.iter().map(|p| p[1]).sum::<f64>() / n,
-        ]
+        [r.iter().map(|p| p[0]).sum::<f64>() / n, r.iter().map(|p| p[1]).sum::<f64>() / n]
     }
 
     fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
+        [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
     }
 
     /// Every part normalised (outline counter-clockwise, holes clockwise, material), and
@@ -2006,11 +1552,7 @@ mod tests {
         for p in &res.parts {
             assert!(p.shape.outer.len() >= 3, "{}", p.name);
             assert!(region::ring_area(&p.shape.outer) > 0.0, "{}", p.name);
-            assert!(
-                p.shape.holes.iter().all(|h| region::ring_area(h) < 0.0),
-                "{}",
-                p.name
-            );
+            assert!(p.shape.holes.iter().all(|h| region::ring_area(h) < 0.0), "{}", p.name);
             assert!(region::shape_area(&p.shape) > 0.0, "{}", p.name);
             assert!(p.copies >= 1);
             for f in std::iter::once(&p.frame).chain(&p.places) {
@@ -2029,11 +1571,7 @@ mod tests {
 
     #[test]
     fn stacked_box_has_ten_layers_with_dowel_holes_lined_up() {
-        let s = FabSettings {
-            thickness: 4.0,
-            dowels: 2,
-            ..settings(Style::Stacked)
-        };
+        let s = FabSettings { thickness: 4.0, dowels: 2, ..settings(Style::Stacked) };
         let res = make(&mut test_box(), &s).unwrap();
         assert_eq!(res.parts.len(), 10); // 40 mm / 4 mm
         assert_eq!(res.count(), 10);
@@ -2059,30 +1597,19 @@ mod tests {
 
     #[test]
     fn stacked_sphere_guides_go_on_the_bigger_neighbour() {
-        let s = FabSettings {
-            thickness: 5.0,
-            dowels: 0,
-            ..settings(Style::Stacked)
-        };
+        let s = FabSettings { thickness: 5.0, dowels: 0, ..settings(Style::Stacked) };
         let res = make(&mut test_sphere(), &s).unwrap();
         assert_eq!(res.parts.len(), 20);
         assert!(res.parts.iter().all(|p| p.shape.holes.is_empty()));
         // the end layers are the smallest: nothing smaller sits on them
         assert!(res.parts[0].engrave.is_empty() && res.parts[19].engrave.is_empty());
         assert!(!res.parts[9].engrave.is_empty());
-        assert_eq!(
-            res.parts.iter().filter(|p| !p.engrave.is_empty()).count(),
-            18
-        );
+        assert_eq!(res.parts.iter().filter(|p| !p.engrave.is_empty()).count(), 18);
         for p in &res.parts {
             for line in &p.engrave {
                 assert!(line.len() >= 2);
                 for &q in line {
-                    assert!(
-                        region::contains(std::slice::from_ref(&p.shape), q),
-                        "{}",
-                        p.name
-                    );
+                    assert!(region::contains(std::slice::from_ref(&p.shape), q), "{}", p.name);
                 }
             }
         }
@@ -2093,17 +1620,13 @@ mod tests {
     fn to_segment(p: P2, a: P2, b: P2) -> f64 {
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let len2 = dx * dx + dy * dy;
-        let t = if len2 > 0.0 {
-            (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let t = if len2 > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
         det::hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
     }
 
     #[test]
     fn stacked_sphere_names_keep_clear_of_the_guide_lines() {
-        use crate::flat::finish::{finish, Machine, SheetSettings};
+        use crate::flat::finish::{Machine, SheetSettings, finish};
         // 3 mm layers of a round body: the band outside each smaller neighbour's outline is
         // under 2 mm wide on most of them, so the name has to go inside it
         let res = make(&mut test_sphere(), &settings(Style::Stacked)).unwrap();
@@ -2136,13 +1659,7 @@ mod tests {
 
     #[test]
     fn rod_spacers_fill_the_gaps() {
-        let s = FabSettings {
-            axis: Axis::X,
-            thickness: 3.0,
-            spacing: 12.0,
-            rod_diameter: 8.0,
-            ..settings(Style::Rod)
-        };
+        let s = FabSettings { axis: Axis::X, thickness: 3.0, spacing: 12.0, rod_diameter: 8.0, ..settings(Style::Rod) };
         let res = make(&mut test_box(), &s).unwrap();
         let slices = of_kind(&res, PartKind::Slice);
         assert_eq!(slices.len(), 9);
@@ -2171,44 +1688,22 @@ mod tests {
         let ring_area = region::shape_area(&spacer.shape);
         // inscribed polygons within the 0.01 chord: off by at most the perimeters times it
         let slack = TAU * (8.0 + 4.1) * 0.01;
-        assert!(
-            close(ring_area, PI * (64.0 - 4.1 * 4.1), slack),
-            "{ring_area}"
-        );
+        assert!(close(ring_area, PI * (64.0 - 4.1 * 4.1), slack), "{ring_area}");
         assert!(res.warnings.is_empty(), "{:?}", res.warnings);
         assert_sound(&res);
     }
 
     #[test]
     fn rod_through_a_torus_gets_hubs_and_stays_one_piece() {
-        let s = FabSettings {
-            axis: Axis::X,
-            thickness: 3.0,
-            ..settings(Style::Rod)
-        };
+        let s = FabSettings { axis: Axis::X, thickness: 3.0, ..settings(Style::Rod) };
         let res = make(&mut test_torus(), &s).unwrap();
-        let names: Vec<&str> = of_kind(&res, PartKind::Slice)
-            .iter()
-            .map(|p| p.name.as_str())
-            .collect();
+        let names: Vec<&str> = of_kind(&res, PartKind::Slice).iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names.len(), 8);
-        assert!(
-            names
-                .iter()
-                .all(|n| n.ends_with(|c: char| c.is_ascii_digit())),
-            "{names:?}"
-        );
-        let hubs: Vec<&Warning> = res
-            .warnings
-            .iter()
-            .filter(|w| matches!(w, Warning::RodHub { .. }))
-            .collect();
+        assert!(names.iter().all(|n| n.ends_with(|c: char| c.is_ascii_digit())), "{names:?}");
+        let hubs: Vec<&Warning> = res.warnings.iter().filter(|w| matches!(w, Warning::RodHub { .. })).collect();
         // the four middle slices (|x| < 25) are two lobes around the rod
         assert_eq!(hubs.len(), 4, "{:?}", res.warnings);
-        assert!(!res
-            .warnings
-            .iter()
-            .any(|w| matches!(w, Warning::FallsApart { .. })));
+        assert!(!res.warnings.iter().any(|w| matches!(w, Warning::FallsApart { .. })));
         assert_sound(&res);
     }
 
@@ -2216,13 +1711,7 @@ mod tests {
     fn plate_slots_match_the_tabs() {
         for style in [Style::Base, Style::Back] {
             for axis in [Axis::X, Axis::Y] {
-                let s = FabSettings {
-                    axis,
-                    thickness: 3.0,
-                    count: 5,
-                    play: 0.2,
-                    ..settings(style)
-                };
+                let s = FabSettings { axis, thickness: 3.0, count: 5, play: 0.2, ..settings(style) };
                 let res = make(&mut test_sphere(), &s).unwrap();
                 let plates = of_kind(&res, PartKind::Plate);
                 assert_eq!(plates.len(), 1);
@@ -2244,38 +1733,18 @@ mod tests {
 
     #[test]
     fn the_base_plate_lies_under_the_model_and_the_back_plate_behind_it() {
-        let s = FabSettings {
-            axis: Axis::X,
-            thickness: 3.0,
-            count: 4,
-            ..settings(Style::Base)
-        };
+        let s = FabSettings { axis: Axis::X, thickness: 3.0, count: 4, ..settings(Style::Base) };
         let res = make(&mut test_sphere(), &s).unwrap();
         let plate = of_kind(&res, PartKind::Plate)[0];
         assert_eq!(plate.name, "Base plate");
         assert!(close(plate.frame.origin[2], -1.5, 1e-12));
         assert_eq!(plate.frame.n, [0.0, 0.0, 1.0]);
-        let back = make(
-            &mut test_sphere(),
-            &FabSettings {
-                style: Style::Back,
-                ..s.clone()
-            },
-        )
-        .unwrap();
+        let back = make(&mut test_sphere(), &FabSettings { style: Style::Back, ..s.clone() }).unwrap();
         let plate = of_kind(&back, PartKind::Plate)[0];
         assert_eq!(plate.name, "Back plate");
         assert_eq!(plate.frame.origin, [0.0, 51.5, 0.0]);
         assert_eq!(plate.frame.n, [0.0, -1.0, 0.0]);
-        let back_y = make(
-            &mut test_sphere(),
-            &FabSettings {
-                style: Style::Back,
-                axis: Axis::Y,
-                ..s
-            },
-        )
-        .unwrap();
+        let back_y = make(&mut test_sphere(), &FabSettings { style: Style::Back, axis: Axis::Y, ..s }).unwrap();
         let plate = of_kind(&back_y, PartKind::Plate)[0];
         assert_eq!(plate.frame.origin, [51.5, 0.0, 0.0]);
         assert_eq!(plate.frame.n, [1.0, 0.0, 0.0]);
@@ -2284,12 +1753,7 @@ mod tests {
     #[test]
     fn every_slice_reaches_into_its_plate() {
         // each tab goes one sheet below the plate's top face (q = 0, z = 0 for a base plate)
-        let s = FabSettings {
-            axis: Axis::Y,
-            thickness: 3.0,
-            count: 3,
-            ..settings(Style::Base)
-        };
+        let s = FabSettings { axis: Axis::Y, thickness: 3.0, count: 3, ..settings(Style::Base) };
         let res = make(&mut test_sphere(), &s).unwrap();
         for p in of_kind(&res, PartKind::Slice) {
             let b = region::ring_bounds([&p.shape.outer]).unwrap();
@@ -2299,23 +1763,10 @@ mod tests {
 
     #[test]
     fn waffle_box_slots_meet_halfway() {
-        let s = FabSettings {
-            thickness: 3.0,
-            count: 3,
-            play: 0.2,
-            ..settings(Style::Waffle)
-        };
+        let s = FabSettings { thickness: 3.0, count: 3, play: 0.2, ..settings(Style::Waffle) };
         let res = make(&mut test_box(), &s).unwrap();
-        let xs: Vec<&FabPart> = res
-            .parts
-            .iter()
-            .filter(|p| p.name.starts_with('X'))
-            .collect();
-        let ys: Vec<&FabPart> = res
-            .parts
-            .iter()
-            .filter(|p| p.name.starts_with('Y'))
-            .collect();
+        let xs: Vec<&FabPart> = res.parts.iter().filter(|p| p.name.starts_with('X')).collect();
+        let ys: Vec<&FabPart> = res.parts.iter().filter(|p| p.name.starts_with('Y')).collect();
         assert_eq!((xs.len(), ys.len()), (3, 3));
         // an X slice is 60 x 40 with three slots from the top down to half height
         let slot = 3.0 * 3.2 * (20.0 + 0.1);
@@ -2327,11 +1778,7 @@ mod tests {
             assert!(close(top, 40.0, 1e-6));
         }
         for p in &ys {
-            assert!(close(
-                region::shape_area(&p.shape),
-                100.0 * 40.0 - slot,
-                1e-4
-            ));
+            assert!(close(region::shape_area(&p.shape), 100.0 * 40.0 - slot, 1e-4));
         }
         assert!(res.warnings.is_empty());
         assert_sound(&res);
@@ -2340,11 +1787,7 @@ mod tests {
 
     #[test]
     fn waffle_sphere_has_no_slivers_and_no_warnings() {
-        let s = FabSettings {
-            thickness: 3.0,
-            count: 6,
-            ..settings(Style::Waffle)
-        };
+        let s = FabSettings { thickness: 3.0, count: 6, ..settings(Style::Waffle) };
         let res = make(&mut test_sphere(), &s).unwrap();
         assert_eq!(res.parts.len(), 12);
         assert!(res.warnings.is_empty(), "{:?}", res.warnings);
@@ -2355,25 +1798,18 @@ mod tests {
     /// The lowest and highest material of `part` along its line at `u`, `None` with none.
     fn line(part: &FabPart, u: f64) -> Option<(f64, f64)> {
         let spans = region::spans_at_x(std::slice::from_ref(&part.shape), u);
-        Some((
-            spans.first()?.0,
-            spans.iter().map(|s| s.1).fold(f64::MIN, f64::max),
-        ))
+        Some((spans.first()?.0, spans.iter().map(|s| s.1).fold(f64::MIN, f64::max)))
     }
 
     /// The waffle's assembly rule: on every crossing line where both have material, an X part's
     /// material ends below where the Y part's begins, so the Y slices drop onto the standing X
     /// slices from above.
     fn line_split(res: &FabResult) {
-        let set = |c: char| -> Vec<&FabPart> {
-            res.parts.iter().filter(|p| p.name.starts_with(c)).collect()
-        };
+        let set = |c: char| -> Vec<&FabPart> { res.parts.iter().filter(|p| p.name.starts_with(c)).collect() };
         for x in set('X') {
             for y in set('Y') {
                 // an X part lies at x = its frame's origin, a Y part at y = its frame's
-                let (Some((_, top)), Some((bottom, _))) =
-                    (line(x, y.frame.origin[1]), line(y, x.frame.origin[0]))
-                else {
+                let (Some((_, top)), Some((bottom, _))) = (line(x, y.frame.origin[1]), line(y, x.frame.origin[0])) else {
                     continue;
                 };
                 assert!(top < bottom, "{} {}: {top} {bottom}", x.name, y.name);
@@ -2391,37 +1827,17 @@ mod tests {
             ([0.0, 49.0, 0.0], [49.0, 51.0, 20.0]),
             ([51.0, 49.0, 0.0], [100.0, 51.0, 20.0]),
         ]);
-        let s = FabSettings {
-            thickness: 3.0,
-            count: 1,
-            play: 0.2,
-            ..settings(Style::Waffle)
-        };
+        let s = FabSettings { thickness: 3.0, count: 1, play: 0.2, ..settings(Style::Waffle) };
         let res = make(&mut model, &s).unwrap();
-        assert!(
-            !res.warnings
-                .iter()
-                .any(|w| matches!(w, Warning::NeverCross)),
-            "{:?}",
-            res.warnings
-        );
-        assert_eq!(
-            columns_clear(&res, 3.0),
-            4,
-            "the four corners round the bore"
-        );
+        assert!(!res.warnings.iter().any(|w| matches!(w, Warning::NeverCross)), "{:?}", res.warnings);
+        assert_eq!(columns_clear(&res, 3.0), 4, "the four corners round the bore");
     }
 
     #[test]
     fn waffle_slots_a_sphere_crossing_its_line_misses() {
         // 25 slices each way across a sphere R 50: the crossing at (36, 36) lies outside the
         // sphere on its line (36² + 36² > 50²), but the 3 mm sheets there hold material of both
-        let s = FabSettings {
-            thickness: 3.0,
-            count: 25,
-            play: 0.2,
-            ..settings(Style::Waffle)
-        };
+        let s = FabSettings { thickness: 3.0, count: 25, play: 0.2, ..settings(Style::Waffle) };
         let res = make(&mut test_sphere(), &s).unwrap();
         assert!(columns_clear(&res, 3.0) > 0);
     }
@@ -2437,10 +1853,7 @@ mod tests {
         let mut met = 0;
         for x in res.parts.iter().filter(|p| p.name.starts_with('X')) {
             for y in res.parts.iter().filter(|p| p.name.starts_with('Y')) {
-                let (Some(bx), Some(by)) = (
-                    in_column(x, y.frame.origin[1]),
-                    in_column(y, x.frame.origin[0]),
-                ) else {
+                let (Some(bx), Some(by)) = (in_column(x, y.frame.origin[1]), in_column(y, x.frame.origin[0])) else {
                     continue;
                 };
                 met += 1;
@@ -2454,12 +1867,7 @@ mod tests {
     fn waffle_thin_crossings_are_slotted() {
         // a 5 mm plate: every crossing shares less than 2 t, and still gets its half-laps
         let mut model = one_box([0.0; 3], [100.0, 100.0, 5.0]);
-        let s = FabSettings {
-            thickness: 3.0,
-            count: 3,
-            play: 0.2,
-            ..settings(Style::Waffle)
-        };
+        let s = FabSettings { thickness: 3.0, count: 3, play: 0.2, ..settings(Style::Waffle) };
         let res = make(&mut model, &s).unwrap();
         let names: Vec<&str> = res.parts.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["X1", "X2", "X3", "Y1", "Y2", "Y3"]);
@@ -2470,15 +1878,10 @@ mod tests {
         }
         for x in res.parts.iter().filter(|p| p.name.starts_with('X')) {
             for y in res.parts.iter().filter(|p| p.name.starts_with('Y')) {
-                let (Some((_, top)), Some((bottom, _))) =
-                    (line(x, y.frame.origin[1]), line(y, x.frame.origin[0]))
-                else {
+                let (Some((_, top)), Some((bottom, _))) = (line(x, y.frame.origin[1]), line(y, x.frame.origin[0])) else {
                     panic!("{} {}", x.name, y.name)
                 };
-                assert!(
-                    close(top, 2.4, 1e-6) && close(bottom, 2.6, 1e-6),
-                    "{top} {bottom}"
-                );
+                assert!(close(top, 2.4, 1e-6) && close(bottom, 2.6, 1e-6), "{top} {bottom}");
             }
         }
         assert!(res.warnings.is_empty(), "{:?}", res.warnings);
@@ -2489,16 +1892,8 @@ mod tests {
     #[test]
     fn waffle_crossing_two_layers_cuts_one_slice_through() {
         // a bookshelf: a wall at x 0..10 and two shelves; slices at 2, 14, 26 and 38 both ways
-        let mut model = Boxes(vec![
-            ([0.0; 3], [10.0, 40.0, 50.0]),
-            ([0.0; 3], [40.0, 40.0, 20.0]),
-            ([0.0, 0.0, 30.0], [40.0, 40.0, 50.0]),
-        ]);
-        let s = FabSettings {
-            thickness: 3.0,
-            play: 0.2,
-            ..settings(Style::Waffle)
-        };
+        let mut model = Boxes(vec![([0.0; 3], [10.0, 40.0, 50.0]), ([0.0; 3], [40.0, 40.0, 20.0]), ([0.0, 0.0, 30.0], [40.0, 40.0, 50.0])]);
+        let s = FabSettings { thickness: 3.0, play: 0.2, ..settings(Style::Waffle) };
         let res = make(&mut model, &s).unwrap();
         let names: Vec<&str> = res.parts.iter().map(|p| p.name.as_str()).collect();
         let mut want = vec!["X1".to_string()];
@@ -2515,22 +1910,13 @@ mod tests {
         };
         assert!(close(area("X1"), 2000.0 - 4.0 * 3.2 * 25.1, 1e-4));
         for i in 2..=4 {
-            assert!(close(
-                area(&format!("X{i}a")),
-                800.0 - 4.0 * 3.2 * 10.1,
-                1e-4
-            ));
+            assert!(close(area(&format!("X{i}a")), 800.0 - 4.0 * 3.2 * 10.1, 1e-4));
         }
         for i in 1..=4 {
             let y = 1700.0 - 3.2 * 25.1 - 3.0 * 3.2 * 10.1;
             assert!(close(area(&format!("Y{i}")), y, 1e-4));
         }
-        let apart: Vec<Warning> = (2..=4)
-            .map(|i| Warning::FallsApart {
-                part: format!("X{i}"),
-                pieces: 6,
-            })
-            .collect();
+        let apart: Vec<Warning> = (2..=4).map(|i| Warning::FallsApart { part: format!("X{i}"), pieces: 6 }).collect();
         assert_eq!(res.warnings, apart);
         assert_sound(&res);
         line_split(&res);
@@ -2538,33 +1924,14 @@ mod tests {
 
     #[test]
     fn bad_settings_are_refused() {
-        let s = FabSettings {
-            thickness: 0.0,
-            ..settings(Style::Stacked)
-        };
-        assert!(matches!(
-            make(&mut test_box(), &s),
-            Err(FlatError::Setting {
-                name: "thickness",
-                ..
-            })
-        ));
+        let s = FabSettings { thickness: 0.0, ..settings(Style::Stacked) };
+        assert!(matches!(make(&mut test_box(), &s), Err(FlatError::Setting { name: "thickness", .. })));
         for style in [Style::Base, Style::Back] {
-            let s = FabSettings {
-                axis: Axis::Z,
-                ..settings(style)
-            };
-            assert!(matches!(
-                make(&mut test_box(), &s),
-                Err(FlatError::Setting { name: "axis", .. })
-            ));
+            let s = FabSettings { axis: Axis::Z, ..settings(style) };
+            assert!(matches!(make(&mut test_box(), &s), Err(FlatError::Setting { name: "axis", .. })));
         }
         // a waffle ignores the axis
-        let s = FabSettings {
-            axis: Axis::Z,
-            count: 2,
-            ..settings(Style::Waffle)
-        };
+        let s = FabSettings { axis: Axis::Z, count: 2, ..settings(Style::Waffle) };
         assert!(make(&mut test_box(), &s).is_ok());
     }
 
@@ -2581,17 +1948,8 @@ mod tests {
         ];
         for (style, axes) in cases {
             for &axis in axes {
-                let s = FabSettings {
-                    axis,
-                    thickness: 4.0,
-                    count: 4,
-                    ..settings(style)
-                };
-                for model in [
-                    &mut test_sphere() as &mut dyn Sectioner,
-                    &mut test_box(),
-                    &mut test_torus(),
-                ] {
+                let s = FabSettings { axis, thickness: 4.0, count: 4, ..settings(style) };
+                for model in [&mut test_sphere() as &mut dyn Sectioner, &mut test_box(), &mut test_torus()] {
                     let res = make(model, &s).unwrap();
                     assert_sound(&res);
                     let slices = of_kind(&res, PartKind::Slice);
@@ -2609,12 +1967,7 @@ mod tests {
     #[test]
     fn stacked_layers_follow_the_axis() {
         // a 100 x 60 x 40 box stacked along X: 100 / 4 = 25 layers of 60 x 40
-        let s = FabSettings {
-            axis: Axis::X,
-            thickness: 4.0,
-            dowels: 1,
-            ..settings(Style::Stacked)
-        };
+        let s = FabSettings { axis: Axis::X, thickness: 4.0, dowels: 1, ..settings(Style::Stacked) };
         let res = make(&mut test_box(), &s).unwrap();
         assert_eq!(res.parts.len(), 25);
         for p in &res.parts {
@@ -2631,16 +1984,7 @@ mod tests {
     #[test]
     fn hostile_settings_never_panic() {
         type Set = fn(&mut FabSettings, f64);
-        let values = [
-            f64::NAN,
-            f64::INFINITY,
-            -f64::INFINITY,
-            -1.0,
-            0.0,
-            1e-300,
-            1e300,
-            5e3,
-        ];
+        let values = [f64::NAN, f64::INFINITY, -f64::INFINITY, -1.0, 0.0, 1e-300, 1e300, 5e3];
         let fields: [(&str, Set); 10] = [
             ("thickness", |s, x| s.thickness = x),
             ("spacing", |s, x| s.spacing = x),
@@ -2653,18 +1997,9 @@ mod tests {
             ("chord", |s, x| s.chord = x),
             ("rod_at", |s, x| s.rod_at = Some([x, 1.0])),
         ];
-        let styles = [
-            Style::Stacked,
-            Style::Rod,
-            Style::Base,
-            Style::Back,
-            Style::Waffle,
-        ];
+        let styles = [Style::Stacked, Style::Rod, Style::Base, Style::Back, Style::Waffle];
         for style in styles {
-            let base = FabSettings {
-                axis: Axis::X,
-                ..settings(style)
-            };
+            let base = FabSettings { axis: Axis::X, ..settings(style) };
             for (name, set) in fields {
                 for x in values {
                     let mut s = base.clone();
@@ -2673,32 +2008,22 @@ mod tests {
                     match make(model, &s) {
                         Ok(res) => assert_sound(&res),
                         Err(e) => {
-                            if x.is_nan() || x == -f64::INFINITY || (x == -1.0 && name != "rod_at")
-                            {
-                                assert!(
-                                    matches!(e, FlatError::Setting { name: n, .. } if n == name),
-                                    "{name} = {x}"
-                                );
+                            if x.is_nan() || x == -f64::INFINITY || (x == -1.0 && name != "rod_at") {
+                                assert!(matches!(e, FlatError::Setting { name: n, .. } if n == name), "{name} = {x}");
                             }
                         }
                     }
                 }
             }
             for count in [0, 1, MAX_SLICES as u32, MAX_SLICES as u32 + 1, u32::MAX] {
-                let s = FabSettings {
-                    count,
-                    ..base.clone()
-                };
+                let s = FabSettings { count, ..base.clone() };
                 let r = make(&mut one_box([0.0; 3], [20.0, 10.0, 8.0]), &s);
                 if count as usize > MAX_SLICES {
                     assert!(matches!(r, Err(FlatError::Setting { name: "count", .. })));
                 }
             }
             for dowels in [0, MAX_DOWELS, MAX_DOWELS + 1, u32::MAX] {
-                let s = FabSettings {
-                    dowels,
-                    ..base.clone()
-                };
+                let s = FabSettings { dowels, ..base.clone() };
                 let r = make(&mut one_box([0.0; 3], [20.0, 10.0, 8.0]), &s);
                 if dowels > MAX_DOWELS {
                     assert!(matches!(r, Err(FlatError::Setting { name: "dowels", .. })));
@@ -2711,114 +2036,45 @@ mod tests {
 
     #[test]
     fn too_many_slices_are_refused_not_attempted() {
-        let s = FabSettings {
-            thickness: 0.001,
-            play: 0.0,
-            ..settings(Style::Stacked)
-        };
-        assert!(matches!(
-            make(&mut test_box(), &s),
-            Err(FlatError::TooBig(_))
-        ));
+        let s = FabSettings { thickness: 0.001, play: 0.0, ..settings(Style::Stacked) };
+        assert!(matches!(make(&mut test_box(), &s), Err(FlatError::TooBig(_))));
         // a sheet apart over 2 m: 666 rod slices
-        let s = FabSettings {
-            axis: Axis::X,
-            spacing: 3.0,
-            ..settings(Style::Rod)
-        };
-        assert!(matches!(
-            make(&mut one_box([0.0; 3], [2000.0, 60.0, 40.0]), &s),
-            Err(FlatError::TooBig(_))
-        ));
+        let s = FabSettings { axis: Axis::X, spacing: 3.0, ..settings(Style::Rod) };
+        assert!(matches!(make(&mut one_box([0.0; 3], [2000.0, 60.0, 40.0]), &s), Err(FlatError::TooBig(_))));
         // closer than a sheet is a setting out of range before it is too many
-        let s = FabSettings {
-            spacing: 1e-6,
-            ..settings(Style::Rod)
-        };
-        assert!(matches!(
-            make(&mut test_box(), &s),
-            Err(FlatError::Setting {
-                name: "spacing",
-                ..
-            })
-        ));
+        let s = FabSettings { spacing: 1e-6, ..settings(Style::Rod) };
+        assert!(matches!(make(&mut test_box(), &s), Err(FlatError::Setting { name: "spacing", .. })));
     }
 
     #[test]
     fn a_model_with_nothing_to_cut() {
-        for style in [
-            Style::Stacked,
-            Style::Rod,
-            Style::Base,
-            Style::Back,
-            Style::Waffle,
-        ] {
-            let s = FabSettings {
-                axis: Axis::X,
-                ..settings(style)
-            };
+        for style in [Style::Stacked, Style::Rod, Style::Base, Style::Back, Style::Waffle] {
+            let s = FabSettings { axis: Axis::X, ..settings(style) };
             assert_eq!(make(&mut Empty, &s), Err(FlatError::Nothing));
             for b in [
                 [f64::NAN; 6],
                 [0.0, 0.0, 0.0, f64::INFINITY, 1.0, 1.0],
                 [5.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-                [
-                    f64::INFINITY,
-                    f64::INFINITY,
-                    f64::INFINITY,
-                    -f64::INFINITY,
-                    -f64::INFINITY,
-                    -f64::INFINITY,
-                ],
+                [f64::INFINITY, f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY, -f64::INFINITY],
             ] {
-                assert_eq!(
-                    make(&mut Fixed { b, bad: false }, &s),
-                    Err(FlatError::Nothing)
-                );
+                assert_eq!(make(&mut Fixed { b, bad: false }, &s), Err(FlatError::Nothing));
             }
             let huge = [0.0, 0.0, 0.0, 1e7, 1.0, 1.0];
-            assert!(matches!(
-                make(
-                    &mut Fixed {
-                        b: huge,
-                        bad: false
-                    },
-                    &s
-                ),
-                Err(FlatError::TooBig(_))
-            ));
+            assert!(matches!(make(&mut Fixed { b: huge, bad: false }, &s), Err(FlatError::TooBig(_))));
             // sections of points that are not finite are no material
             let b = [0.0, 0.0, 0.0, 10.0, 10.0, 10.0];
-            assert_eq!(
-                make(&mut Fixed { b, bad: true }, &s),
-                Err(FlatError::Nothing)
-            );
+            assert_eq!(make(&mut Fixed { b, bad: true }, &s), Err(FlatError::Nothing));
         }
     }
 
     #[test]
     fn a_model_in_two_pieces_names_them_a_and_b() {
-        let mut model = Boxes(vec![
-            ([0.0; 3], [20.0, 20.0, 12.0]),
-            ([40.0, 0.0, 0.0], [60.0, 20.0, 12.0]),
-        ]);
-        let s = FabSettings {
-            thickness: 3.0,
-            dowels: 0,
-            ..settings(Style::Stacked)
-        };
+        let mut model = Boxes(vec![([0.0; 3], [20.0, 20.0, 12.0]), ([40.0, 0.0, 0.0], [60.0, 20.0, 12.0])]);
+        let s = FabSettings { thickness: 3.0, dowels: 0, ..settings(Style::Stacked) };
         let res = make(&mut model, &s).unwrap();
         let names: Vec<&str> = res.parts.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(
-            names,
-            ["L1a", "L1b", "L2a", "L2b", "L3a", "L3b", "L4a", "L4b"]
-        );
-        let want: Vec<Warning> = (1..=4)
-            .map(|i| Warning::FallsApart {
-                part: format!("L{i}"),
-                pieces: 2,
-            })
-            .collect();
+        assert_eq!(names, ["L1a", "L1b", "L2a", "L2b", "L3a", "L3b", "L4a", "L4b"]);
+        let want: Vec<Warning> = (1..=4).map(|i| Warning::FallsApart { part: format!("L{i}"), pieces: 2 }).collect();
         assert_eq!(res.warnings, want);
         assert_sound(&res);
     }
@@ -2832,11 +2088,7 @@ mod tests {
             ([40.0, 0.0, 0.0], [60.0, 20.0, 6.0]),
             ([45.0, 5.0, 6.0], [55.0, 15.0, 12.0]),
         ]);
-        let s = FabSettings {
-            thickness: 3.0,
-            dowels: 0,
-            ..settings(Style::Stacked)
-        };
+        let s = FabSettings { thickness: 3.0, dowels: 0, ..settings(Style::Stacked) };
         let res = make(&mut model, &s).unwrap();
         for name in ["L2a", "L2b"] {
             let part = res.parts.iter().find(|p| p.name == name).unwrap();
@@ -2844,10 +2096,7 @@ mod tests {
             let one = std::slice::from_ref(&part.shape);
             for line in &part.engrave {
                 for &p in line {
-                    assert!(
-                        region::contains(one, p),
-                        "{name}: guide point {p:?} is off it"
-                    );
+                    assert!(region::contains(one, p), "{name}: guide point {p:?} is off it");
                 }
             }
         }
@@ -2856,83 +2105,38 @@ mod tests {
 
     #[test]
     fn empty_slices_are_left_out_with_a_warning() {
-        let mut model = Boxes(vec![
-            ([0.0; 3], [20.0, 20.0, 6.0]),
-            ([0.0, 0.0, 12.0], [20.0, 20.0, 18.0]),
-        ]);
+        let mut model = Boxes(vec![([0.0; 3], [20.0, 20.0, 6.0]), ([0.0, 0.0, 12.0], [20.0, 20.0, 18.0])]);
         let res = make(&mut model, &settings(Style::Stacked)).unwrap();
         let names: Vec<&str> = res.parts.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["L1", "L2", "L3", "L4"]);
-        assert_eq!(
-            res.warnings,
-            [
-                Warning::NoMaterial {
-                    axis: Axis::Z,
-                    at: 7.5
-                },
-                Warning::NoMaterial {
-                    axis: Axis::Z,
-                    at: 10.5
-                },
-            ]
-        );
+        assert_eq!(res.warnings, [Warning::NoMaterial { axis: Axis::Z, at: 7.5 }, Warning::NoMaterial { axis: Axis::Z, at: 10.5 },]);
         assert!(res.parts.iter().all(|p| p.shape.holes.len() == 2));
     }
 
     #[test]
     fn dowels_that_find_no_room_are_reported() {
         // a 10 mm square leaves no room for a 6 mm dowel with 4 mm of wall
-        let res = make(
-            &mut one_box([0.0; 3], [10.0, 10.0, 9.0]),
-            &settings(Style::Stacked),
-        )
-        .unwrap();
-        assert_eq!(
-            res.warnings,
-            [Warning::DowelsShort {
-                placed: 0,
-                wanted: 2
-            }]
-        );
+        let res = make(&mut one_box([0.0; 3], [10.0, 10.0, 9.0]), &settings(Style::Stacked)).unwrap();
+        assert_eq!(res.warnings, [Warning::DowelsShort { placed: 0, wanted: 2 }]);
         assert!(res.parts.iter().all(|p| p.shape.holes.is_empty()));
     }
 
     #[test]
     fn waffle_sets_that_never_cross_are_reported() {
         // an X-long bar and a Y-long bar that never share a crossing line
-        let mut model = Boxes(vec![
-            ([0.0; 3], [100.0, 2.0, 10.0]),
-            ([0.0, 50.0, 0.0], [2.0, 100.0, 10.0]),
-        ]);
-        let s = FabSettings {
-            count: 3,
-            ..settings(Style::Waffle)
-        };
+        let mut model = Boxes(vec![([0.0; 3], [100.0, 2.0, 10.0]), ([0.0, 50.0, 0.0], [2.0, 100.0, 10.0])]);
+        let s = FabSettings { count: 3, ..settings(Style::Waffle) };
         let res = make(&mut model, &s).unwrap();
         let names: Vec<&str> = res.parts.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["X1", "X2", "X3", "Y1"]);
         assert_eq!(res.warnings.last(), Some(&Warning::NeverCross));
-        assert_eq!(
-            res.warnings
-                .iter()
-                .filter(|w| matches!(w, Warning::NoMaterial { axis: Axis::Y, .. }))
-                .count(),
-            2
-        );
+        assert_eq!(res.warnings.iter().filter(|w| matches!(w, Warning::NoMaterial { axis: Axis::Y, .. })).count(), 2);
     }
 
     #[test]
     fn count_and_spacing_place_the_slices() {
-        let s = |count, spacing| FabSettings {
-            thickness: 3.0,
-            count,
-            spacing,
-            ..settings(Style::Stacked)
-        };
-        assert_eq!(
-            positions(0.0, 100.0, &s(4, 12.0), false).unwrap(),
-            [12.5, 37.5, 62.5, 87.5]
-        );
+        let s = |count, spacing| FabSettings { thickness: 3.0, count, spacing, ..settings(Style::Stacked) };
+        assert_eq!(positions(0.0, 100.0, &s(4, 12.0), false).unwrap(), [12.5, 37.5, 62.5, 87.5]);
         let spaced = positions(0.0, 100.0, &s(0, 15.0), false).unwrap();
         assert_eq!(spaced, [5.0, 20.0, 35.0, 50.0, 65.0, 80.0, 95.0]);
         // automatic: the larger of four sheets and an eighth of the span, 12.5 here
@@ -2942,10 +2146,7 @@ mod tests {
         // stacked: one sheet apart, the nearest whole number of layers centred on the body
         let st = positions(0.0, 40.0, &s(0, 0.0), true).unwrap();
         assert_eq!(st.len(), 13); // 40 / 3 rounds to 13
-        assert!(
-            close(st[0], 2.0, 1e-12) && close(st[12], 38.0, 1e-12),
-            "{st:?}"
-        );
+        assert!(close(st[0], 2.0, 1e-12) && close(st[12], 38.0, 1e-12), "{st:?}");
         // a body thinner than half a sheet still gets one layer, at its middle
         assert_eq!(positions(0.0, 1.0, &s(0, 0.0), true).unwrap(), [0.5]);
         assert_eq!(positions(0.0, 1.0, &s(0, 0.0), false).unwrap(), [0.5]);
@@ -2955,25 +2156,12 @@ mod tests {
 
     #[test]
     fn automatic_rod_spacing_is_whole_sheets() {
-        let s = FabSettings {
-            axis: Axis::X,
-            thickness: 3.0,
-            ..settings(Style::Rod)
-        };
+        let s = FabSettings { axis: Axis::X, thickness: 3.0, ..settings(Style::Rod) };
         // 200 mm: an eighth is 25, rounded to 24 (eight sheets), so the gaps are 7 rings each
         let at = positions(0.0, 200.0, &s, false).unwrap();
-        assert!(
-            at.windows(2).all(|w| close(w[1] - w[0], 24.0, 1e-9)),
-            "{at:?}"
-        );
+        assert!(at.windows(2).all(|w| close(w[1] - w[0], 24.0, 1e-9)), "{at:?}");
         let res = make(&mut one_box([0.0; 3], [200.0, 60.0, 40.0]), &s).unwrap();
-        assert!(
-            !res.warnings
-                .iter()
-                .any(|w| matches!(w, Warning::GapsNotWhole { .. })),
-            "{:?}",
-            res.warnings
-        );
+        assert!(!res.warnings.iter().any(|w| matches!(w, Warning::GapsNotWhole { .. })), "{:?}", res.warnings);
         // 100 mm: 12.5 rounds to 12
         let at = positions(0.0, 100.0, &s, false).unwrap();
         assert!(close(at[1] - at[0], 12.0, 1e-9), "{at:?}");
@@ -2981,53 +2169,25 @@ mod tests {
 
     #[test]
     fn upright_slices_are_at_least_a_sheet_apart() {
-        let s = |count, spacing| FabSettings {
-            axis: Axis::X,
-            thickness: 3.0,
-            count,
-            spacing,
-            ..settings(Style::Base)
-        };
+        let s = |count, spacing| FabSettings { axis: Axis::X, thickness: 3.0, count, spacing, ..settings(Style::Base) };
         // 100 mm at 3 mm: 40 slices would be 2.5 apart
-        assert!(matches!(
-            positions(0.0, 100.0, &s(40, 0.0), false),
-            Err(FlatError::Setting { name: "count", .. })
-        ));
-        assert!(matches!(
-            positions(0.0, 100.0, &s(0, 2.0), false),
-            Err(FlatError::Setting {
-                name: "spacing",
-                ..
-            })
-        ));
+        assert!(matches!(positions(0.0, 100.0, &s(40, 0.0), false), Err(FlatError::Setting { name: "count", .. })));
+        assert!(matches!(positions(0.0, 100.0, &s(0, 2.0), false), Err(FlatError::Setting { name: "spacing", .. })));
         // 33 slices are 3.03 apart
         assert_eq!(positions(0.0, 100.0, &s(33, 0.0), false).unwrap().len(), 33);
     }
 
     #[test]
     fn a_rod_wall_must_leave_a_spacer_ring() {
-        let s = |wall| FabSettings {
-            rod_diameter: 8.0,
-            play: 0.2,
-            wall,
-            ..settings(Style::Rod)
-        };
-        assert!(matches!(
-            make(&mut test_box(), &s(0.1)),
-            Err(FlatError::Setting { name: "wall", .. })
-        ));
+        let s = |wall| FabSettings { rod_diameter: 8.0, play: 0.2, wall, ..settings(Style::Rod) };
+        assert!(matches!(make(&mut test_box(), &s(0.1)), Err(FlatError::Setting { name: "wall", .. })));
         let res = make(&mut test_box(), &s(0.2)).unwrap();
         assert!(!of_kind(&res, PartKind::Spacer).is_empty());
     }
 
     #[test]
     fn slice_numbers_lie_on_the_plate() {
-        let s = FabSettings {
-            axis: Axis::X,
-            count: 3,
-            plate_margin: 0.0,
-            ..settings(Style::Base)
-        };
+        let s = FabSettings { axis: Axis::X, count: 3, plate_margin: 0.0, ..settings(Style::Base) };
         let res = make(&mut test_box(), &s).unwrap();
         let plate = of_kind(&res, PartKind::Plate)[0];
         assert!(!plate.marks.is_empty());
@@ -3037,29 +2197,15 @@ mod tests {
             let dx = m.at[0] - (x0 + x1) / 2.0;
             for p in lines.iter().flatten() {
                 let q = [p[0] + dx, p[1] + m.at[1]];
-                assert!(
-                    region::contains(std::slice::from_ref(&plate.shape), q),
-                    "{} at {q:?}",
-                    m.text
-                );
+                assert!(region::contains(std::slice::from_ref(&plate.shape), q), "{} at {q:?}", m.text);
             }
         }
     }
 
     #[test]
     fn whole_sheet_gaps_give_exact_spacers() {
-        let rod = |count, spacing| FabSettings {
-            axis: Axis::X,
-            thickness: 3.0,
-            count,
-            spacing,
-            ..settings(Style::Rod)
-        };
-        let gaps = |r: &FabResult| {
-            r.warnings
-                .iter()
-                .any(|w| matches!(w, Warning::GapsNotWhole { .. }))
-        };
+        let rod = |count, spacing| FabSettings { axis: Axis::X, thickness: 3.0, count, spacing, ..settings(Style::Rod) };
+        let gaps = |r: &FabResult| r.warnings.iter().any(|w| matches!(w, Warning::GapsNotWhole { .. }));
         // spacing 15 = five sheets: 12 mm gaps of four rings each
         let res = make(&mut test_box(), &rod(0, 15.0)).unwrap();
         assert!(!gaps(&res));
@@ -3080,45 +2226,25 @@ mod tests {
 
     #[test]
     fn a_rod_where_asked() {
-        let s = FabSettings {
-            axis: Axis::Z,
-            count: 2,
-            rod_at: Some([10.0, 15.0]),
-            ..settings(Style::Rod)
-        };
+        let s = FabSettings { axis: Axis::Z, count: 2, rod_at: Some([10.0, 15.0]), ..settings(Style::Rod) };
         let res = make(&mut test_box(), &s).unwrap();
         for p in of_kind(&res, PartKind::Slice) {
             let c = centroid(&p.shape.holes[0]);
             assert!(close(c[0], 10.0, 1e-6) && close(c[1], 15.0, 1e-6), "{c:?}");
         }
         let spacer = of_kind(&res, PartKind::Spacer)[0];
-        assert!(spacer
-            .places
-            .iter()
-            .all(|f| f.origin[0] == 10.0 && f.origin[1] == 15.0));
+        assert!(spacer.places.iter().all(|f| f.origin[0] == 10.0 && f.origin[1] == 15.0));
         // a rod outside the model gets a hub and a bridge on every slice
-        let s = FabSettings {
-            rod_at: Some([-30.0, 30.0]),
-            ..s
-        };
+        let s = FabSettings { rod_at: Some([-30.0, 30.0]), ..s };
         let res = make(&mut test_box(), &s).unwrap();
-        assert_eq!(
-            res.warnings
-                .iter()
-                .filter(|w| matches!(w, Warning::RodHub { .. }))
-                .count(),
-            2
-        );
+        assert_eq!(res.warnings.iter().filter(|w| matches!(w, Warning::RodHub { .. })).count(), 2);
         assert_eq!(of_kind(&res, PartKind::Slice).len(), 2);
         assert_sound(&res);
     }
 
     #[test]
     fn piece_letters_run_past_z() {
-        let got: Vec<String> = [0, 1, 25, 26, 27, 51, 52, 701, 702]
-            .iter()
-            .map(|&i| piece_suffix(i))
-            .collect();
+        let got: Vec<String> = [0, 1, 25, 26, 27, 51, 52, 701, 702].iter().map(|&i| piece_suffix(i)).collect();
         assert_eq!(got, ["a", "b", "z", "aa", "ab", "az", "ba", "zz", "aaa"]);
     }
 
@@ -3129,10 +2255,7 @@ mod tests {
         // count either way, so within a grid step of the middle)
         let one = spread_points(&sq, 1);
         assert_eq!(one.len(), 1);
-        assert!(
-            det::hypot(one[0][0] - 20.0, one[0][1] - 20.0) <= 1.5,
-            "{one:?}"
-        );
+        assert!(det::hypot(one[0][0] - 20.0, one[0][1] - 20.0) <= 1.5, "{one:?}");
         let two = spread_points(&sq, 2);
         assert_eq!(two.len(), 2);
         let d = det::hypot(two[0][0] - two[1][0], two[0][1] - two[1][1]);
@@ -3157,20 +2280,11 @@ mod tests {
             (Style::Waffle, Axis::Z, 3),
         ];
         for (style, axis, count) in cases {
-            let s = FabSettings {
-                style,
-                axis,
-                count,
-                thickness: 6.0,
-                dowels: 0,
-                ..settings(Style::Stacked)
-            };
+            let s = FabSettings { style, axis, count, thickness: 6.0, dowels: 0, ..settings(Style::Stacked) };
             let res = make(&mut model, &s).unwrap();
             assert_sound(&res);
             assert!(
-                !res.warnings
-                    .iter()
-                    .any(|w| matches!(w, Warning::FallsApart { .. } | Warning::NoMaterial { .. })),
+                !res.warnings.iter().any(|w| matches!(w, Warning::FallsApart { .. } | Warning::NoMaterial { .. })),
                 "{style:?}: {:?}",
                 res.warnings
             );
@@ -3179,43 +2293,16 @@ mod tests {
                 assert_eq!(res.parts.len(), 10);
                 let a = region::shape_area(&res.parts[4].shape);
                 let want = PI * 891.0;
-                assert!(
-                    a <= want + 1e-6 && a >= want - TAU * 891f64.sqrt() * 0.01 - 1e-6,
-                    "{a}"
-                );
+                assert!(a <= want + 1e-6 && a >= want - TAU * 891f64.sqrt() * 0.01 - 1e-6, "{a}");
             }
         }
     }
 
     #[test]
     fn model_warnings_keep_order_and_one_gaps_closed_per_plane() {
-        let gap = |axis, at, gaps| Warning::GapsClosed {
-            axis,
-            at,
-            gaps,
-            widest: 1.0,
-        };
-        let repaired = Warning::MeshRepaired {
-            duplicates: 1,
-            degenerate: 0,
-            non_manifold_edges: 0,
-            open_edges: 0,
-        };
-        let got = model_warnings(vec![
-            repaired.clone(),
-            gap(Axis::Z, 1.5, 1),
-            gap(Axis::X, 1.5, 1),
-            gap(Axis::Z, 1.5, 1),
-            gap(Axis::Z, 4.5, 2),
-        ]);
-        assert_eq!(
-            got,
-            vec![
-                repaired,
-                gap(Axis::Z, 1.5, 1),
-                gap(Axis::X, 1.5, 1),
-                gap(Axis::Z, 4.5, 2),
-            ]
-        );
+        let gap = |axis, at, gaps| Warning::GapsClosed { axis, at, gaps, widest: 1.0 };
+        let repaired = Warning::MeshRepaired { duplicates: 1, degenerate: 0, non_manifold_edges: 0, open_edges: 0 };
+        let got = model_warnings(vec![repaired.clone(), gap(Axis::Z, 1.5, 1), gap(Axis::X, 1.5, 1), gap(Axis::Z, 1.5, 1), gap(Axis::Z, 4.5, 2)]);
+        assert_eq!(got, vec![repaired, gap(Axis::Z, 1.5, 1), gap(Axis::X, 1.5, 1), gap(Axis::Z, 4.5, 2),]);
     }
 }

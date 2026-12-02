@@ -8,13 +8,13 @@
 //!
 //! Deviations: none (no upstream counterpart). No recursion.
 
-use solidcore::math::det;
+use super::det;
 use serde::{Deserialize, Serialize};
 
 use super::region::{self, Join};
 use super::relief;
 use super::slice::{FabResult, PartKind};
-use super::{FlatError, FlatResult, Region, Ring, Shape, P2};
+use super::{FlatError, FlatResult, P2, Region, Ring, Shape};
 
 /// The machine that cuts the parts.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,11 +88,7 @@ fn material(shape: &Shape) -> Region {
 
 /// The largest piece of a region, or an empty shape.
 fn largest(r: Region) -> Shape {
-    r.into_iter()
-        .map(|s| (region::shape_area(&s), s))
-        .max_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, s)| s)
-        .unwrap_or_default()
+    r.into_iter().map(|s| (region::shape_area(&s), s)).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, s)| s).unwrap_or_default()
 }
 
 /// The shape grown by half of a laser `width` (mm): the outline out and the holes in, corners
@@ -107,19 +103,12 @@ fn largest(r: Region) -> Shape {
 /// either way.
 pub fn kerf(shape: &Shape, width: f64) -> FlatResult<Shape> {
     if !width.is_finite() || width.abs() > MAX_KERF {
-        return Err(FlatError::Setting {
-            name: "kerf",
-            limit: "finite and at most 1000 mm either way",
-        });
+        return Err(FlatError::Setting { name: "kerf", limit: "finite and at most 1000 mm either way" });
     }
     if width == 0.0 {
         return Ok(shape.clone());
     }
-    Ok(largest(region::offset(
-        &material(shape),
-        width / 2.0,
-        Join::Miter,
-    )))
+    Ok(largest(region::offset(&material(shape), width / 2.0, Join::Miter)))
 }
 
 /// The largest kerf width [`kerf`] applies (mm): no beam is a metre wide, and offsets that far
@@ -148,11 +137,7 @@ pub const RELIEF_CHORD: f64 = 0.005;
 /// no outline of three or more points, more than a million points in a ring or a point beyond a
 /// kilometre.
 pub fn relieve_corners(shape: &Shape, tool_diameter: f64) -> FlatResult<Shape> {
-    let options = crate::dogbone::Options {
-        radius: tool_diameter / 2.0,
-        style: crate::dogbone::Style::Normal,
-        max_angle: RELIEF_MAX_ANGLE,
-    };
+    let options = crate::dogbone::Options { radius: tool_diameter / 2.0, style: crate::dogbone::Style::Normal, max_angle: RELIEF_MAX_ANGLE };
     let norm = largest(material(shape));
     let mut circles: Region = Vec::new();
     for ring in norm.rings() {
@@ -258,10 +243,7 @@ pub fn label_inside(shape: &Shape, text: &str, height: f64, margin: f64) -> Vec<
     heights.push(height.min(MIN_LABEL));
 
     // the lettering scales linearly, so lay it out once per direction at height 1
-    let unit = [
-        label(text, [0.0, 0.0], 1.0, 0.0),
-        label(text, [0.0, 0.0], 1.0, std::f64::consts::FRAC_PI_2),
-    ];
+    let unit = [label(text, [0.0, 0.0], 1.0, 0.0), label(text, [0.0, 0.0], 1.0, std::f64::consts::FRAC_PI_2)];
     for h in heights {
         for u in &unit {
             let Some([ux0, uy0, ux1, uy1]) = region::ring_bounds(u) else {
@@ -273,10 +255,7 @@ pub fn label_inside(shape: &Shape, text: &str, height: f64, margin: f64) -> Vec<
             }
             if let Some([cx, cy]) = place_box(&room, [x0, y0, x1, y1], w, t) {
                 let (dx, dy) = (cx - w / 2.0 - ux0 * h, cy - t / 2.0 - uy0 * h);
-                return u
-                    .iter()
-                    .map(|l| l.iter().map(|p| [p[0] * h + dx, p[1] * h + dy]).collect())
-                    .collect();
+                return u.iter().map(|l| l.iter().map(|p| [p[0] * h + dx, p[1] * h + dy]).collect()).collect();
             }
         }
     }
@@ -287,9 +266,7 @@ pub fn label_inside(shape: &Shape, text: &str, height: f64, margin: f64) -> Vec<
 /// first; `None` when no candidate fits.
 fn place_box(room: &[Shape], b: [f64; 4], w: f64, t: f64) -> Option<P2> {
     let [x0, y0, x1, y1] = b;
-    let step = (w.min(t).min(PLACE_STEP_MAX) / 2.0)
-        .max((x1 - x0).min(y1 - y0) / PLACE_STEPS)
-        .max(PLACE_STEP_MIN);
+    let step = (w.min(t).min(PLACE_STEP_MAX) / 2.0).max((x1 - x0).min(y1 - y0) / PLACE_STEPS).max(PLACE_STEP_MIN);
     let (gx0, gy0) = (x0 + w / 2.0, y0 + t / 2.0);
     let nx = grid_count(gx0, x1 - w / 2.0 + 1e-9, step);
     let ny = grid_count(gy0, y1 - t / 2.0 + 1e-9, step);
@@ -301,11 +278,7 @@ fn place_box(room: &[Shape], b: [f64; 4], w: f64, t: f64) -> Option<P2> {
     let mut cands: Vec<(f64, P2)> = (0..take)
         .filter_map(|k| {
             // evenly strided over the row-major grid when there are too many
-            let j = if total > MAX_CANDIDATES {
-                k * total / MAX_CANDIDATES
-            } else {
-                k
-            };
+            let j = if total > MAX_CANDIDATES { k * total / MAX_CANDIDATES } else { k };
             // nx is not zero (total is not)
             let (col, row) = (j.checked_rem(nx)?, j.checked_div(nx)?);
             Some([gx0 + col as f64 * step, gy0 + row as f64 * step])
@@ -362,11 +335,7 @@ fn line_band(lines: &[Ring], m: f64) -> Region {
         .map(|(&a, &b)| {
             let len = det::hypot(b[0] - a[0], b[1] - a[1]);
             // `u` along the segment and `n` to its left, each `m` long
-            let u = if len > 0.0 {
-                [(b[0] - a[0]) / len * m, (b[1] - a[1]) / len * m]
-            } else {
-                [m, 0.0]
-            };
+            let u = if len > 0.0 { [(b[0] - a[0]) / len * m, (b[1] - a[1]) / len * m] } else { [m, 0.0] };
             let n = [-u[1], u[0]];
             vec![
                 [a[0] - u[0] - n[0], a[1] - u[1] - n[1]],
@@ -399,12 +368,7 @@ pub fn finish(part: &super::slice::FabPart, ss: &SheetSettings) -> FlatResult<Fi
     // its box: a guide is a neighbour's whole outline, and the name may sit inside it) and the
     // box round each mark
     let grown = |[x0, y0, x1, y1]: [f64; 4], dx: f64, dy: f64| {
-        region::rect(
-            x0 + dx - LABEL_MARGIN,
-            y0 + dy - LABEL_MARGIN,
-            x1 + dx + LABEL_MARGIN,
-            y1 + dy + LABEL_MARGIN,
-        )
+        region::rect(x0 + dx - LABEL_MARGIN, y0 + dy - LABEL_MARGIN, x1 + dx + LABEL_MARGIN, y1 + dy + LABEL_MARGIN)
     };
     let mut marked: Region = line_band(&part.engrave, LABEL_MARGIN);
     for m in &part.marks {
@@ -415,26 +379,15 @@ pub fn finish(part: &super::slice::FabPart, ss: &SheetSettings) -> FlatResult<Fi
         if let Some(b) = region::ring_bounds(&lines) {
             let dx = m.at[0] - (b[0] + b[2]) / 2.0;
             marked.extend(grown(b, dx, m.at[1]));
-            engrave.extend(
-                lines
-                    .into_iter()
-                    .map(|l| l.into_iter().map(|p| [p[0] + dx, p[1] + m.at[1]]).collect()),
-            );
+            engrave.extend(lines.into_iter().map(|l| l.into_iter().map(|p| [p[0] + dx, p[1] + m.at[1]]).collect()));
         }
     }
     if ss.labels && part.kind != PartKind::Spacer {
         // the pieces the guide lines and marks leave, largest first: the name goes in the
         // first that has room for it (a thin band round a neighbour's outline may have none)
-        let rooms: Region = if marked.is_empty() {
-            vec![shape.clone()]
-        } else {
-            region::pieces(&region::difference(&material(&shape), &marked), 0.0)
-        };
-        if let Some(name) = rooms
-            .iter()
-            .map(|room| label_inside(room, &part.name, ss.label_height, LABEL_MARGIN))
-            .find(|name| !name.is_empty())
-        {
+        let rooms: Region =
+            if marked.is_empty() { vec![shape.clone()] } else { region::pieces(&region::difference(&material(&shape), &marked), 0.0) };
+        if let Some(name) = rooms.iter().map(|room| label_inside(room, &part.name, ss.label_height, LABEL_MARGIN)).find(|name| !name.is_empty()) {
             engrave.extend(name);
         }
     }
@@ -443,12 +396,7 @@ pub fn finish(part: &super::slice::FabPart, ss: &SheetSettings) -> FlatResult<Fi
             shape = kerf(&shape, k)?;
         }
     }
-    Ok(Finished {
-        name: part.name.clone(),
-        kind: part.kind,
-        shape,
-        engrave,
-    })
+    Ok(Finished { name: part.name.clone(), kind: part.kind, shape, engrave })
 }
 
 /// The largest sheet width and height, gap, margin and name height (mm) [`layout`] takes.
@@ -488,24 +436,15 @@ fn check(ss: &SheetSettings) -> FlatResult<()> {
     }
     // the parts sit this far from the sheet's edge (a bit out of range is refused below)
     let edge = match ss.machine {
-        Machine::Router { tool_diameter } if within(tool_diameter, 0.0, BIT_LIMIT) => {
-            ss.margin + tool_diameter / 2.0
-        }
+        Machine::Router { tool_diameter } if within(tool_diameter, 0.0, BIT_LIMIT) => ss.margin + tool_diameter / 2.0,
         _ => ss.margin,
     };
-    if !within(ss.margin, 0.0, SETTING_LIMIT)
-        || ss.width - 2.0 * edge <= 0.0
-        || ss.height - 2.0 * edge <= 0.0
-    {
+    if !within(ss.margin, 0.0, SETTING_LIMIT) || ss.width - 2.0 * edge <= 0.0 || ss.height - 2.0 * edge <= 0.0 {
         return fail("margin", MARGIN_TEXT);
     }
     match ss.machine {
-        Machine::Laser { kerf } if !within(kerf, 0.0, KERF_LIMIT) => {
-            return fail("kerf", KERF_TEXT)
-        }
-        Machine::Router { tool_diameter } if !within(tool_diameter, 0.0, BIT_LIMIT) => {
-            return fail("tool_diameter", BIT_TEXT)
-        }
+        Machine::Laser { kerf } if !within(kerf, 0.0, KERF_LIMIT) => return fail("kerf", KERF_TEXT),
+        Machine::Router { tool_diameter } if !within(tool_diameter, 0.0, BIT_LIMIT) => return fail("tool_diameter", BIT_TEXT),
         _ => {}
     }
     if ss.labels && !(within(ss.label_height, 0.0, SETTING_LIMIT) && ss.label_height > 0.0) {
@@ -545,24 +484,12 @@ pub fn layout(res: &FabResult, ss: &SheetSettings) -> FlatResult<Vec<Sheet>> {
     // gap and margin run to the machine's paths: a router's runs half the bit outside the part
     let (apart, edge) = match ss.machine {
         Machine::Laser { .. } => (ss.gap, ss.margin),
-        Machine::Router { tool_diameter } => {
-            (ss.gap + tool_diameter, ss.margin + tool_diameter / 2.0)
-        }
+        Machine::Router { tool_diameter } => (ss.gap + tool_diameter, ss.margin + tool_diameter / 2.0),
     };
-    let places = super::nest::nest(&outlines, ss.width, ss.height, apart, edge, true).map_err(
-        |e| match e {
-            FlatError::DoesNotFit {
-                part,
-                width,
-                height,
-            } => FlatError::DoesNotFit {
-                part: pieces.get(part).map_or(part, |p| p.0),
-                width,
-                height,
-            },
-            other => other,
-        },
-    )?;
+    let places = super::nest::nest(&outlines, ss.width, ss.height, apart, edge, true).map_err(|e| match e {
+        FlatError::DoesNotFit { part, width, height } => FlatError::DoesNotFit { part: pieces.get(part).map_or(part, |p| p.0), width, height },
+        other => other,
+    })?;
     let mut sheets: Vec<Sheet> = Vec::new();
     for pl in &places {
         let Some((_, f)) = pieces.get(pl.part) else {
@@ -577,10 +504,8 @@ pub fn layout(res: &FabResult, ss: &SheetSettings) -> FlatResult<Vec<Sheet>> {
         let Some(sh) = sheets.get_mut(pl.sheet) else {
             continue;
         };
-        sh.cuts
-            .extend(f.shape.rings().map(|r| super::nest::transform(r, pl)));
-        sh.engrave
-            .extend(f.engrave.iter().map(|l| super::nest::transform(l, pl)));
+        sh.cuts.extend(f.shape.rings().map(|r| super::nest::transform(r, pl)));
+        sh.engrave.extend(f.engrave.iter().map(|l| super::nest::transform(l, pl)));
         sh.parts.push(f.name.clone());
     }
     Ok(sheets)
@@ -593,6 +518,7 @@ mod tests {
     use super::super::region::{area, contains, ring_area, shape_area};
     use super::super::slice::{Axis, FabPart, Mark};
     use super::*;
+    use crate::flat::SolidError;
 
     fn sq(x0: f64, y0: f64, x1: f64, y1: f64, ccw: bool) -> Ring {
         let mut r = vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
@@ -603,10 +529,7 @@ mod tests {
     }
 
     fn solid(outer: Ring) -> Shape {
-        Shape {
-            outer,
-            holes: Vec::new(),
-        }
+        Shape { outer, holes: Vec::new() }
     }
 
     fn close(a: f64, b: f64, tol: f64) -> bool {
@@ -619,23 +542,11 @@ mod tests {
 
     /// Plate 100 x 60 with a 6 x 30 slot cut in from the top edge.
     fn slot_plate() -> Shape {
-        solid(vec![
-            [0.0, 0.0],
-            [100.0, 0.0],
-            [100.0, 60.0],
-            [53.0, 60.0],
-            [53.0, 30.0],
-            [47.0, 30.0],
-            [47.0, 60.0],
-            [0.0, 60.0],
-        ])
+        solid(vec![[0.0, 0.0], [100.0, 0.0], [100.0, 60.0], [53.0, 60.0], [53.0, 30.0], [47.0, 30.0], [47.0, 60.0], [0.0, 60.0]])
     }
 
     fn ring_plate() -> Shape {
-        Shape {
-            outer: sq(0.0, 0.0, 60.0, 60.0, true),
-            holes: vec![sq(10.0, 10.0, 50.0, 50.0, false)],
-        }
+        Shape { outer: sq(0.0, 0.0, 60.0, 60.0, true), holes: vec![sq(10.0, 10.0, 50.0, 50.0, false)] }
     }
 
     /// Every engraved point lies in the shape's material, at least `margin` from its boundary.
@@ -662,23 +573,11 @@ mod tests {
 
     /// The sheets these tests start from: 600 x 400 for a laser.
     fn sheet_settings() -> SheetSettings {
-        SheetSettings {
-            width: 600.0,
-            height: 400.0,
-            gap: 3.0,
-            margin: 5.0,
-            machine: Machine::Laser { kerf: 0.15 },
-            labels: true,
-            label_height: 5.0,
-        }
+        SheetSettings { width: 600.0, height: 400.0, gap: 3.0, margin: 5.0, machine: Machine::Laser { kerf: 0.15 }, labels: true, label_height: 5.0 }
     }
 
     fn laser(k: f64, labels: bool) -> SheetSettings {
-        SheetSettings {
-            machine: Machine::Laser { kerf: k },
-            labels,
-            ..sheet_settings()
-        }
+        SheetSettings { machine: Machine::Laser { kerf: k }, labels, ..sheet_settings() }
     }
 
     // --- kerf ---
@@ -697,10 +596,7 @@ mod tests {
 
     #[test]
     fn kerf_shrinks_holes() {
-        let holed = Shape {
-            outer: sq(0.0, 0.0, 50.0, 50.0, true),
-            holes: vec![sq(20.0, 20.0, 30.0, 30.0, false)],
-        };
+        let holed = Shape { outer: sq(0.0, 0.0, 50.0, 50.0, true), holes: vec![sq(20.0, 20.0, 30.0, 30.0, false)] };
         let g = kerf(&holed, 0.2).unwrap();
         assert_eq!(g.holes.len(), 1);
         assert!(ring_area(&g.outer) > 0.0 && ring_area(&g.holes[0]) < 0.0);
@@ -715,10 +611,7 @@ mod tests {
             assert_eq!(kerf(&s, w), Ok(s.clone()));
         }
         for w in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(
-                matches!(kerf(&s, w), Err(FlatError::Setting { name: "kerf", .. })),
-                "{w}"
-            );
+            assert!(matches!(kerf(&s, w), Err(FlatError::Setting { name: "kerf", .. })), "{w}");
         }
     }
 
@@ -729,10 +622,7 @@ mod tests {
         assert!(close(shape_area(&g), 121.0, 1e-3));
         assert!(ring_area(&g.outer) > 0.0);
         // a counter-clockwise hole is still a hole
-        let holed = Shape {
-            outer: sq(0.0, 0.0, 50.0, 50.0, false),
-            holes: vec![sq(20.0, 20.0, 30.0, 30.0, true)],
-        };
+        let holed = Shape { outer: sq(0.0, 0.0, 50.0, 50.0, false), holes: vec![sq(20.0, 20.0, 30.0, 30.0, true)] };
         let g = kerf(&holed, 0.2).unwrap();
         assert_eq!(g.holes.len(), 1);
         assert!(close(shape_area(&g), 50.2 * 50.2 - 9.8 * 9.8, 1e-3));
@@ -742,16 +632,9 @@ mod tests {
     fn kerf_beyond_a_metre_is_refused() {
         let s = solid(sq(0.0, 0.0, 10.0, 10.0, true));
         for w in [1e300, -1e300, MAX_KERF * 1.001] {
-            assert!(
-                matches!(kerf(&s, w), Err(FlatError::Setting { name: "kerf", .. })),
-                "{w}"
-            );
+            assert!(matches!(kerf(&s, w), Err(FlatError::Setting { name: "kerf", .. })), "{w}");
         }
-        assert!(close(
-            shape_area(&kerf(&s, MAX_KERF).unwrap()),
-            1010.0 * 1010.0,
-            1e-3
-        ));
+        assert!(close(shape_area(&kerf(&s, MAX_KERF).unwrap()), 1010.0 * 1010.0, 1e-3));
     }
 
     #[test]
@@ -789,10 +672,7 @@ mod tests {
     /// `(vx, vy)` (each ±1), both within 1.906 mm of the centre of a radius-2 relief through the
     /// corner on its bisector: one on each wall, so a relief takes both away.
     fn bitten(c: [f64; 2], v: [f64; 2]) -> [[f64; 2]; 2] {
-        [
-            [c[0] - 0.2 * v[0], c[1] + 0.4 * v[1]],
-            [c[0] + 0.4 * v[0], c[1] - 0.2 * v[1]],
-        ]
+        [[c[0] - 0.2 * v[0], c[1] + 0.4 * v[1]], [c[0] + 0.4 * v[0], c[1] - 0.2 * v[1]]]
     }
 
     /// The farthest a point of `out`'s rings, or the middle of one of their sides, lies inside
@@ -852,32 +732,20 @@ mod tests {
             }
         }
         // the outside corners and the walls away from the corners keep their material
-        for p in [
-            [0.5, 0.5],
-            [99.5, 59.5],
-            [50.0, 27.0],
-            [54.0, 50.0],
-            [46.0, 50.0],
-        ] {
+        for p in [[0.5, 0.5], [99.5, 59.5], [50.0, 27.0], [54.0, 50.0], [46.0, 50.0]] {
             assert!(contains(&material(&out), p), "{p:?}");
         }
         // what goes is the two corners' segments, and at most the chord's slack more
         let r = 2.0;
         let removed = shape_area(&s) - shape_area(&out);
         let each = square_corner_area(r);
-        assert!(
-            removed >= 2.0 * each - 1e-6 && removed <= 2.0 * (each + square_corner_slack(r)),
-            "{removed} vs 2 x {each}"
-        );
+        assert!(removed >= 2.0 * each - 1e-6 && removed <= 2.0 * (each + square_corner_slack(r)), "{removed} vs 2 x {each}");
     }
 
     #[test]
     fn a_square_pocket_loses_its_four_corners_to_within_the_chord() {
         // a 20 x 20 pocket in a 60 x 60 plate, a 4 mm bit
-        let plate = Shape {
-            outer: sq(0.0, 0.0, 60.0, 60.0, true),
-            holes: vec![sq(20.0, 20.0, 40.0, 40.0, false)],
-        };
+        let plate = Shape { outer: sq(0.0, 0.0, 60.0, 60.0, true), holes: vec![sq(20.0, 20.0, 40.0, 40.0, false)] };
         let r = 2.0;
         let out = relieve_corners(&plate, 2.0 * r).unwrap();
         assert_eq!(out.holes.len(), 1);
@@ -886,10 +754,7 @@ mod tests {
         // of a corner stays
         let d = r * FRAC_1_SQRT_2;
         for c in [[20.0, 20.0], [40.0, 20.0], [40.0, 40.0], [20.0, 40.0]] {
-            let v = [
-                if c[0] < 30.0 { 1.0 } else { -1.0 },
-                if c[1] < 30.0 { 1.0 } else { -1.0 },
-            ];
+            let v = [if c[0] < 30.0 { 1.0 } else { -1.0 }, if c[1] < 30.0 { 1.0 } else { -1.0 }];
             for p in bitten(c, v) {
                 assert!(!contains(&material(&out), p), "{c:?} {p:?}");
             }
@@ -903,26 +768,14 @@ mod tests {
         // resolves a 60 mm part far below the 1e-6 mm² allowed under the exact value)
         let removed = shape_area(&plate) - shape_area(&out);
         let exact = 4.0 * square_corner_area(r);
-        assert!(
-            removed >= exact - 1e-6 && removed <= exact + 4.0 * square_corner_slack(r),
-            "{removed} vs {exact}"
-        );
+        assert!(removed >= exact - 1e-6 && removed <= exact + 4.0 * square_corner_slack(r), "{removed} vs {exact}");
     }
 
     #[test]
     fn a_slot_narrower_than_two_bits_loses_its_whole_bottom_edge() {
         // a 3 mm slot with a 4 mm bit: the two corner circles overlap across the slot's bottom
         // edge, and each reaches past the far corner's wall too
-        let s = solid(vec![
-            [0.0, 0.0],
-            [20.0, 0.0],
-            [20.0, 10.0],
-            [11.5, 10.0],
-            [11.5, 5.0],
-            [8.5, 5.0],
-            [8.5, 10.0],
-            [0.0, 10.0],
-        ]);
+        let s = solid(vec![[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [11.5, 10.0], [11.5, 5.0], [8.5, 5.0], [8.5, 10.0], [0.0, 10.0]]);
         let r = 2.0;
         let out = relieve_corners(&s, 2.0 * r).unwrap();
         for (c, v) in [([8.5, 5.0], [1.0, 1.0]), ([11.5, 5.0], [-1.0, 1.0])] {
@@ -952,17 +805,7 @@ mod tests {
         let d = r * FRAC_1_SQRT_2;
         let mut hole = region::disk([7.0, 10.0 + d], 2.5, 0.001)[0].outer.clone();
         hole.reverse();
-        let l = Shape {
-            outer: vec![
-                [0.0, 0.0],
-                [30.0, 0.0],
-                [30.0, 10.0],
-                [10.0, 10.0],
-                [10.0, 30.0],
-                [0.0, 30.0],
-            ],
-            holes: vec![hole],
-        };
+        let l = Shape { outer: vec![[0.0, 0.0], [30.0, 0.0], [30.0, 10.0], [10.0, 10.0], [10.0, 30.0], [0.0, 30.0]], holes: vec![hole] };
         let out = relieve_corners(&l, 2.0 * r).unwrap();
         assert!(out.holes.is_empty(), "{:?}", out.holes.len());
         let inside = inside_circle(&out, [10.0 + d, 10.0 + d], r);
@@ -980,25 +823,12 @@ mod tests {
     fn a_bad_bit_or_a_shape_without_material_is_refused() {
         let s = slot_plate();
         for d in [0.0, -4.0, f64::NAN, f64::INFINITY, 5e6] {
-            assert!(
-                matches!(
-                    relieve_corners(&s, d),
-                    Err(FlatError::Kernel(solidcore::SolidError::InvalidInput { .. }))
-                ),
-                "{d}"
-            );
+            assert!(matches!(relieve_corners(&s, d), Err(FlatError::Kernel(SolidError::InvalidInput { .. }))), "{d}");
         }
-        assert!(matches!(
-            relieve_corners(&Shape::default(), 4.0),
-            Err(FlatError::Kernel(solidcore::SolidError::InvalidInput { .. }))
-        ));
+        assert!(matches!(relieve_corners(&Shape::default(), 4.0), Err(FlatError::Kernel(SolidError::InvalidInput { .. }))));
         // an outline with no inside corner gets nothing
         let sq_shape = solid(sq(0.0, 0.0, 10.0, 10.0, true));
-        assert!(close(
-            shape_area(&relieve_corners(&sq_shape, 3.0).unwrap()),
-            100.0,
-            1e-9
-        ));
+        assert!(close(shape_area(&relieve_corners(&sq_shape, 3.0).unwrap()), 100.0, 1e-9));
     }
 
     // --- label ---
@@ -1041,10 +871,7 @@ mod tests {
         assert!(!s.is_empty());
         assert_inside(&p, &s, 1.0);
         for [x, y] in points(&s) {
-            assert!(
-                !(9.0 < x && x < 51.0 && 9.0 < y && y < 51.0),
-                "{x} {y} in the hole"
-            );
+            assert!(!(9.0 < x && x < 51.0 && 9.0 < y && y < 51.0), "{x} {y} in the hole");
         }
     }
 
@@ -1140,11 +967,7 @@ mod tests {
 
     #[test]
     fn laser_grows_a_part_by_half_the_kerf_each_side() {
-        let p = part(
-            "L1",
-            PartKind::Slice,
-            solid(sq(0.0, 0.0, 100.0, 50.0, true)),
-        );
+        let p = part("L1", PartKind::Slice, solid(sq(0.0, 0.0, 100.0, 50.0, true)));
         let f = finish(&p, &laser(0.2, false)).unwrap();
         let b = region::ring_bounds([&f.shape.outer]).unwrap();
         assert!(close(b[2] - b[0], 100.2, 1e-5) && close(b[3] - b[1], 50.2, 1e-5));
@@ -1165,78 +988,36 @@ mod tests {
 
     #[test]
     fn spacers_are_not_labelled() {
-        let p = part(
-            "SP",
-            PartKind::Spacer,
-            solid(sq(0.0, 0.0, 50.0, 50.0, true)),
-        );
+        let p = part("SP", PartKind::Spacer, solid(sq(0.0, 0.0, 50.0, 50.0, true)));
         assert!(finish(&p, &laser(0.2, true)).unwrap().engrave.is_empty());
-        let plate = part(
-            "Base plate",
-            PartKind::Plate,
-            solid(sq(0.0, 0.0, 200.0, 80.0, true)),
-        );
-        assert!(!finish(&plate, &laser(0.2, true))
-            .unwrap()
-            .engrave
-            .is_empty());
+        let plate = part("Base plate", PartKind::Plate, solid(sq(0.0, 0.0, 200.0, 80.0, true)));
+        assert!(!finish(&plate, &laser(0.2, true)).unwrap().engrave.is_empty());
     }
 
     #[test]
     fn the_name_keeps_clear_of_the_slot_numbers() {
         // a long plate with a row of numbers along its middle: the name goes above or below them
-        let mut p = part(
-            "Base plate",
-            PartKind::Plate,
-            solid(sq(0.0, 0.0, 200.0, 40.0, true)),
-        );
-        p.marks = (0..10)
-            .map(|i| Mark {
-                text: format!("{}", i + 1),
-                at: [10.0 + 20.0 * f64::from(i), 17.0],
-                height: 4.0,
-            })
-            .collect();
+        let mut p = part("Base plate", PartKind::Plate, solid(sq(0.0, 0.0, 200.0, 40.0, true)));
+        p.marks = (0..10).map(|i| Mark { text: format!("{}", i + 1), at: [10.0 + 20.0 * f64::from(i), 17.0], height: 4.0 }).collect();
         let f = finish(&p, &laser(0.0, true)).unwrap();
         // the numbers' strokes come first; every later stroke (the name) stays out of their band
-        let numbers: usize = (0..10)
-            .map(|i| super::super::font::strokes(&format!("{}", i + 1), 4.0).len())
-            .sum();
+        let numbers: usize = (0..10).map(|i| super::super::font::strokes(&format!("{}", i + 1), 4.0).len()).sum();
         let named = &f.engrave[numbers..];
         assert!(!named.is_empty());
         for p in named.iter().flatten() {
-            assert!(
-                p[1] < 17.0 - LABEL_MARGIN - 1e-9 || p[1] > 21.0 + LABEL_MARGIN + 1e-9,
-                "{p:?}"
-            );
+            assert!(p[1] < 17.0 - LABEL_MARGIN - 1e-9 || p[1] > 21.0 + LABEL_MARGIN + 1e-9, "{p:?}");
         }
     }
 
     #[test]
     fn plate_marks_are_centred_on_their_point() {
-        let mut p = part(
-            "Base plate",
-            PartKind::Plate,
-            solid(sq(0.0, 0.0, 100.0, 40.0, true)),
-        );
+        let mut p = part("Base plate", PartKind::Plate, solid(sq(0.0, 0.0, 100.0, 40.0, true)));
         let line = vec![[1.0, 1.0], [2.0, 2.0]];
         p.engrave = vec![line.clone()];
         p.marks = vec![
-            Mark {
-                text: "12".into(),
-                at: [40.0, 10.0],
-                height: 4.0,
-            },
-            Mark {
-                text: "bad".into(),
-                at: [f64::NAN, 10.0],
-                height: 4.0,
-            },
-            Mark {
-                text: "zero".into(),
-                at: [10.0, 10.0],
-                height: 0.0,
-            },
+            Mark { text: "12".into(), at: [40.0, 10.0], height: 4.0 },
+            Mark { text: "bad".into(), at: [f64::NAN, 10.0], height: 4.0 },
+            Mark { text: "zero".into(), at: [10.0, 10.0], height: 0.0 },
         ];
         let f = finish(&p, &laser(0.2, false)).unwrap();
         assert_eq!(f.engrave[0], line);
@@ -1250,12 +1031,7 @@ mod tests {
     #[test]
     fn router_relieves_the_slot_and_still_labels() {
         let p = part("X2", PartKind::Slice, slot_plate());
-        let ss = SheetSettings {
-            machine: Machine::Router {
-                tool_diameter: 3.175,
-            },
-            ..sheet_settings()
-        };
+        let ss = SheetSettings { machine: Machine::Router { tool_diameter: 3.175 }, ..sheet_settings() };
         let f = finish(&p, &ss).unwrap();
         assert_eq!(f.shape, relieve_corners(&p.shape, 3.175).unwrap());
         assert!(shape_area(&f.shape) < shape_area(&p.shape));
@@ -1270,17 +1046,10 @@ mod tests {
         for v in bad {
             // a kerf or bit that is not positive does nothing; one past its range is refused
             let lasered = finish(&p, &laser(v, true));
-            let ss = SheetSettings {
-                machine: Machine::Router { tool_diameter: v },
-                label_height: v,
-                ..sheet_settings()
-            };
+            let ss = SheetSettings { machine: Machine::Router { tool_diameter: v }, label_height: v, ..sheet_settings() };
             let routed = finish(&p, &ss);
             if v > 0.0 {
-                assert!(
-                    matches!(lasered, Err(FlatError::Setting { name: "kerf", .. })),
-                    "kerf {v}"
-                );
+                assert!(matches!(lasered, Err(FlatError::Setting { name: "kerf", .. })), "kerf {v}");
                 assert!(matches!(routed, Err(FlatError::Kernel(_))), "bit {v}");
             } else {
                 assert_eq!(lasered.unwrap().shape, p.shape, "kerf {v}");
@@ -1307,35 +1076,17 @@ mod tests {
         // the distance between the two parts' outlines on their sheet: for squares on one
         // sheet, the larger of the gaps between their bounds across x and across y
         let apart = |machine: Machine| {
-            let ss = SheetSettings {
-                width: 100.0,
-                height: 100.0,
-                gap: 3.0,
-                margin: 5.0,
-                machine,
-                labels: false,
-                label_height: 5.0,
-            };
+            let ss = SheetSettings { width: 100.0, height: 100.0, gap: 3.0, margin: 5.0, machine, labels: false, label_height: 5.0 };
             let sheets = layout(&squares, &ss).unwrap();
             assert_eq!(sheets.len(), 1);
             let bounds: Vec<[f64; 4]> = sheets[0]
                 .cuts
                 .iter()
                 .map(|r| {
-                    r.iter()
-                        .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
-                            [
-                                b[0].min(p[0]),
-                                b[1].min(p[1]),
-                                b[2].max(p[0]),
-                                b[3].max(p[1]),
-                            ]
-                        })
+                    r.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
                 })
                 .collect();
-            let [a, b] = bounds[..] else {
-                panic!("{bounds:?}")
-            };
+            let [a, b] = bounds[..] else { panic!("{bounds:?}") };
             let dx = (b[0] - a[2]).max(a[0] - b[2]);
             let dy = (b[1] - a[3]).max(a[1] - b[3]);
             dx.max(dy)
@@ -1353,27 +1104,10 @@ mod tests {
     fn a_router_path_keeps_the_margin_from_the_sheet_edge() {
         // the least distance from the sheet's edge to a part's outline
         let inset = |machine: Machine| {
-            let ss = SheetSettings {
-                width: 100.0,
-                height: 100.0,
-                gap: 3.0,
-                margin: 5.0,
-                machine,
-                labels: false,
-                label_height: 5.0,
-            };
-            let res = result(vec![part(
-                "A",
-                PartKind::Slice,
-                solid(sq(0.0, 0.0, 10.0, 10.0, true)),
-            )]);
+            let ss = SheetSettings { width: 100.0, height: 100.0, gap: 3.0, margin: 5.0, machine, labels: false, label_height: 5.0 };
+            let res = result(vec![part("A", PartKind::Slice, solid(sq(0.0, 0.0, 10.0, 10.0, true)))]);
             let sheets = layout(&res, &ss).unwrap();
-            sheets[0]
-                .cuts
-                .iter()
-                .flatten()
-                .map(|p| p[0].min(p[1]).min(100.0 - p[0]).min(100.0 - p[1]))
-                .fold(f64::MAX, f64::min)
+            sheets[0].cuts.iter().flatten().map(|p| p[0].min(p[1]).min(100.0 - p[0]).min(100.0 - p[1])).fold(f64::MAX, f64::min)
         };
         // a 6 mm bit runs 3 mm outside the part: 5 mm to its path is 8 to the part
         let router = inset(Machine::Router { tool_diameter: 6.0 });
@@ -1382,21 +1116,9 @@ mod tests {
         let laser = inset(Machine::Laser { kerf: 0.0 });
         assert!((5.0 - 1e-6..8.0).contains(&laser), "{laser}");
         // the margin plus half the bit must leave room on the sheet
-        let tight = SheetSettings {
-            width: 20.0,
-            height: 20.0,
-            margin: 8.0,
-            machine: Machine::Router { tool_diameter: 4.0 },
-            ..sheet_settings()
-        };
-        assert!(matches!(
-            check(&tight),
-            Err(FlatError::Setting { name: "margin", .. })
-        ));
-        let laser = SheetSettings {
-            machine: Machine::Laser { kerf: 0.0 },
-            ..tight
-        };
+        let tight = SheetSettings { width: 20.0, height: 20.0, margin: 8.0, machine: Machine::Router { tool_diameter: 4.0 }, ..sheet_settings() };
+        assert!(matches!(check(&tight), Err(FlatError::Setting { name: "margin", .. })));
+        let laser = SheetSettings { machine: Machine::Laser { kerf: 0.0 }, ..tight };
         assert!(check(&laser).is_ok());
     }
 
@@ -1405,22 +1127,11 @@ mod tests {
         let l = format!("{SETTING_LIMIT}");
         assert_eq!(SIZE_TEXT, format!("more than 0 and at most {l} mm"));
         assert_eq!(GAP_TEXT, format!("0 to {l} mm"));
-        assert!(
-            MARGIN_TEXT.starts_with(&format!("0 to {l} mm ")),
-            "{MARGIN_TEXT}"
-        );
+        assert!(MARGIN_TEXT.starts_with(&format!("0 to {l} mm ")), "{MARGIN_TEXT}");
         // the limit itself is taken, just past it is refused
-        let at = SheetSettings {
-            width: SETTING_LIMIT,
-            height: SETTING_LIMIT,
-            gap: SETTING_LIMIT,
-            ..sheet_settings()
-        };
+        let at = SheetSettings { width: SETTING_LIMIT, height: SETTING_LIMIT, gap: SETTING_LIMIT, ..sheet_settings() };
         assert!(check(&at).is_ok());
-        let past = SheetSettings {
-            gap: SETTING_LIMIT * (1.0 + 1e-9),
-            ..at
-        };
+        let past = SheetSettings { gap: SETTING_LIMIT * (1.0 + 1e-9), ..at };
         assert!(matches!(
             check(&past),
             Err(FlatError::Setting { name: "gap", limit }) if limit == GAP_TEXT
@@ -1432,19 +1143,13 @@ mod tests {
         assert_eq!(KERF_TEXT, format!("0 to {KERF_LIMIT} mm"));
         assert_eq!(BIT_TEXT, format!("0 to {BIT_LIMIT} mm"));
         // each limit itself is taken, just past it is refused with its text
-        let with_kerf = |kerf| SheetSettings {
-            machine: Machine::Laser { kerf },
-            ..sheet_settings()
-        };
+        let with_kerf = |kerf| SheetSettings { machine: Machine::Laser { kerf }, ..sheet_settings() };
         assert!(check(&with_kerf(KERF_LIMIT)).is_ok());
         assert!(matches!(
             check(&with_kerf(KERF_LIMIT * (1.0 + 1e-9))),
             Err(FlatError::Setting { name: "kerf", limit }) if limit == KERF_TEXT
         ));
-        let with_bit = |tool_diameter| SheetSettings {
-            machine: Machine::Router { tool_diameter },
-            ..sheet_settings()
-        };
+        let with_bit = |tool_diameter| SheetSettings { machine: Machine::Router { tool_diameter }, ..sheet_settings() };
         assert!(check(&with_bit(BIT_LIMIT)).is_ok());
         assert!(matches!(
             check(&with_bit(BIT_LIMIT * (1.0 + 1e-9))),
@@ -1453,146 +1158,37 @@ mod tests {
     }
 
     fn result(parts: Vec<FabPart>) -> FabResult {
-        FabResult {
-            parts,
-            warnings: Vec::new(),
-            thickness: 3.0,
-        }
+        FabResult { parts, warnings: Vec::new(), thickness: 3.0 }
     }
 
     #[test]
     fn layout_names_the_setting_out_of_range() {
-        let res = result(vec![part(
-            "L1",
-            PartKind::Slice,
-            solid(sq(0.0, 0.0, 10.0, 10.0, true)),
-        )]);
+        let res = result(vec![part("L1", PartKind::Slice, solid(sq(0.0, 0.0, 10.0, 10.0, true)))]);
         let d = sheet_settings;
         let cases: Vec<(SheetSettings, &str)> = vec![
             (SheetSettings { width: 0.0, ..d() }, "width"),
-            (
-                SheetSettings {
-                    width: f64::NAN,
-                    ..d()
-                },
-                "width",
-            ),
-            (
-                SheetSettings {
-                    width: 10_001.0,
-                    ..d()
-                },
-                "width",
-            ),
-            (
-                SheetSettings {
-                    height: -1.0,
-                    ..d()
-                },
-                "height",
-            ),
-            (
-                SheetSettings {
-                    height: f64::INFINITY,
-                    ..d()
-                },
-                "height",
-            ),
+            (SheetSettings { width: f64::NAN, ..d() }, "width"),
+            (SheetSettings { width: 10_001.0, ..d() }, "width"),
+            (SheetSettings { height: -1.0, ..d() }, "height"),
+            (SheetSettings { height: f64::INFINITY, ..d() }, "height"),
             (SheetSettings { gap: -0.1, ..d() }, "gap"),
-            (
-                SheetSettings {
-                    gap: f64::NAN,
-                    ..d()
-                },
-                "gap",
-            ),
-            (
-                SheetSettings {
-                    margin: -1.0,
-                    ..d()
-                },
-                "margin",
-            ),
-            (
-                SheetSettings {
-                    margin: 200.0,
-                    ..d()
-                },
-                "margin",
-            ),
-            (
-                SheetSettings {
-                    margin: 300.0,
-                    ..d()
-                },
-                "margin",
-            ),
-            (
-                SheetSettings {
-                    machine: Machine::Laser { kerf: -0.1 },
-                    ..d()
-                },
-                "kerf",
-            ),
-            (
-                SheetSettings {
-                    machine: Machine::Laser { kerf: 5.1 },
-                    ..d()
-                },
-                "kerf",
-            ),
-            (
-                SheetSettings {
-                    machine: Machine::Laser { kerf: f64::NAN },
-                    ..d()
-                },
-                "kerf",
-            ),
-            (
-                SheetSettings {
-                    machine: Machine::Router {
-                        tool_diameter: 51.0,
-                    },
-                    ..d()
-                },
-                "tool_diameter",
-            ),
-            (
-                SheetSettings {
-                    machine: Machine::Router {
-                        tool_diameter: f64::NAN,
-                    },
-                    ..d()
-                },
-                "tool_diameter",
-            ),
-            (
-                SheetSettings {
-                    label_height: 0.0,
-                    ..d()
-                },
-                "label_height",
-            ),
-            (
-                SheetSettings {
-                    label_height: f64::NAN,
-                    ..d()
-                },
-                "label_height",
-            ),
+            (SheetSettings { gap: f64::NAN, ..d() }, "gap"),
+            (SheetSettings { margin: -1.0, ..d() }, "margin"),
+            (SheetSettings { margin: 200.0, ..d() }, "margin"),
+            (SheetSettings { margin: 300.0, ..d() }, "margin"),
+            (SheetSettings { machine: Machine::Laser { kerf: -0.1 }, ..d() }, "kerf"),
+            (SheetSettings { machine: Machine::Laser { kerf: 5.1 }, ..d() }, "kerf"),
+            (SheetSettings { machine: Machine::Laser { kerf: f64::NAN }, ..d() }, "kerf"),
+            (SheetSettings { machine: Machine::Router { tool_diameter: 51.0 }, ..d() }, "tool_diameter"),
+            (SheetSettings { machine: Machine::Router { tool_diameter: f64::NAN }, ..d() }, "tool_diameter"),
+            (SheetSettings { label_height: 0.0, ..d() }, "label_height"),
+            (SheetSettings { label_height: f64::NAN, ..d() }, "label_height"),
         ];
         for (ss, name) in cases {
-            assert!(
-                matches!(layout(&res, &ss), Err(FlatError::Setting { name: n, .. }) if n == name),
-                "{ss:?}"
-            );
+            assert!(matches!(layout(&res, &ss), Err(FlatError::Setting { name: n, .. }) if n == name), "{ss:?}");
         }
         // labels off: the label height does not matter
-        let ss = SheetSettings {
-            labels: false,
-            label_height: f64::NAN,
-            ..d()
-        };
+        let ss = SheetSettings { labels: false, label_height: f64::NAN, ..d() };
         assert!(check(&ss).is_ok());
         assert!(check(&d()).is_ok());
     }
@@ -1602,10 +1198,7 @@ mod tests {
         let mut p = part("SP", PartKind::Spacer, solid(sq(0.0, 0.0, 5.0, 5.0, true)));
         p.copies = u32::MAX;
         let res = result(vec![p]);
-        assert_eq!(
-            layout(&res, &sheet_settings()),
-            Err(FlatError::TooBig("parts"))
-        );
+        assert_eq!(layout(&res, &sheet_settings()), Err(FlatError::TooBig("parts")));
     }
 
     #[test]
@@ -1616,35 +1209,15 @@ mod tests {
         let f = finish(&p, &sheet_settings()).unwrap();
         let name = f.engrave.get(1..).unwrap_or_default();
         let [x0, y0, x1, y1] = region::ring_bounds(name).expect("the name is engraved");
-        let [gx0, gy0, gx1, gy1] = [
-            0.0 - LABEL_MARGIN,
-            25.0 - LABEL_MARGIN,
-            50.0 + LABEL_MARGIN,
-            25.0 + LABEL_MARGIN,
-        ];
-        assert!(
-            x1 < gx0 || x0 > gx1 || y1 < gy0 || y0 > gy1,
-            "the name {:?} crosses the guide line",
-            [x0, y0, x1, y1]
-        );
+        let [gx0, gy0, gx1, gy1] = [0.0 - LABEL_MARGIN, 25.0 - LABEL_MARGIN, 50.0 + LABEL_MARGIN, 25.0 + LABEL_MARGIN];
+        assert!(x1 < gx0 || x0 > gx1 || y1 < gy0 || y0 > gy1, "the name {:?} crosses the guide line", [x0, y0, x1, y1]);
     }
 
     #[test]
     fn a_name_goes_in_a_smaller_piece_when_the_largest_has_no_room() {
         // a 3 mm strip with a 20 mm square at its end, a guide line between them: the strip
         // is the larger piece but too thin for any name
-        let mut p = part(
-            "L1",
-            PartKind::Slice,
-            solid(vec![
-                [0.0, 0.0],
-                [320.0, 0.0],
-                [320.0, 20.0],
-                [300.0, 20.0],
-                [300.0, 3.0],
-                [0.0, 3.0],
-            ]),
-        );
+        let mut p = part("L1", PartKind::Slice, solid(vec![[0.0, 0.0], [320.0, 0.0], [320.0, 20.0], [300.0, 20.0], [300.0, 3.0], [0.0, 3.0]]));
         p.engrave = vec![vec![[300.0, 0.0], [300.0, 3.0]]];
         let f = finish(&p, &sheet_settings()).unwrap();
         let name = f.engrave.get(1..).unwrap_or_default();
@@ -1667,10 +1240,7 @@ mod tests {
     fn every_part_lands_on_a_sheet_inside_its_edges() {
         let mut parts = Vec::new();
         for i in 0..6 {
-            let s = Shape {
-                outer: sq(0.0, 0.0, 120.0, 80.0, true),
-                holes: vec![sq(50.0, 30.0, 70.0, 50.0, false)],
-            };
+            let s = Shape { outer: sq(0.0, 0.0, 120.0, 80.0, true), holes: vec![sq(50.0, 30.0, 70.0, 50.0, false)] };
             parts.push(part(&format!("L{i}"), PartKind::Slice, s));
         }
         let ss = sheet_settings();
@@ -1690,11 +1260,7 @@ mod tests {
 
     #[test]
     fn every_spacer_copy_is_placed() {
-        let mut p = part(
-            "SP",
-            PartKind::Spacer,
-            solid(sq(0.0, 0.0, 20.0, 20.0, true)),
-        );
+        let mut p = part("SP", PartKind::Spacer, solid(sq(0.0, 0.0, 20.0, 20.0, true)));
         p.copies = 7;
         let sheets = layout(&result(vec![p]), &sheet_settings()).unwrap();
         let n: usize = sheets.iter().map(|s| s.parts.len()).sum();
@@ -1707,15 +1273,8 @@ mod tests {
         let small = part("A", PartKind::Slice, solid(sq(0.0, 0.0, 10.0, 10.0, true)));
         let mut copies = part("B", PartKind::Spacer, solid(sq(0.0, 0.0, 10.0, 10.0, true)));
         copies.copies = 3;
-        let big = part(
-            "C",
-            PartKind::Slice,
-            solid(sq(0.0, 0.0, 900.0, 900.0, true)),
-        );
+        let big = part("C", PartKind::Slice, solid(sq(0.0, 0.0, 900.0, 900.0, true)));
         let err = layout(&result(vec![small, copies, big]), &sheet_settings());
-        assert!(
-            matches!(err, Err(FlatError::DoesNotFit { part: 2, .. })),
-            "{err:?}"
-        );
+        assert!(matches!(err, Err(FlatError::DoesNotFit { part: 2, .. })), "{err:?}");
     }
 }

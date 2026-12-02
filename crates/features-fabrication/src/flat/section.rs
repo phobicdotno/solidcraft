@@ -23,20 +23,15 @@
 //! Deviations: none (no upstream counterpart). No recursion.
 
 use solidcore::curve::curve::Curve;
-use solidcore::geom::vector3d::{Point3, Vec3};
-use solidcore::kernel::Kernel;
-use solidcore::math::det;
 use solidcore::nurbs::b_spline_curve::Tessellation;
 use solidcore::query::api_queries::brep_bounding_box;
 use solidcore::topology::brep::p1 as brep1;
-use solidcore::topology::brep::planar_section::{
-    create_planar_section_curves, PlanarSectionOptions, SectionOutputs,
-};
-use solidcore::topology::{vertex, Brep, FaceId};
+use solidcore::topology::brep::planar_section::{PlanarSectionOptions, SectionOutputs, create_planar_section_curves};
+use solidcore::topology::{Brep, FaceId, vertex};
 
 use super::region;
 use super::slice::{Axis, Sectioner};
-use super::{FlatError, FlatResult, Region, Ring, P2};
+use super::{FlatError, FlatResult, Kernel, KernelResult, P2, Point3, Region, Ring, SolidError, Vec3, det};
 
 /// The most section curves one plane may give.
 pub const MAX_SECTION_CURVES: usize = 20_000;
@@ -113,24 +108,11 @@ impl<'a> BrepSection<'a> {
     /// errors listing the vertices or computing the box.
     pub fn new(k: &'a Kernel, b: &'a mut Brep, chord: f64) -> FlatResult<Self> {
         if !chord_ok(chord) {
-            return Err(FlatError::Setting {
-                name: "chord",
-                limit: CHORD_LIMIT,
-            });
+            return Err(FlatError::Setting { name: "chord", limit: CHORD_LIMIT });
         }
         let ext = brep_bounding_box(k, b, true)?;
-        let bounds = if ext.is_defined() {
-            [
-                ext.min_at(0),
-                ext.min_at(1),
-                ext.min_at(2),
-                ext.max_at(0),
-                ext.max_at(1),
-                ext.max_at(2),
-            ]
-        } else {
-            [f64::NAN; 6]
-        };
+        let bounds =
+            if ext.is_defined() { [ext.min_at(0), ext.min_at(1), ext.min_at(2), ext.max_at(0), ext.max_at(1), ext.max_at(2)] } else { [f64::NAN; 6] };
         let mut vertices = Vec::new();
         for v in brep1::vertices(b, None)? {
             let p = vertex::point(b, v)?;
@@ -138,14 +120,7 @@ impl<'a> BrepSection<'a> {
         }
         let [x0, y0, z0, x1, y1, z1] = bounds;
         let centre = [(x0 + x1) / 2.0, (y0 + y1) / 2.0, (z0 + z1) / 2.0];
-        Ok(BrepSection {
-            k,
-            b,
-            chord,
-            bounds,
-            centre,
-            vertices,
-        })
+        Ok(BrepSection { k, b, chord, bounds, centre, vertices })
     }
 
     /// The plane position actually sectioned for `axis = at`: `at` moved by the first of
@@ -156,17 +131,9 @@ impl<'a> BrepSection<'a> {
     #[must_use]
     pub fn nudged(&self, axis: Axis, at: f64) -> f64 {
         let i = axis.index();
-        let (lo, hi) = (
-            self.bounds.get(i).copied().unwrap_or(f64::NAN),
-            self.bounds.get(i + 3).copied().unwrap_or(f64::NAN),
-        );
+        let (lo, hi) = (self.bounds.get(i).copied().unwrap_or(f64::NAN), self.bounds.get(i + 3).copied().unwrap_or(f64::NAN));
         // a body has few vertices: sorting them per call costs less than the section
-        let sorted = sorted_coords(
-            self.vertices
-                .iter()
-                .filter_map(|p| p.get(i).copied())
-                .collect(),
-        );
+        let sorted = sorted_coords(self.vertices.iter().filter_map(|p| p.get(i).copied()).collect());
         nudge(&sorted, lo, hi, at)
     }
 }
@@ -183,10 +150,7 @@ pub(crate) fn sorted_coords(mut coords: Vec<f64>) -> Vec<f64> {
 fn room(sorted: &[f64], c: f64) -> f64 {
     let at = sorted.partition_point(|&x| x < c);
     let after = sorted.get(at).map_or(f64::INFINITY, |&x| (x - c).abs());
-    let before = at
-        .checked_sub(1)
-        .and_then(|j| sorted.get(j))
-        .map_or(f64::INFINITY, |&x| (x - c).abs());
+    let before = at.checked_sub(1).and_then(|j| sorted.get(j)).map_or(f64::INFINITY, |&x| (x - c).abs());
     after.min(before)
 }
 
@@ -202,12 +166,7 @@ pub(crate) fn nudge(sorted: &[f64], lo: f64, hi: f64, at: f64) -> f64 {
     let inside = |c: f64| lo + BOUND_SLACK < c && c < hi - BOUND_SLACK;
     let keep_inside = inside(at);
     // `at` itself (the nudge 0) is always among them
-    let tried = || {
-        NUDGES
-            .iter()
-            .map(move |d| at + d)
-            .filter(move |&c| !keep_inside || inside(c))
-    };
+    let tried = || NUDGES.iter().map(move |d| at + d).filter(move |&c| !keep_inside || inside(c));
     tried()
         .find(|&c| room(sorted, c) >= VERTEX_CLEARANCE)
         .or_else(|| tried().max_by(|a, b| room(sorted, *a).total_cmp(&room(sorted, *b))))
@@ -242,28 +201,15 @@ impl Sectioner for BrepSection<'_> {
 /// past [`MAX_SECTION_CURVES`] or [`MAX_SECTION_SAMPLES`]; [`FlatError::Section`] for the
 /// kernel's section and evaluation errors; [`FlatError::OpenSection`] for section curves that
 /// do not close into outlines.
-fn section_at(
-    k: &Kernel,
-    b: &mut Brep,
-    axis: Axis,
-    at: f64,
-    chord: f64,
-    centre: [f64; 3],
-) -> FlatResult<Region> {
+fn section_at(k: &Kernel, b: &mut Brep, axis: Axis, at: f64, chord: f64, centre: [f64; 3]) -> FlatResult<Region> {
     let (curves, faces) = section_curves(k, b, axis, at, chord, centre)?;
     let (_, u, v) = axis.directions();
     let mut budget = MAX_SECTION_SAMPLES;
     let mut pieces: Vec<(Ring, Option<FaceId>)> = Vec::new();
     for (i, c) in curves.iter().enumerate() {
-        let samples = sample_curve(k, c, chord * SAMPLE_SHARE)
-            .map_err(|error| FlatError::Section { axis, at, error })?;
+        let samples = sample_curve(k, c, chord * SAMPLE_SHARE).map_err(|error| FlatError::Section { axis, at, error })?;
         take(&mut budget, samples.points.len())?;
-        let flat: Ring = samples
-            .points
-            .iter()
-            .map(|p| [dot(*p, u), dot(*p, v)])
-            .filter(|q| q.iter().all(|x| x.is_finite()))
-            .collect();
+        let flat: Ring = samples.points.iter().map(|p| [dot(*p, u), dot(*p, v)]).filter(|q| q.iter().all(|x| x.is_finite())).collect();
         let flat = drop_repeats(flat);
         if flat.len() >= 2 {
             pieces.push((flat, faces.get(i).copied()));
@@ -279,19 +225,10 @@ fn section_at(
 /// # Errors
 /// [`FlatError::OpenSection`] with the gap when the pieces do not close into rings within
 /// the join tolerance: the section is incomplete.
-fn outlines(
-    pieces: Vec<(Ring, Option<FaceId>)>,
-    axis: Axis,
-    at: f64,
-    chord: f64,
-) -> FlatResult<Vec<Ring>> {
+fn outlines(pieces: Vec<(Ring, Option<FaceId>)>, axis: Axis, at: f64, chord: f64) -> FlatResult<Vec<Ring>> {
     let tol = join_tolerance(chord);
-    let rings =
-        chain(dedupe(pieces, tol), tol).map_err(|gap| FlatError::OpenSection { axis, at, gap })?;
-    Ok(rings
-        .into_iter()
-        .map(|r| region::simplify_ring(&r, chord * SIMPLIFY_SHARE))
-        .collect())
+    let rings = chain(dedupe(pieces, tol), tol).map_err(|gap| FlatError::OpenSection { axis, at, gap })?;
+    Ok(rings.into_iter().map(|r| region::simplify_ring(&r, chord * SIMPLIFY_SHARE)).collect())
 }
 
 /// The kernel's exact section curves of body `b` by the plane `axis = at` through `centre`
@@ -302,25 +239,12 @@ fn outlines(
 /// [`FlatError::Setting`] for `at` not finite or a kilometre or more from the origin, or a chord
 /// out of range; [`FlatError::Section`] for the kernel's errors and for a face list that is not
 /// one face per curve; [`FlatError::TooBig`] past [`MAX_SECTION_CURVES`].
-fn section_curves(
-    k: &Kernel,
-    b: &mut Brep,
-    axis: Axis,
-    at: f64,
-    chord: f64,
-    centre: [f64; 3],
-) -> FlatResult<(Vec<Curve>, Vec<FaceId>)> {
+fn section_curves(k: &Kernel, b: &mut Brep, axis: Axis, at: f64, chord: f64, centre: [f64; 3]) -> FlatResult<(Vec<Curve>, Vec<FaceId>)> {
     if !(at.is_finite() && at.abs() < region::KM) {
-        return Err(FlatError::Setting {
-            name: "section position",
-            limit: "finite and less than 1000000 mm from the origin",
-        });
+        return Err(FlatError::Setting { name: "section position", limit: "finite and less than 1000000 mm from the origin" });
     }
     if !chord_ok(chord) {
-        return Err(FlatError::Setting {
-            name: "chord",
-            limit: CHORD_LIMIT,
-        });
+        return Err(FlatError::Setting { name: "chord", limit: CHORD_LIMIT });
     }
     let (n, _, _) = axis.directions();
     let mut point = centre;
@@ -329,52 +253,32 @@ fn section_curves(
     }
     let opts = PlanarSectionOptions {
         approx_tol_3d: Some(chord * TRACE_SHARE),
-        outputs: SectionOutputs {
-            curves_3d: true,
-            faces: true,
-            ..SectionOutputs::default()
-        },
+        outputs: SectionOutputs { curves_3d: true, faces: true, ..SectionOutputs::default() },
         ..PlanarSectionOptions::default()
     };
-    let made = create_planar_section_curves(
-        k,
-        b,
-        Point3::new(point[0], point[1], point[2]),
-        Vec3::new(n[0], n[1], n[2]),
-        &opts,
-    )
-    .map_err(|error| FlatError::Section { axis, at, error })?;
+    let made = create_planar_section_curves(k, b, Point3::new(point[0], point[1], point[2]), Vec3::new(n[0], n[1], n[2]), &opts)
+        .map_err(|error| FlatError::Section { axis, at, error })?;
     let curves = made.curves_3d.ok_or(FlatError::Section {
         axis,
         at,
-        error: solidcore::SolidError::PortInvariant {
-            operation: "flat section",
-            reason: "the kernel's section gave no list of curves",
-        },
+        error: SolidError::PortInvariant { operation: "flat section", reason: "the kernel's section gave no list of curves" },
     })?;
     if curves.len() > MAX_SECTION_CURVES {
         return Err(FlatError::TooBig("section curves"));
     }
-    let faces = face_per_curve(made.faces, curves.len()).map_err(|error| FlatError::Section {
-        axis,
-        at,
-        error,
-    })?;
+    let faces = face_per_curve(made.faces, curves.len()).map_err(|error| FlatError::Section { axis, at, error })?;
     Ok((curves, faces))
 }
 
 /// The kernel's face list of a section, one face per curve.
 ///
 /// # Errors
-/// [`solidcore::SolidError::PortInvariant`] for a list that is missing or not one face per curve:
+/// [`SolidError::PortInvariant`] for a list that is missing or not one face per curve:
 /// without the faces, [`dedupe`] cannot tell a seam's copies from two near outlines of one face.
-fn face_per_curve(faces: Option<Vec<FaceId>>, curves: usize) -> solidcore::Result<Vec<FaceId>> {
+fn face_per_curve(faces: Option<Vec<FaceId>>, curves: usize) -> KernelResult<Vec<FaceId>> {
     match faces {
         Some(f) if f.len() == curves => Ok(f),
-        _ => Err(solidcore::SolidError::PortInvariant {
-            operation: "flat section",
-            reason: "the kernel's section did not give one face per curve",
-        }),
+        _ => Err(SolidError::PortInvariant { operation: "flat section", reason: "the kernel's section did not give one face per curve" }),
     }
 }
 
@@ -397,22 +301,17 @@ fn join_tolerance(chord: f64) -> f64 {
 /// The samples of a curve from its start to its end, each chord within `chord` of the curve:
 /// the kernel's tessellation with its chord height test alone (the angle test off, no least
 /// number of segments). A curve without a finite, non-empty interval is refused.
-fn sample_curve(k: &Kernel, c: &Curve, chord: f64) -> solidcore::Result<Tessellation> {
+fn sample_curve(k: &Kernel, c: &Curve, chord: f64) -> KernelResult<Tessellation> {
     let ivl = c.natural_interval();
     if !(ivl.min().is_finite() && ivl.max().is_finite() && ivl.max() > ivl.min()) {
-        return Err(solidcore::SolidError::PortInvariant {
-            operation: "flat section",
-            reason: "a section curve has no finite, non-empty interval",
-        });
+        return Err(SolidError::PortInvariant { operation: "flat section", reason: "a section curve has no finite, non-empty interval" });
     }
     c.tessellate(k, &ivl, chord, 0.0, 1)
 }
 
 /// Takes `n` samples from the budget.
 fn take(budget: &mut usize, n: usize) -> FlatResult<()> {
-    *budget = budget
-        .checked_sub(n)
-        .ok_or(FlatError::TooBig("section sample points"))?;
+    *budget = budget.checked_sub(n).ok_or(FlatError::TooBig("section sample points"))?;
     Ok(())
 }
 
@@ -452,8 +351,7 @@ fn dedupe(pieces: Vec<(Ring, Option<FaceId>)>, tol: f64) -> Vec<Ring> {
         Some((*r.first()?, mid, *r.last()?))
     };
     let meets = |(a, m, b): (P2, P2, P2), (c, n, d): (P2, P2, P2), tol: f64| {
-        near(m, n, tol)
-            && ((near(a, c, tol) && near(b, d, tol)) || (near(a, d, tol) && near(b, c, tol)))
+        near(m, n, tol) && ((near(a, c, tol) && near(b, d, tol)) || (near(a, d, tol) && near(b, c, tol)))
     };
     let mut kept: Vec<Ring> = Vec::new();
     let mut keys: Vec<((P2, P2, P2), Option<FaceId>)> = Vec::new();
@@ -532,11 +430,9 @@ fn nearest_end(pieces: &[Ring], p: P2, tol: f64) -> Option<(usize, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flat::api_primitives::{create_box, create_cylinder, create_sphere, create_torus};
     use solidcore::boolean::api_brep::boolean_difference;
     use solidcore::curve::curve::CurveKind;
-    use solidcore::primitive::api_primitives::{
-        create_box, create_cylinder, create_sphere, create_torus,
-    };
     use std::f64::consts::PI;
 
     const CHORD: f64 = 0.01;
@@ -570,17 +466,10 @@ mod tests {
         let r = s.section(Axis::Z, 20.0).unwrap();
         assert_eq!(r.len(), 1);
         assert!(r[0].holes.is_empty());
-        assert!(
-            close(region::area(&r), 6000.0, 1e-6),
-            "{}",
-            region::area(&r)
-        );
+        assert!(close(region::area(&r), 6000.0, 1e-6), "{}", region::area(&r));
         assert_eq!(r[0].outer.len(), 4, "{:?}", r[0].outer);
         for corner in [[0.0, 0.0], [100.0, 0.0], [100.0, 60.0], [0.0, 60.0]] {
-            assert!(
-                r[0].outer.iter().any(|p| near(*p, corner, 1e-6)),
-                "{corner:?}"
-            );
+            assert!(r[0].outer.iter().any(|p| near(*p, corner, 1e-6)), "{corner:?}");
         }
         assert!(region::ring_area(&r[0].outer) > 0.0);
     }
@@ -589,21 +478,13 @@ mod tests {
     fn a_box_far_from_the_origin_is_cut_where_it_is() {
         // a part placed a metre away, as parts of an assembly are: every layer is its rectangle
         let mut k = Kernel::default();
-        let mut b =
-            create_box(&mut k, Point3::new(13.0, -1069.0, 864.0), 10.0, 100.0, 7.0).unwrap();
+        let mut b = create_box(&mut k, Point3::new(13.0, -1069.0, 864.0), 10.0, 100.0, 7.0).unwrap();
         let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
         for z in [865.5, 867.5, 870.5] {
             let r = s.section(Axis::Z, z).unwrap();
-            assert!(
-                close(region::area(&r), 1000.0, 1e-6),
-                "{z}: {}",
-                region::area(&r)
-            );
+            assert!(close(region::area(&r), 1000.0, 1e-6), "{z}: {}", region::area(&r));
             let bb = region::bounds(&r).unwrap();
-            assert!(
-                close(bb[0], 13.0, 1e-6) && close(bb[1], -1069.0, 1e-6),
-                "{bb:?}"
-            );
+            assert!(close(bb[0], 13.0, 1e-6) && close(bb[1], -1069.0, 1e-6), "{bb:?}");
         }
     }
 
@@ -613,16 +494,8 @@ mod tests {
         let mut b = create_box(&mut k, Point3::ZERO, 100.0, 60.0, 40.0).unwrap();
         let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
         // X slices are (y, z); Y slices are (x, z)
-        bounds_near(
-            &s.section(Axis::X, 30.0).unwrap(),
-            [0.0, 0.0, 60.0, 40.0],
-            1e-6,
-        );
-        bounds_near(
-            &s.section(Axis::Y, 30.0).unwrap(),
-            [0.0, 0.0, 100.0, 40.0],
-            1e-6,
-        );
+        bounds_near(&s.section(Axis::X, 30.0).unwrap(), [0.0, 0.0, 60.0, 40.0], 1e-6);
+        bounds_near(&s.section(Axis::Y, 30.0).unwrap(), [0.0, 0.0, 100.0, 40.0], 1e-6);
     }
 
     #[test]
@@ -636,10 +509,7 @@ mod tests {
             assert_eq!(r.len(), 1, "z {z}");
             let a = region::area(&r);
             let want = PI * rho2;
-            assert!(
-                a <= want + 1e-6 && a >= want - disc_slack(rho2.sqrt()),
-                "z {z}: {a} vs {want}"
-            );
+            assert!(a <= want + 1e-6 && a >= want - disc_slack(rho2.sqrt()), "z {z}: {a} vs {want}");
         }
         // across X too: a disc about (y, z) = (0, 50)
         let r = s.section(Axis::X, 30.0).unwrap();
@@ -678,19 +548,11 @@ mod tests {
         assert!(close(region::area(&disc), PI * 100.0, disc_slack(10.0)));
         // along the axis, away from the seam: the exact 20 x 30 rectangle
         let side = s.section(Axis::X, 0.0).unwrap();
-        assert!(
-            close(region::area(&side), 600.0, 1e-6),
-            "{}",
-            region::area(&side)
-        );
+        assert!(close(region::area(&side), 600.0, 1e-6), "{}", region::area(&side));
         bounds_near(&side, [-10.0, 0.0, 10.0, 30.0], 1e-6);
         // through the seam line at y = 0: nudged by 0.01, so a hair narrower
         let seam = s.section(Axis::Y, 0.0).unwrap();
-        assert!(
-            close(region::area(&seam), 600.0, 1e-3),
-            "{}",
-            region::area(&seam)
-        );
+        assert!(close(region::area(&seam), 600.0, 1e-3), "{}", region::area(&seam));
     }
 
     #[test]
@@ -756,17 +618,11 @@ mod tests {
         let mut k = Kernel::default();
         let mut b = create_box(&mut k, Point3::ZERO, 10.0, 10.0, 10.0).unwrap();
         for c in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-9, 100.0] {
-            assert!(matches!(
-                BrepSection::new(&k, &mut b, c),
-                Err(FlatError::Setting { name: "chord", .. })
-            ));
+            assert!(matches!(BrepSection::new(&k, &mut b, c), Err(FlatError::Setting { name: "chord", .. })));
         }
         let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
         for at in [f64::NAN, f64::INFINITY, -f64::INFINITY, 1e300] {
-            assert!(matches!(
-                s.section(Axis::Z, at),
-                Err(FlatError::Setting { .. })
-            ));
+            assert!(matches!(s.section(Axis::Z, at), Err(FlatError::Setting { .. })));
         }
     }
 
@@ -776,60 +632,31 @@ mod tests {
         let b: Ring = vec![[1.0, 1.0], [1.0, 0.0]]; // reversed
         let c: Ring = vec![[1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
         let copy: Ring = vec![[1.0, 0.0], [0.0, 0.0]];
-        let pieces = dedupe(
-            [a, b, c, copy].into_iter().map(|r| (r, None)).collect(),
-            1e-3,
-        );
+        let pieces = dedupe([a, b, c, copy].into_iter().map(|r| (r, None)).collect(), 1e-3);
         assert_eq!(pieces.len(), 3);
         let rings = chain(pieces, 1e-3).unwrap();
         assert_eq!(rings.len(), 1);
         assert_eq!(rings[0].len(), 4);
         assert!(close(region::ring_area(&rings[0]).abs(), 1.0, 1e-12));
         // a closed chain of fewer than three points encloses nothing
-        assert_eq!(
-            chain(vec![vec![[0.0, 0.0], [1.0, 0.0], [0.0, 0.0]]], 1e-3),
-            Ok(Vec::new())
-        );
+        assert_eq!(chain(vec![vec![[0.0, 0.0], [1.0, 0.0], [0.0, 0.0]]], 1e-3), Ok(Vec::new()));
     }
 
     #[test]
     fn a_chain_that_does_not_close_is_refused_with_its_gap() {
         // far open, and only a little short: both refused, whatever the gap
         let gap = |pieces: Vec<Ring>| chain(pieces, 1e-3).unwrap_err();
-        assert!(close(
-            gap(vec![vec![[0.0, 0.0], [5.0, 0.0], [5.0, 5.0]]]),
-            50f64.sqrt(),
-            1e-12
-        ));
-        assert!(close(
-            gap(vec![vec![[0.0, 0.0], [5.0, 0.0], [0.0, 0.5]]]),
-            0.5,
-            1e-12
-        ));
+        assert!(close(gap(vec![vec![[0.0, 0.0], [5.0, 0.0], [5.0, 5.0]]]), 50f64.sqrt(), 1e-12));
+        assert!(close(gap(vec![vec![[0.0, 0.0], [5.0, 0.0], [0.0, 0.5]]]), 0.5, 1e-12));
         // a ring and an open chain: the section is incomplete
         let square: Ring = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
         let open: Ring = vec![[3.0, 0.0], [4.0, 0.0], [4.0, 1.0]];
         assert!(close(gap(vec![square, open]), 2f64.sqrt(), 1e-12));
         // the outlines of a section carry the plane and the gap
-        let err = outlines(
-            vec![(vec![[0.0, 0.0], [5.0, 0.0], [0.0, 0.5]], None)],
-            Axis::Y,
-            12.5,
-            CHORD,
-        );
-        assert_eq!(
-            err,
-            Err(FlatError::OpenSection {
-                axis: Axis::Y,
-                at: 12.5,
-                gap: 0.5
-            })
-        );
+        let err = outlines(vec![(vec![[0.0, 0.0], [5.0, 0.0], [0.0, 0.5]], None)], Axis::Y, 12.5, CHORD);
+        assert_eq!(err, Err(FlatError::OpenSection { axis: Axis::Y, at: 12.5, gap: 0.5 }));
         let text = err.unwrap_err().to_string();
-        assert!(
-            text.contains("Y = 12.500 mm") && text.contains("0.500 mm"),
-            "{text}"
-        );
+        assert!(text.contains("Y = 12.500 mm") && text.contains("0.500 mm"), "{text}");
     }
 
     #[test]
@@ -852,9 +679,7 @@ mod tests {
         let mut far: f64 = 0.0;
         for (t, p) in s.parameters.windows(2).zip(s.points.windows(2)) {
             for i in 1..64 {
-                let q = c
-                    .evaluate_point(k, t[0] + (t[1] - t[0]) * f64::from(i) / 64.0)
-                    .unwrap();
+                let q = c.evaluate_point(k, t[0] + (t[1] - t[0]) * f64::from(i) / 64.0).unwrap();
                 far = far.max(to_segment(q, p[0], p[1]));
             }
         }
@@ -870,19 +695,11 @@ mod tests {
         let tol = CHORD * SAMPLE_SHARE;
         let mut cylinder = create_cylinder(&mut k, Point3::ZERO, 10.0, 30.0).unwrap();
         let mut torus = create_torus(&mut k, Point3::ZERO, 40.0, 15.0).unwrap();
-        for (b, axis, at, spline) in [
-            (&mut cylinder, Axis::Z, 15.0, false),
-            (&mut torus, Axis::X, 30.0, true),
-        ] {
+        for (b, axis, at, spline) in [(&mut cylinder, Axis::Z, 15.0, false), (&mut torus, Axis::X, 30.0, true)] {
             let (curves, _) = section_curves(&k, b, axis, at, CHORD, [0.0; 3]).unwrap();
             assert!(!curves.is_empty(), "{axis:?} = {at}");
             if spline {
-                assert!(
-                    curves
-                        .iter()
-                        .all(|c| matches!(c.kind(), CurveKind::BSpline(_))),
-                    "{axis:?} = {at}"
-                );
+                assert!(curves.iter().all(|c| matches!(c.kind(), CurveKind::BSpline(_))), "{axis:?} = {at}");
             }
             for c in &curves {
                 let s = sample_curve(&k, c, tol).unwrap();
@@ -909,9 +726,7 @@ mod tests {
         // 1 mm chord the simplify share lies between 0.02 and 0.2 mm, so the small bump goes
         // and the large one stays
         let square = |bump: f64| -> Ring {
-            let mut r: Ring = (0..=10)
-                .map(|i| [f64::from(i), if i == 5 { bump } else { 0.0 }])
-                .collect();
+            let mut r: Ring = (0..=10).map(|i| [f64::from(i), if i == 5 { bump } else { 0.0 }]).collect();
             r.extend([[10.0, 10.0], [0.0, 10.0], [0.0, 0.0]]);
             r
         };
@@ -927,10 +742,7 @@ mod tests {
     /// radius `r` about `c`.
     fn off_circle(ring: &Ring, c: P2, r: f64) -> f64 {
         let off = |p: P2| (det::hypot(p[0] - c[0], p[1] - c[1]) - r).abs();
-        ring.iter()
-            .zip(ring.iter().cycle().skip(1))
-            .map(|(a, b)| off(*a).max(off([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0])))
-            .fold(0.0, f64::max)
+        ring.iter().zip(ring.iter().cycle().skip(1)).map(|(a, b)| off(*a).max(off([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]))).fold(0.0, f64::max)
     }
 
     #[test]
@@ -946,21 +758,12 @@ mod tests {
             for (b, cuts) in [
                 (&mut cylinder, vec![(Axis::Z, 15.0, [0.0, 0.0], 10.0)]),
                 (&mut wide, vec![(Axis::Z, 15.0, [0.0, 0.0], 24.5)]),
-                (
-                    &mut sphere,
-                    vec![
-                        (Axis::Z, 80.0, [0.0, 0.0], 40.0),
-                        (Axis::X, 30.0, [0.0, 50.0], 40.0),
-                    ],
-                ),
+                (&mut sphere, vec![(Axis::Z, 80.0, [0.0, 0.0], 40.0), (Axis::X, 30.0, [0.0, 50.0], 40.0)]),
             ] {
                 let mut s = BrepSection::new(&k, b, chord).unwrap();
                 for (axis, at, centre, radius) in cuts {
                     let r = s.section(axis, at).unwrap();
-                    assert!(
-                        r.len() == 1 && r[0].holes.is_empty(),
-                        "{axis:?} = {at}: {r:?}"
-                    );
+                    assert!(r.len() == 1 && r[0].holes.is_empty(), "{axis:?} = {at}: {r:?}");
                     // the kernel traces a circle exactly: only sampling (0.85 of the chord)
                     // and simplifying (0.05) add their error, which leaves a tenth of the
                     // chord for tracing. Measured: the 10 mm circle's outline is 0.42 of the
@@ -970,10 +773,7 @@ mod tests {
                     // radii 5 to 50 mm at chords 0.01 to 1, so this bound does not notice a
                     // larger share; the pin below does
                     let off = off_circle(&r[0].outer, centre, radius);
-                    assert!(
-                        off <= 0.9 * chord,
-                        "{axis:?} = {at}, radius {radius}, chord {chord}: {off} off"
-                    );
+                    assert!(off <= 0.9 * chord, "{axis:?} = {at}, radius {radius}, chord {chord}: {off} off");
                 }
             }
         }
@@ -1008,11 +808,7 @@ mod tests {
     fn to_segment_2d(p: P2, a: P2, b: P2) -> f64 {
         let d = [b[0] - a[0], b[1] - a[1]];
         let len2 = d[0] * d[0] + d[1] * d[1];
-        let t = if len2 > 0.0 {
-            (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let t = if len2 > 0.0 { (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len2).clamp(0.0, 1.0) } else { 0.0 };
         det::hypot(p[0] - a[0] - t * d[0], p[1] - a[1] - t * d[1])
     }
 
@@ -1037,10 +833,7 @@ mod tests {
                     worst = worst.max(det::hypot(p[0] - x, p[1] - z));
                 }
             }
-            assert!(
-                worst <= chord,
-                "chord {chord}: the outline is {worst} off the curve"
-            );
+            assert!(worst <= chord, "chord {chord}: the outline is {worst} off the curve");
             // and every point of the exact curve lies within the chord of the outline
             let t0 = det::acos(-10.0_f64 / 15.0);
             let mut missed: f64 = 0.0;
@@ -1048,22 +841,12 @@ mod tests {
                 let t = -t0 + 2.0 * t0 * f64::from(i) / 2000.0;
                 let rho = 40.0 + 15.0 * det::cos(t);
                 let x = (rho * rho - 900.0).max(0.0).sqrt();
-                for p in [
-                    [x, 20.0 + 15.0 * det::sin(t)],
-                    [-x, 20.0 + 15.0 * det::sin(t)],
-                ] {
-                    let near = ring
-                        .iter()
-                        .zip(ring.iter().cycle().skip(1))
-                        .map(|(a, b)| to_segment_2d(p, *a, *b))
-                        .fold(f64::INFINITY, f64::min);
+                for p in [[x, 20.0 + 15.0 * det::sin(t)], [-x, 20.0 + 15.0 * det::sin(t)]] {
+                    let near = ring.iter().zip(ring.iter().cycle().skip(1)).map(|(a, b)| to_segment_2d(p, *a, *b)).fold(f64::INFINITY, f64::min);
                     missed = missed.max(near);
                 }
             }
-            assert!(
-                missed <= chord,
-                "chord {chord}: the curve is {missed} off the outline"
-            );
+            assert!(missed <= chord, "chord {chord}: the curve is {missed} off the outline");
         }
     }
 
@@ -1086,10 +869,7 @@ mod tests {
                     worst = worst.max(det::hypot(q.x - x, q.z - z));
                 }
             }
-            assert!(
-                worst <= 0.1 * chord,
-                "chord {chord}: traced {worst} off the curve"
-            );
+            assert!(worst <= 0.1 * chord, "chord {chord}: traced {worst} off the curve");
         }
     }
 
@@ -1133,22 +913,9 @@ mod tests {
         let mut k = Kernel::default();
         let b = create_box(&mut k, Point3::ZERO, 1.0, 1.0, 1.0).unwrap();
         let f = brep1::faces(&b, None).unwrap();
-        assert_eq!(
-            face_per_curve(Some(f[..2].to_vec()), 2),
-            Ok(f[..2].to_vec())
-        );
-        for (faces, curves) in [
-            (None, 2),
-            (Some(f[..1].to_vec()), 2),
-            (Some(f[..3].to_vec()), 2),
-        ] {
-            assert!(
-                matches!(
-                    face_per_curve(faces, curves),
-                    Err(solidcore::SolidError::PortInvariant { .. })
-                ),
-                "{curves}"
-            );
+        assert_eq!(face_per_curve(Some(f[..2].to_vec()), 2), Ok(f[..2].to_vec()));
+        for (faces, curves) in [(None, 2), (Some(f[..1].to_vec()), 2), (Some(f[..3].to_vec()), 2)] {
+            assert!(matches!(face_per_curve(faces, curves), Err(SolidError::PortInvariant { .. })), "{curves}");
         }
     }
 
@@ -1213,10 +980,7 @@ mod tests {
         // itself (the material on the plane), the slicer's nudged plane (30.01) gives nothing
         let mut cylinder = create_cylinder(&mut k, Point3::ZERO, 10.0, 30.0).unwrap();
         let r = section_at(&k, &mut cylinder, Axis::Z, 30.0, CHORD, [0.0; 3]).unwrap();
-        assert!(
-            close(region::area(&r), PI * 100.0, disc_slack(10.0)),
-            "{r:?}"
-        );
+        assert!(close(region::area(&r), PI * 100.0, disc_slack(10.0)), "{r:?}");
         let mut s = BrepSection::new(&k, &mut cylinder, CHORD).unwrap();
         assert!(region::area(&s.section(Axis::Z, 30.0).unwrap()) < 1e-6);
     }
@@ -1237,10 +1001,7 @@ mod tests {
         let mut s = BrepSection::new(&k, &mut bx, CHORD).unwrap();
         let res = make(&mut s, &stacked(Axis::Z, 3.0)).unwrap();
         assert_eq!(res.parts.len(), 10);
-        assert!(res
-            .parts
-            .iter()
-            .all(|p| close(region::shape_area(&p.shape), 1200.0, 1e-6)));
+        assert!(res.parts.iter().all(|p| close(region::shape_area(&p.shape), 1200.0, 1e-6)));
         let mut sphere = create_sphere(&mut k, Point3::new(0.0, 0.0, 15.0), 15.0).unwrap();
         let mut s = BrepSection::new(&k, &mut sphere, CHORD).unwrap();
         let res = make(&mut s, &stacked(Axis::Z, 3.0)).unwrap();
@@ -1306,21 +1067,9 @@ mod tests {
     fn nudge_linear(coords: &[f64], lo: f64, hi: f64, at: f64) -> f64 {
         let inside = |c: f64| lo + BOUND_SLACK < c && c < hi - BOUND_SLACK;
         let keep_inside = inside(at);
-        let room = |c: f64| {
-            coords
-                .iter()
-                .fold(f64::INFINITY, |m, x| m.min((x - c).abs()))
-        };
-        let tried = || {
-            NUDGES
-                .iter()
-                .map(move |d| at + d)
-                .filter(move |&c| !keep_inside || inside(c))
-        };
-        tried()
-            .find(|&c| room(c) >= VERTEX_CLEARANCE)
-            .or_else(|| tried().max_by(|a, b| room(*a).total_cmp(&room(*b))))
-            .unwrap_or(at)
+        let room = |c: f64| coords.iter().fold(f64::INFINITY, |m, x| m.min((x - c).abs()));
+        let tried = || NUDGES.iter().map(move |d| at + d).filter(move |&c| !keep_inside || inside(c));
+        tried().find(|&c| room(c) >= VERTEX_CLEARANCE).or_else(|| tried().max_by(|a, b| room(*a).total_cmp(&room(*b)))).unwrap_or(at)
     }
 
     #[test]
@@ -1329,9 +1078,7 @@ mod tests {
         // blocked, plus planes on vertices, near the bounds and outside them
         let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
         let mut next = move || {
-            seed = seed
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
             (seed >> 11) as f64 / (1u64 << 53) as f64
         };
         for round in 0..40 {
@@ -1353,9 +1100,6 @@ mod tests {
         assert_eq!(nudge(&[], -1.0, 1.0, 0.25).to_bits(), 0.25f64.to_bits());
         // NaN coordinates are left out, as the linear rule's `min` ignores them
         let with_nan = [0.0, f64::NAN, 0.001];
-        assert_eq!(
-            nudge(&sorted_coords(with_nan.to_vec()), -1.0, 1.0, 0.0).to_bits(),
-            nudge_linear(&with_nan, -1.0, 1.0, 0.0).to_bits()
-        );
+        assert_eq!(nudge(&sorted_coords(with_nan.to_vec()), -1.0, 1.0, 0.0).to_bits(), nudge_linear(&with_nan, -1.0, 1.0, 0.0).to_bits());
     }
 }

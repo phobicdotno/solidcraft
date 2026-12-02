@@ -37,6 +37,15 @@ pub mod section;
 pub mod slice;
 
 use serde::{Deserialize, Serialize};
+// The kernel items the submodules use, named once here (`super::det`, `super::SolidError`, ...).
+// `Result` is the kernel's as `KernelResult`: this module's `Result` stays std's.
+use solidcore::Result as KernelResult;
+use solidcore::SolidError;
+use solidcore::geom::vector3d::{Point3, Vec3};
+use solidcore::kernel::Kernel;
+use solidcore::math::det;
+#[cfg(test)]
+use solidcore::primitive::api_primitives;
 
 /// A point in a flat part's own 2D frame (mm).
 pub type P2 = [f64; 2];
@@ -99,7 +108,7 @@ pub enum FlatError {
         /// Where the plane crosses that axis (mm).
         at: f64,
         /// The kernel's error.
-        error: solidcore::SolidError,
+        error: SolidError,
     },
     /// The section of the body by the plane `axis = at` does not close: an outline's ends stay
     /// `gap` mm apart, more than the section curves' ends may be and still join.
@@ -135,18 +144,14 @@ pub enum FlatError {
     /// The kernel failed reading the body (its vertices or its bounding box), or refused a
     /// part's corner reliefs ([`finish::relieve_corners`]).
     #[error(transparent)]
-    Kernel(#[from] solidcore::SolidError),
+    Kernel(#[from] SolidError),
 }
 
 /// `mm` rounded up to the next thousandth, the precision [`FlatError::MeshOpen`] prints, so a
 /// `mesh_gap` set to the printed figure is never below the gap (infinity and NaN pass through).
 fn round_up_mm(mm: f64) -> f64 {
     let up = (mm * 1000.0).ceil() / 1000.0;
-    if up < mm {
-        up + 0.001
-    } else {
-        up
-    }
+    if up < mm { up + 0.001 } else { up }
 }
 
 /// The result type of this module.

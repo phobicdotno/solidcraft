@@ -12,7 +12,7 @@
 //!
 //! Deviations: none (no upstream counterpart). No recursion.
 
-use solidcore::math::det;
+use super::det;
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::clip::FloatClip;
@@ -21,7 +21,7 @@ use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
 use i_overlay::string::clip::ClipRule;
 
-use super::{Region, Ring, Shape, P2};
+use super::{P2, Region, Ring, Shape};
 
 /// How an offset turns a corner it moves away from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,10 +59,7 @@ fn ring_ok(r: &Ring) -> bool {
 
 /// The region as iOverlay's shapes, bad rings left out.
 fn shapes_of(r: &[Shape]) -> Vec<Vec<Ring>> {
-    r.iter()
-        .filter(|s| ring_ok(&s.outer))
-        .map(|s| s.rings().filter(|x| ring_ok(x)).cloned().collect())
-        .collect()
+    r.iter().filter(|s| ring_ok(&s.outer)).map(|s| s.rings().filter(|x| ring_ok(x)).cloned().collect()).collect()
 }
 
 fn rings_of(rings: &[Ring]) -> Vec<Ring> {
@@ -76,10 +73,7 @@ fn region_of(shapes: Vec<Vec<Ring>>) -> Region {
         .filter_map(|s| {
             let mut it = s.into_iter().filter(|r| r.len() >= 3);
             let outer = it.next()?;
-            Some(Shape {
-                outer,
-                holes: it.collect(),
-            })
+            Some(Shape { outer, holes: it.collect() })
         })
         .collect()
 }
@@ -93,11 +87,7 @@ pub fn from_rings(rings: &[Ring], even_odd: bool) -> Region {
     if rs.is_empty() {
         return Vec::new();
     }
-    let fill = if even_odd {
-        FillRule::EvenOdd
-    } else {
-        FillRule::NonZero
-    };
+    let fill = if even_odd { FillRule::EvenOdd } else { FillRule::NonZero };
     let none: Vec<Ring> = Vec::new();
     region_of(rs.overlay(&none, OverlayRule::Subject, fill))
 }
@@ -105,9 +95,7 @@ pub fn from_rings(rings: &[Ring], even_odd: bool) -> Region {
 fn boolean(a: &[Shape], b: &[Shape], rule: OverlayRule) -> Region {
     let (sa, sb) = (shapes_of(a), shapes_of(b));
     match (sa.is_empty(), sb.is_empty(), rule) {
-        (true, true, _)
-        | (true, _, OverlayRule::Intersect | OverlayRule::Difference)
-        | (_, true, OverlayRule::Intersect) => return Vec::new(),
+        (true, true, _) | (true, _, OverlayRule::Intersect | OverlayRule::Difference) | (_, true, OverlayRule::Intersect) => return Vec::new(),
         _ => {}
     }
     region_of(sa.overlay(&sb, rule, FillRule::NonZero))
@@ -175,10 +163,7 @@ pub fn offset(r: &[Shape], delta: f64, join: Join) -> Region {
 /// The signed area of a ring (mm², positive counter-clockwise).
 #[must_use]
 pub fn ring_area(ring: &[P2]) -> f64 {
-    let a = ring
-        .iter()
-        .zip(ring.iter().cycle().skip(1))
-        .fold(0.0, |a, (p, q)| a + (p[0] * q[1] - q[0] * p[1]));
+    let a = ring.iter().zip(ring.iter().cycle().skip(1)).fold(0.0, |a, (p, q)| a + (p[0] * q[1] - q[0] * p[1]));
     a / 2.0
 }
 
@@ -241,10 +226,7 @@ fn winding(ring: &[P2], p: P2) -> i32 {
 /// either way).
 #[must_use]
 pub fn contains(r: &[Shape], p: P2) -> bool {
-    r.iter()
-        .map(|s| s.rings().map(|x| winding(x, p)).sum::<i32>())
-        .sum::<i32>()
-        != 0
+    r.iter().map(|s| s.rings().map(|x| winding(x, p)).sum::<i32>()).sum::<i32>() != 0
 }
 
 /// The rectangle between two corners, as a region (empty when it has no area).
@@ -256,10 +238,7 @@ pub fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region {
     if !ok {
         return Vec::new();
     }
-    vec![Shape {
-        outer: vec![[a, c], [b, c], [b, d], [a, d]],
-        holes: Vec::new(),
-    }]
+    vec![Shape { outer: vec![[a, c], [b, c], [b, d], [a, d]], holes: Vec::new() }]
 }
 
 /// The fewest and the most sides [`circle_sides`] gives. 24 keeps a hole smaller than the chord
@@ -282,11 +261,7 @@ pub fn circle_sides(r: f64, chord: f64) -> Option<usize> {
     }
     let half = det::acos((1.0 - chord / r).clamp(-1.0, 1.0));
     let n = (std::f64::consts::PI / half).ceil();
-    if n.is_finite() {
-        Some((n as usize).clamp(fewest, most))
-    } else {
-        Some(most)
-    }
+    if n.is_finite() { Some((n as usize).clamp(fewest, most)) } else { Some(most) }
 }
 
 /// A disc of radius `r` about `c`: a polygon inscribed in the circle, its sides within `chord`
@@ -332,10 +307,7 @@ fn regular(c: P2, r: f64, n: usize) -> Region {
             [c[0] + r * det::cos(a), c[1] + r * det::sin(a)]
         })
         .collect();
-    vec![Shape {
-        outer,
-        holes: Vec::new(),
-    }]
+    vec![Shape { outer, holes: Vec::new() }]
 }
 
 /// The pieces of open polylines that lie inside the region (its boundary excluded).
@@ -345,10 +317,7 @@ pub fn clip_lines(lines: &[Ring], r: &[Shape]) -> Vec<Ring> {
     if shapes.is_empty() {
         return Vec::new();
     }
-    let rule = ClipRule {
-        invert: false,
-        boundary_included: false,
-    };
+    let rule = ClipRule { invert: false, boundary_included: false };
     lines
         .iter()
         .filter(|l| l.len() >= 2 && l.iter().all(|&p| sane(p)))
@@ -361,11 +330,7 @@ pub fn clip_lines(lines: &[Ring], r: &[Shape]) -> Vec<Ring> {
 /// keep their order).
 #[must_use]
 pub fn pieces(r: &[Shape], min_area: f64) -> Region {
-    let mut out: Vec<(f64, Shape)> = normalize(r)
-        .into_iter()
-        .map(|s| (shape_area(&s), s))
-        .filter(|(a, _)| *a >= min_area)
-        .collect();
+    let mut out: Vec<(f64, Shape)> = normalize(r).into_iter().map(|s| (shape_area(&s), s)).filter(|(a, _)| *a >= min_area).collect();
     out.sort_by(|a, b| b.0.total_cmp(&a.0));
     out.into_iter().map(|(_, s)| s).collect()
 }
@@ -422,12 +387,7 @@ pub fn map(r: &[Shape], f: impl Fn(P2) -> P2, mirrored: bool) -> Region {
         }
         out
     };
-    r.iter()
-        .map(|s| Shape {
-            outer: m(&s.outer),
-            holes: s.holes.iter().map(m).collect(),
-        })
-        .collect()
+    r.iter().map(|s| Shape { outer: m(&s.outer), holes: s.holes.iter().map(m).collect() }).collect()
 }
 
 /// The number of points in the region's rings.
@@ -468,12 +428,7 @@ pub fn simplify_ring(ring: &[P2], tol: f64) -> Ring {
         return ring.to_vec();
     }
     let a: Ring = ring.iter().take(far + 1).copied().collect();
-    let b: Ring = ring
-        .iter()
-        .skip(far)
-        .chain(std::iter::once(&first))
-        .copied()
-        .collect();
+    let b: Ring = ring.iter().skip(far).chain(std::iter::once(&first)).copied().collect();
     let mut out = rdp(&a, tol);
     out.pop();
     let mut tail = rdp(&b, tol);
@@ -522,10 +477,7 @@ fn rdp(pts: &[P2], tol: f64) -> Ring {
             stack.push((best.1, j));
         }
     }
-    pts.iter()
-        .zip(keep)
-        .filter_map(|(p, k)| k.then_some(*p))
-        .collect()
+    pts.iter().zip(keep).filter_map(|(p, k)| k.then_some(*p)).collect()
 }
 
 #[cfg(test)]
@@ -542,10 +494,7 @@ mod tests {
 
     #[test]
     fn a_shape_measures_its_outline_not_its_holes() {
-        let s = Shape {
-            outer: vec![[-3.0, 1.0], [7.0, 1.0], [7.0, 5.0], [-3.0, 5.0]],
-            holes: vec![vec![[0.0, 2.0], [0.0, 30.0], [1.0, 2.0]]],
-        };
+        let s = Shape { outer: vec![[-3.0, 1.0], [7.0, 1.0], [7.0, 5.0], [-3.0, 5.0]], holes: vec![vec![[0.0, 2.0], [0.0, 30.0], [1.0, 2.0]]] };
         assert_eq!(shape_size(&s), Some([10.0, 4.0]));
         assert_eq!(shape_size(&Shape::default()), None);
     }
@@ -674,10 +623,7 @@ mod tests {
         let xs: Vec<f64> = lines[0].iter().map(|p| p[0]).collect();
         assert!(xs.iter().all(|x| (-1e-9..=2.0 + 1e-9).contains(x)));
         // the whole width inside, not a shortened piece
-        let len: f64 = lines[0]
-            .windows(2)
-            .map(|w| det::hypot(w[1][0] - w[0][0], w[1][1] - w[0][1]))
-            .sum();
+        let len: f64 = lines[0].windows(2).map(|w| det::hypot(w[1][0] - w[0][0], w[1][1] - w[0][1])).sum();
         assert!(close(len, 2.0, 1e-9), "{len}");
         assert!(clip_lines(&[vec![[5.0, 5.0], [6.0, 6.0]]], &r).is_empty());
         // a line along the boundary is not inside
@@ -705,10 +651,7 @@ mod tests {
 
     #[test]
     fn pieces_are_largest_first_and_slivers_go() {
-        let r = union(
-            &union(&square(0.0, 0.0, 2.0), &square(10.0, 0.0, 5.0)),
-            &square(30.0, 0.0, 0.1),
-        );
+        let r = union(&union(&square(0.0, 0.0, 2.0), &square(10.0, 0.0, 5.0)), &square(30.0, 0.0, 0.1));
         let p = pieces(&r, 0.5);
         assert_eq!(p.len(), 2);
         assert!(close(shape_area(&p[0]), 25.0, 1e-9));
@@ -793,10 +736,7 @@ mod tests {
         let sq = square(0.0, 0.0, 1.0);
         for d in [1e300, -1e300, KM, -KM] {
             assert!(offset(&sq, d, Join::Miter).is_empty(), "{d}");
-            assert!(
-                offset(&sq, d, Join::Round { chord: 0.01 }).is_empty(),
-                "{d}"
-            );
+            assert!(offset(&sq, d, Join::Round { chord: 0.01 }).is_empty(), "{d}");
         }
     }
 
@@ -806,32 +746,17 @@ mod tests {
         let tri = from_rings(&[vec![[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]]], true);
         let s = spans_at_x(&tri, 4.0);
         assert_eq!(s.len(), 1);
-        assert!(
-            close(s[0].0, 0.0, 1e-12) && close(s[0].1, 6.0, 1e-12),
-            "{s:?}"
-        );
+        assert!(close(s[0].0, 0.0, 1e-12) && close(s[0].1, 6.0, 1e-12), "{s:?}");
         // two pieces one above the other, touching: one stretch; apart: two
-        let touching = vec![
-            rect(0.0, 0.0, 4.0, 1.0)[0].clone(),
-            rect(0.0, 1.0, 4.0, 3.0)[0].clone(),
-        ];
+        let touching = vec![rect(0.0, 0.0, 4.0, 1.0)[0].clone(), rect(0.0, 1.0, 4.0, 3.0)[0].clone()];
         assert_eq!(spans_at_x(&touching, 2.0), vec![(0.0, 3.0)]);
-        let apart = vec![
-            rect(0.0, 0.0, 4.0, 1.0)[0].clone(),
-            rect(0.0, 2.0, 4.0, 3.0)[0].clone(),
-        ];
+        let apart = vec![rect(0.0, 0.0, 4.0, 1.0)[0].clone(), rect(0.0, 2.0, 4.0, 3.0)[0].clone()];
         assert_eq!(spans_at_x(&apart, 2.0), vec![(0.0, 1.0), (2.0, 3.0)]);
         // a vertex on the line counts once
-        let diamond = from_rings(
-            &[vec![[0.0, 5.0], [5.0, 0.0], [10.0, 5.0], [5.0, 10.0]]],
-            true,
-        );
+        let diamond = from_rings(&[vec![[0.0, 5.0], [5.0, 0.0], [10.0, 5.0], [5.0, 10.0]]], true);
         let s = spans_at_x(&diamond, 5.0);
         assert_eq!(s.len(), 1);
-        assert!(
-            close(s[0].0, 0.0, 1e-12) && close(s[0].1, 10.0, 1e-12),
-            "{s:?}"
-        );
+        assert!(close(s[0].0, 0.0, 1e-12) && close(s[0].1, 10.0, 1e-12), "{s:?}");
     }
 
     #[test]
@@ -844,27 +769,17 @@ mod tests {
     #[test]
     fn simplify_keeps_corners_and_short_rings() {
         // fewer than eight points: as given
-        let short: Ring = vec![
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [1.0, 0.001],
-            [2.0, 0.0],
-            [2.0, 2.0],
-            [0.0, 2.0],
-            [0.0, 1.0],
-        ];
+        let short: Ring = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 0.001], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.0, 1.0]];
         assert_eq!(simplify_ring(&short, 0.01), short);
         // a slanted edge with points within the tolerance of it goes to its ends; a point
         // further out than the tolerance stays
-        let mut ring: Ring = (0..=10)
-            .map(|i| [f64::from(i), f64::from(i) * 0.5])
-            .collect();
+        let mut ring: Ring = (0..=10).map(|i| [f64::from(i), f64::from(i) * 0.5]).collect();
         ring[5][1] += 0.004; // within 0.01 of the edge
         ring.extend([[10.0, 8.0], [0.0, 8.0]]);
         let s = simplify_ring(&ring, 0.01);
         assert_eq!(s.len(), 4, "{s:?}");
         ring[5][1] += 0.05; // now 0.054 off: kept, and with it its neighbours, each now more
-                            // than the tolerance off the lines to the bump
+        // than the tolerance off the lines to the bump
         let s = simplify_ring(&ring, 0.01);
         assert_eq!(s.len(), 7, "{s:?}");
         assert!(s.contains(&ring[5]));
@@ -875,9 +790,7 @@ mod tests {
         let circle = disk([3.0, -2.0], 20.0, 0.0001)[0].outer.clone();
         let s = simplify_ring(&circle, 0.01);
         assert!(s.len() < circle.len() && s.len() >= 8);
-        assert!(
-            (ring_area(&s) - ring_area(&circle)).abs() < 2.0 * std::f64::consts::PI * 20.0 * 0.01
-        );
+        assert!((ring_area(&s) - ring_area(&circle)).abs() < 2.0 * std::f64::consts::PI * 20.0 * 0.01);
     }
 
     #[test]
@@ -890,10 +803,7 @@ mod tests {
         // a disk with it is empty too
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             for delta in [2.0, -2.0, 0.0] {
-                assert!(
-                    offset(&sq, delta, Join::Round { chord: bad }).is_empty(),
-                    "{bad} {delta}"
-                );
+                assert!(offset(&sq, delta, Join::Round { chord: bad }).is_empty(), "{bad} {delta}");
             }
             assert!(disk([0.0, 0.0], 10.0, bad).is_empty(), "{bad}");
         }

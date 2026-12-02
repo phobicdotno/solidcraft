@@ -23,10 +23,10 @@
 //!
 //! Deviations: none (no upstream counterpart). No recursion.
 
-use solidcore::math::det;
+use super::det;
 use serde::{Deserialize, Serialize};
 
-use super::{FlatError, FlatResult, Ring, P2};
+use super::{FlatError, FlatResult, P2, Ring};
 
 /// Where one part goes: turned `angle` degrees counter-clockwise about its own origin first,
 /// then moved by `(dx, dy)`; the sheet's origin is its lower-left corner.
@@ -118,24 +118,15 @@ fn words_for(cells: usize) -> usize {
 impl Bits {
     fn new(nx: usize, ny: usize) -> Self {
         let words = words_for(nx).max(1);
-        Self {
-            nx,
-            ny,
-            words,
-            data: vec![0; words * ny],
-        }
+        Self { nx, ny, words, data: vec![0; words * ny] }
     }
 
     fn row(&self, r: usize) -> &[u64] {
-        self.data
-            .get(r * self.words..(r + 1) * self.words)
-            .unwrap_or(&[])
+        self.data.get(r * self.words..(r + 1) * self.words).unwrap_or(&[])
     }
 
     fn get(&self, r: usize, c: usize) -> bool {
-        self.row(r)
-            .get(c / 64)
-            .is_some_and(|w| w >> (c % 64) & 1 == 1)
+        self.row(r).get(c / 64).is_some_and(|w| w >> (c % 64) & 1 == 1)
     }
 
     /// Marks cells `lo..=hi` of row `r`.
@@ -158,15 +149,7 @@ impl Bits {
 
     /// Whether every cell of `other` is a cell of `self` (both from their corner).
     fn covers(&self, other: &Bits) -> bool {
-        other.nx <= self.nx
-            && other.ny <= self.ny
-            && (0..other.ny).all(|r| {
-                other
-                    .row(r)
-                    .iter()
-                    .zip(self.row(r))
-                    .all(|(o, m)| o & !m == 0)
-            })
+        other.nx <= self.nx && other.ny <= self.ny && (0..other.ny).all(|r| other.row(r).iter().zip(self.row(r)).all(|(o, m)| o & !m == 0))
     }
 
     /// The runs `(first cell, length)` of marked cells in each row.
@@ -254,17 +237,13 @@ fn capsule_span(a: P2, b: P2, y: f64, d: f64) -> Option<(f64, f64)> {
 /// of its boundary; cell (0, 0) has its lower-left corner at `(x0, y0)` in the ring's frame.
 fn stamp(bits: &mut Bits, ring: &[P2], x0: f64, y0: f64, cell: f64, delta: f64) {
     let (nx, ny) = (bits.nx, bits.ny);
-    let Some((ymin, ymax)) = ring.iter().fold(None, |acc: Option<(f64, f64)>, p| {
-        Some(acc.map_or((p[1], p[1]), |(lo, hi)| (lo.min(p[1]), hi.max(p[1]))))
-    }) else {
+    let Some((ymin, ymax)) =
+        ring.iter().fold(None, |acc: Option<(f64, f64)>, p| Some(acc.map_or((p[1], p[1]), |(lo, hi)| (lo.min(p[1]), hi.max(p[1])))))
+    else {
         return;
     };
     let yc = |r: usize| y0 + (r as f64 + 0.5) * cell;
-    let edges = || {
-        ring.iter()
-            .zip(ring.iter().cycle().skip(1))
-            .take(ring.len())
-    };
+    let edges = || ring.iter().zip(ring.iter().cycle().skip(1)).take(ring.len());
 
     // inside: scanline crossings per row, half-open so a shared vertex counts once
     if let Some((r0, r1)) = centres_in(ymin, ymax, y0, cell, ny) {
@@ -371,10 +350,7 @@ fn all_set(v: &[u64], nb: usize) -> bool {
 
 /// The first clear bit below `nb`.
 fn first_clear(v: &[u64], nb: usize) -> Option<usize> {
-    v.iter()
-        .enumerate()
-        .find_map(|(w, &x)| (x != u64::MAX).then(|| w * 64 + (!x).trailing_zeros() as usize))
-        .filter(|&i| i < nb)
+    v.iter().enumerate().find_map(|(w, &x)| (x != u64::MAX).then(|| w * 64 + (!x).trailing_zeros() as usize)).filter(|&i| i < nb)
 }
 
 /// One turn of a part, ready to place.
@@ -434,42 +410,16 @@ fn poses(ring: &[P2], angles: &[u16], g: &Grid) -> Vec<Pose> {
             continue;
         };
         let (w, h) = (x1 - x0, y1 - y0);
-        let (Some(imax), Some(jmax)) = (last_step(g.iw, w, g.cell), last_step(g.ih, h, g.cell))
-        else {
+        let (Some(imax), Some(jmax)) = (last_step(g.iw, w, g.cell), last_step(g.ih, h, g.cell)) else {
             continue;
         };
         let pts: Ring = rp.iter().map(|p| [p[0] - x0, p[1] - y0]).collect();
-        let mut mask = Bits::new(
-            (w / g.cell).ceil() as usize + 5,
-            (h / g.cell).ceil() as usize + 5,
-        );
-        stamp(
-            &mut mask,
-            &pts,
-            -2.0 * g.cell,
-            -2.0 * g.cell,
-            g.cell,
-            g.hd + TOL,
-        );
-        if out
-            .iter()
-            .any(|p| (p.w - w).abs() < 1e-6 && (p.h - h).abs() < 1e-6 && p.mask == mask)
-        {
+        let mut mask = Bits::new((w / g.cell).ceil() as usize + 5, (h / g.cell).ceil() as usize + 5);
+        stamp(&mut mask, &pts, -2.0 * g.cell, -2.0 * g.cell, g.cell, g.hd + TOL);
+        if out.iter().any(|p| (p.w - w).abs() < 1e-6 && (p.h - h).abs() < 1e-6 && p.mask == mask) {
             continue; // a symmetric part: this turn looks the same as an earlier one
         }
-        out.push(Pose {
-            angle,
-            ox: x0,
-            oy: y0,
-            w,
-            h,
-            pts,
-            runs: mask.runs(),
-            cells: mask.count(),
-            mask,
-            imax,
-            jmax,
-        });
+        out.push(Pose { angle, ox: x0, oy: y0, w, h, pts, runs: mask.runs(), cells: mask.count(), mask, imax, jmax });
     }
     out
 }
@@ -486,14 +436,7 @@ struct Sheet {
 
 /// The best grid spot `(score, j, i)` scoring below `bound` for `pose` on `sheet`: the smallest
 /// used box, then the lowest row, then the leftmost column.
-fn best_spot(
-    sheet: &Sheet,
-    pose: &Pose,
-    cell: f64,
-    bound: f64,
-    win: &mut Vec<u64>,
-    blocked: &mut Vec<u64>,
-) -> Option<(f64, usize, usize)> {
+fn best_spot(sheet: &Sheet, pose: &Pose, cell: f64, bound: f64, win: &mut Vec<u64>, blocked: &mut Vec<u64>) -> Option<(f64, usize, usize)> {
     let mut best = None;
     let mut lim = bound;
     let ex = |i: usize| sheet.ex.max(i as f64 * cell + pose.w);
@@ -503,14 +446,7 @@ fn best_spot(
         if ey * ex(0) >= lim {
             break;
         }
-        let ilim = if lim.is_finite() {
-            ((lim / ey - pose.w) / cell)
-                .ceil()
-                .max(0.0)
-                .min(pose.imax as f64) as usize
-        } else {
-            pose.imax
-        };
+        let ilim = if lim.is_finite() { ((lim / ey - pose.w) / cell).ceil().max(0.0).min(pose.imax as f64) as usize } else { pose.imax };
         let nb = ilim + 1;
         blocked.clear();
         blocked.resize(words_for(nb), 0);
@@ -548,14 +484,8 @@ fn best_spot(
 }
 
 fn does_not_fit(k: usize, ring: Option<&Ring>) -> FlatError {
-    let [x0, y0, x1, y1] = ring
-        .and_then(|r| super::region::ring_bounds([r]))
-        .unwrap_or([0.0; 4]);
-    FlatError::DoesNotFit {
-        part: k,
-        width: x1 - x0,
-        height: y1 - y0,
-    }
+    let [x0, y0, x1, y1] = ring.and_then(|r| super::region::ring_bounds([r])).unwrap_or([0.0; 4]);
+    FlatError::DoesNotFit { part: k, width: x1 - x0, height: y1 - y0 }
 }
 
 /// Every part placed once, on as few `sheet_w` x `sheet_h` sheets as it takes. Each part is its
@@ -571,39 +501,20 @@ fn does_not_fit(k: usize, ring: Option<&Ring>) -> FlatError {
 /// that is negative, not finite or beyond 100 m, or a part with fewer than three points or a
 /// point not finite or beyond 100 m; [`FlatError::DoesNotFit`] for a part no empty sheet takes
 /// (its index and unturned size); [`FlatError::TooBig`] past 5000 parts or 200 000 points.
-pub fn nest(
-    outlines: &[Ring],
-    sheet_w: f64,
-    sheet_h: f64,
-    gap: f64,
-    margin: f64,
-    rotate: bool,
-) -> FlatResult<Vec<Placement>> {
+pub fn nest(outlines: &[Ring], sheet_w: f64, sheet_h: f64, gap: f64, margin: f64, rotate: bool) -> FlatResult<Vec<Placement>> {
     let sane = |v: f64| v.is_finite() && v.abs() <= LIMIT;
     if !sane(sheet_w) || !sane(sheet_h) {
-        return Err(FlatError::Setting {
-            name: "sheet",
-            limit: SHEET_TEXT,
-        });
+        return Err(FlatError::Setting { name: "sheet", limit: SHEET_TEXT });
     }
     if !sane(margin) || margin < 0.0 {
-        return Err(FlatError::Setting {
-            name: "margin",
-            limit: RANGE_TEXT,
-        });
+        return Err(FlatError::Setting { name: "margin", limit: RANGE_TEXT });
     }
     let (iw, ih) = (sheet_w - 2.0 * margin, sheet_h - 2.0 * margin);
     if !(iw > 0.0 && ih > 0.0) {
-        return Err(FlatError::Setting {
-            name: "sheet",
-            limit: "more than twice the margin across and down",
-        });
+        return Err(FlatError::Setting { name: "sheet", limit: "more than twice the margin across and down" });
     }
     if !sane(gap) || gap < 0.0 {
-        return Err(FlatError::Setting {
-            name: "gap",
-            limit: RANGE_TEXT,
-        });
+        return Err(FlatError::Setting { name: "gap", limit: RANGE_TEXT });
     }
     if outlines.is_empty() {
         return Ok(Vec::new());
@@ -614,19 +525,11 @@ pub fn nest(
     if outlines.iter().map(Vec::len).sum::<usize>() > MAX_POINTS {
         return Err(FlatError::TooBig("points to nest"));
     }
-    if outlines
-        .iter()
-        .any(|r| r.len() < 3 || r.iter().flatten().any(|&c| !sane(c)))
-    {
-        return Err(FlatError::Setting {
-            name: "part",
-            limit: PART_TEXT,
-        });
+    if outlines.iter().any(|r| r.len() < 3 || r.iter().flatten().any(|&c| !sane(c))) {
+        return Err(FlatError::Setting { name: "part", limit: PART_TEXT });
     }
 
-    let cell = MIN_CELL
-        .max((iw * ih / TARGET_CELLS).sqrt())
-        .max(iw.max(ih) / MAX_SIDE_CELLS);
+    let cell = MIN_CELL.max((iw * ih / TARGET_CELLS).sqrt()).max(iw.max(ih) / MAX_SIDE_CELLS);
     let g = Grid {
         cell,
         hd: cell * std::f64::consts::FRAC_1_SQRT_2,
@@ -647,10 +550,7 @@ pub fn nest(
         all.push(ps);
     }
 
-    let areas: Vec<f64> = outlines
-        .iter()
-        .map(|r| super::region::ring_area(r).abs())
-        .collect();
+    let areas: Vec<f64> = outlines.iter().map(|r| super::region::ring_area(r).abs()).collect();
     let area = |k: usize| areas.get(k).copied().unwrap_or(0.0);
     let mut order: Vec<usize> = (0..outlines.len()).collect();
     order.sort_by(|&a, &b| area(b).total_cmp(&area(a)).then(a.cmp(&b)));
@@ -665,13 +565,7 @@ pub fn nest(
         let mut s = 0;
         loop {
             if s == sheets.len() {
-                sheets.push(Sheet {
-                    occ: Bits::new(g.gw, g.gh),
-                    free: cells,
-                    failed: Vec::new(),
-                    ex: 0.0,
-                    ey: 0.0,
-                });
+                sheets.push(Sheet { occ: Bits::new(g.gw, g.gh), free: cells, failed: Vec::new(), ex: 0.0, ey: 0.0 });
             }
             let Some(sheet) = sheets.get_mut(s) else {
                 return Err(does_not_fit(k, outlines.get(k)));
@@ -696,25 +590,12 @@ pub fn nest(
             if let Some(((_, j, i), pose)) = best {
                 let (x, y) = (i as f64 * g.cell, j as f64 * g.cell);
                 // mark every cell the part grown by the gap could touch
-                stamp(
-                    &mut sheet.occ,
-                    &pose.pts,
-                    -((PAD + i) as f64) * g.cell,
-                    -((PAD + j) as f64) * g.cell,
-                    g.cell,
-                    gap + g.hd + TOL,
-                );
+                stamp(&mut sheet.occ, &pose.pts, -((PAD + i) as f64) * g.cell, -((PAD + j) as f64) * g.cell, g.cell, gap + g.hd + TOL);
                 sheet.free = cells - sheet.occ.count().min(cells);
                 sheet.ex = sheet.ex.max(x + pose.w);
                 sheet.ey = sheet.ey.max(y + pose.h);
                 if let Some(slot) = result.get_mut(k) {
-                    *slot = Some(Placement {
-                        part: k,
-                        sheet: s,
-                        angle: pose.angle,
-                        dx: margin + x - pose.ox,
-                        dy: margin + y - pose.oy,
-                    });
+                    *slot = Some(Placement { part: k, sheet: s, angle: pose.angle, dx: margin + x - pose.ox, dy: margin + y - pose.oy });
                 }
                 break;
             }
@@ -737,19 +618,10 @@ mod tests {
     fn limit_texts_name_the_limit() {
         let l = format!("{LIMIT}");
         assert_eq!(RANGE_TEXT, format!("0 to {l} mm"));
-        assert_eq!(
-            SHEET_TEXT,
-            format!("finite and at most {l} mm across and down")
-        );
-        assert_eq!(
-            PART_TEXT,
-            format!("a ring of at least 3 points, each within {l} mm of the origin")
-        );
+        assert_eq!(SHEET_TEXT, format!("finite and at most {l} mm across and down"));
+        assert_eq!(PART_TEXT, format!("a ring of at least 3 points, each within {l} mm of the origin"));
         // layout's largest gap and margin plus the largest router bit pass
-        let (most, bit) = (
-            super::super::finish::SETTING_LIMIT,
-            super::super::finish::BIT_LIMIT,
-        );
+        let (most, bit) = (super::super::finish::SETTING_LIMIT, super::super::finish::BIT_LIMIT);
         assert!(matches!(
             nest(&[], LIMIT, LIMIT, most + bit, most + bit / 2.0, true),
             Ok(p) if p.is_empty()
@@ -780,10 +652,7 @@ mod tests {
     struct Lcg(u64);
     impl Lcg {
         fn uniform(&mut self, lo: f64, hi: f64) -> f64 {
-            self.0 = self
-                .0
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             lo + (hi - lo) * ((self.0 >> 11) as f64 / (1u64 << 53) as f64)
         }
     }
@@ -791,11 +660,7 @@ mod tests {
     fn pt_seg(p: P2, a: P2, b: P2) -> f64 {
         let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
         let l2 = ex * ex + ey * ey;
-        let t = if l2 > 0.0 {
-            (((p[0] - a[0]) * ex + (p[1] - a[1]) * ey) / l2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let t = if l2 > 0.0 { (((p[0] - a[0]) * ex + (p[1] - a[1]) * ey) / l2).clamp(0.0, 1.0) } else { 0.0 };
         det::hypot(p[0] - a[0] - t * ex, p[1] - a[1] - t * ey)
     }
 
@@ -809,10 +674,7 @@ mod tests {
         if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
             return 0.0;
         }
-        pt_seg(a, c, d)
-            .min(pt_seg(b, c, d))
-            .min(pt_seg(c, a, b))
-            .min(pt_seg(d, a, b))
+        pt_seg(a, c, d).min(pt_seg(b, c, d)).min(pt_seg(c, a, b)).min(pt_seg(d, a, b))
     }
 
     fn edges(r: &[P2]) -> Vec<(P2, P2)> {
@@ -853,14 +715,7 @@ mod tests {
 
     /// Every part once in part order, turns valid, inside the margin, every pair on a sheet
     /// more than `gap` apart, sheets numbered without gaps. Returns the parts per sheet.
-    fn check(
-        parts: &[Ring],
-        pl: &[Placement],
-        w: f64,
-        h: f64,
-        gap: f64,
-        margin: f64,
-    ) -> Vec<usize> {
+    fn check(parts: &[Ring], pl: &[Placement], w: f64, h: f64, gap: f64, margin: f64) -> Vec<usize> {
         assert_eq!(pl.len(), parts.len());
         let mut placed: Vec<Vec<Ring>> = Vec::new();
         for (k, p) in pl.iter().enumerate() {
@@ -868,23 +723,14 @@ mod tests {
             assert!([0, 90, 180, 270].contains(&p.angle));
             let o = transform(&parts[k], p);
             let [x0, y0, x1, y1] = bbox(&o);
-            assert!(
-                x0 >= margin - 1e-6 && x1 <= w - margin + 1e-6,
-                "part {k} x {x0} {x1}"
-            );
-            assert!(
-                y0 >= margin - 1e-6 && y1 <= h - margin + 1e-6,
-                "part {k} y {y0} {y1}"
-            );
+            assert!(x0 >= margin - 1e-6 && x1 <= w - margin + 1e-6, "part {k} x {x0} {x1}");
+            assert!(y0 >= margin - 1e-6 && y1 <= h - margin + 1e-6, "part {k} y {y0} {y1}");
             if placed.len() <= p.sheet {
                 placed.resize(p.sheet + 1, Vec::new());
             }
             placed[p.sheet].push(o);
         }
-        assert!(
-            placed.iter().all(|s| !s.is_empty()),
-            "an empty sheet in between"
-        );
+        assert!(placed.iter().all(|s| !s.is_empty()), "an empty sheet in between");
         for s in &placed {
             for a in 0..s.len() {
                 let ba = bbox(&s[a]);
@@ -896,10 +742,7 @@ mod tests {
                         continue;
                     }
                     let d = poly_dist(&s[a], &s[b]);
-                    assert!(
-                        d >= gap + 1e-3,
-                        "parts {a} and {b} are {d} apart, gap {gap}"
-                    );
+                    assert!(d >= gap + 1e-3, "parts {a} and {b} are {d} apart, gap {gap}");
                 }
             }
         }
@@ -909,13 +752,7 @@ mod tests {
     #[test]
     fn transform_turns_then_moves() {
         let ring = vec![[1.0, 0.0], [2.0, 1.0]];
-        let p = |angle| Placement {
-            part: 0,
-            sheet: 0,
-            angle,
-            dx: 10.0,
-            dy: 20.0,
-        };
+        let p = |angle| Placement { part: 0, sheet: 0, angle, dx: 10.0, dy: 20.0 };
         assert_eq!(transform(&ring, &p(0)), vec![[11.0, 20.0], [12.0, 21.0]]);
         assert_eq!(transform(&ring, &p(90)), vec![[10.0, 21.0], [9.0, 22.0]]);
         assert_eq!(transform(&ring, &p(180)), vec![[9.0, 20.0], [8.0, 19.0]]);
@@ -934,20 +771,12 @@ mod tests {
         for k in 0..40 {
             match k % 3 {
                 0 => {
-                    let (w, h, x) = (
-                        rng.uniform(10.0, 80.0),
-                        rng.uniform(10.0, 60.0),
-                        rng.uniform(-50.0, 50.0),
-                    );
+                    let (w, h, x) = (rng.uniform(10.0, 80.0), rng.uniform(10.0, 60.0), rng.uniform(-50.0, 50.0));
                     parts.push(rect(w, h, x, 7.0));
                 }
                 1 => parts.push(blob(rng.uniform(8.0, 30.0), 60, f64::from(k), 1.0)),
                 _ => {
-                    let (a, b, t) = (
-                        rng.uniform(30.0, 70.0),
-                        rng.uniform(30.0, 70.0),
-                        rng.uniform(8.0, 15.0),
-                    );
+                    let (a, b, t) = (rng.uniform(30.0, 70.0), rng.uniform(30.0, 70.0), rng.uniform(8.0, 15.0));
                     parts.push(ell(a, b, t));
                 }
             }
@@ -972,16 +801,7 @@ mod tests {
         let pl = nest(&parts, 200.0, 200.0, 3.0, 5.0, true).unwrap();
         assert_eq!(check(&parts, &pl, 200.0, 200.0, 3.0, 5.0), vec![4, 4, 2]);
         // the first lies in the margin corner, unturned (a square's turns all look the same)
-        assert_eq!(
-            pl[0],
-            Placement {
-                part: 0,
-                sheet: 0,
-                angle: 0,
-                dx: 5.0,
-                dy: 5.0
-            }
-        );
+        assert_eq!(pl[0], Placement { part: 0, sheet: 0, angle: 0, dx: 5.0, dy: 5.0 });
     }
 
     #[test]
@@ -990,20 +810,13 @@ mod tests {
         let pl = nest(&strip, 200.0, 120.0, 3.0, 5.0, true).unwrap();
         assert!(pl[0].angle == 90 || pl[0].angle == 270);
         check(&strip, &pl, 200.0, 120.0, 3.0, 5.0);
-        assert!(matches!(
-            nest(&strip, 200.0, 120.0, 3.0, 5.0, false),
-            Err(FlatError::DoesNotFit { part: 0, .. })
-        ));
+        assert!(matches!(nest(&strip, 200.0, 120.0, 3.0, 5.0, false), Err(FlatError::DoesNotFit { part: 0, .. })));
     }
 
     #[test]
     fn rotation_saves_a_sheet() {
         // the big part leaves a 57 mm wide column; the strips only fit there standing up
-        let parts = vec![
-            rect(140.0, 100.0, 0.0, 0.0),
-            rect(90.0, 22.0, 0.0, 0.0),
-            rect(90.0, 22.0, 0.0, 0.0),
-        ];
+        let parts = vec![rect(140.0, 100.0, 0.0, 0.0), rect(90.0, 22.0, 0.0, 0.0), rect(90.0, 22.0, 0.0, 0.0)];
         let pl = nest(&parts, 210.0, 110.0, 3.0, 5.0, true).unwrap();
         assert_eq!(check(&parts, &pl, 210.0, 110.0, 3.0, 5.0), vec![3]);
         assert!(pl[1].angle == 90 || pl[1].angle == 270);
@@ -1016,11 +829,7 @@ mod tests {
     #[test]
     fn small_part_sits_in_the_notch_of_an_l() {
         // the L fills the whole usable 200 x 200; only true-shape nesting finds the notch
-        let parts = vec![
-            ell(200.0, 200.0, 60.0),
-            rect(100.0, 100.0, 0.0, 0.0),
-            blob(8.0, 100, 0.0, 1.0),
-        ];
+        let parts = vec![ell(200.0, 200.0, 60.0), rect(100.0, 100.0, 0.0, 0.0), blob(8.0, 100, 0.0, 1.0)];
         let pl = nest(&parts, 210.0, 210.0, 3.0, 5.0, true).unwrap();
         assert_eq!(check(&parts, &pl, 210.0, 210.0, 3.0, 5.0), vec![3]);
     }
@@ -1028,44 +837,16 @@ mod tests {
     #[test]
     fn too_big_does_not_fit_with_index_and_size() {
         let parts = vec![rect(50.0, 50.0, 0.0, 0.0), rect(250.0, 40.0, 0.0, 0.0)];
-        assert_eq!(
-            nest(&parts, 200.0, 300.0, 3.0, 5.0, false),
-            Err(FlatError::DoesNotFit {
-                part: 1,
-                width: 250.0,
-                height: 40.0
-            })
-        );
+        assert_eq!(nest(&parts, 200.0, 300.0, 3.0, 5.0, false), Err(FlatError::DoesNotFit { part: 1, width: 250.0, height: 40.0 }));
         let pl = nest(&parts, 200.0, 300.0, 3.0, 5.0, true).unwrap(); // but it fits standing up
         assert!(pl[1].angle == 90 || pl[1].angle == 270);
         check(&parts, &pl, 200.0, 300.0, 3.0, 5.0);
         assert_eq!(
-            nest(
-                &[rect(300.0, 300.0, 7.0, 7.0)],
-                200.0,
-                200.0,
-                3.0,
-                5.0,
-                true
-            ),
-            Err(FlatError::DoesNotFit {
-                part: 0,
-                width: 300.0,
-                height: 300.0
-            })
+            nest(&[rect(300.0, 300.0, 7.0, 7.0)], 200.0, 200.0, 3.0, 5.0, true),
+            Err(FlatError::DoesNotFit { part: 0, width: 300.0, height: 300.0 })
         );
         // a hair too wide for the usable 190 mm
-        assert!(matches!(
-            nest(
-                &[rect(190.001, 10.0, 0.0, 0.0)],
-                200.0,
-                200.0,
-                3.0,
-                5.0,
-                false
-            ),
-            Err(FlatError::DoesNotFit { part: 0, .. })
-        ));
+        assert!(matches!(nest(&[rect(190.001, 10.0, 0.0, 0.0)], 200.0, 200.0, 3.0, 5.0, false), Err(FlatError::DoesNotFit { part: 0, .. })));
     }
 
     #[test]
@@ -1073,40 +854,20 @@ mod tests {
         let parts = vec![rect(190.0, 90.0, 33.0, -12.0)]; // exactly the usable area
         let pl = nest(&parts, 200.0, 100.0, 3.0, 5.0, true).unwrap();
         check(&parts, &pl, 200.0, 100.0, 3.0, 5.0);
-        assert_eq!(
-            pl[0],
-            Placement {
-                part: 0,
-                sheet: 0,
-                angle: 0,
-                dx: 5.0 - 33.0,
-                dy: 5.0 + 12.0
-            }
-        );
+        assert_eq!(pl[0], Placement { part: 0, sheet: 0, angle: 0, dx: 5.0 - 33.0, dy: 5.0 + 12.0 });
     }
 
     #[test]
     fn largest_part_goes_first_into_the_corner() {
         let parts = vec![rect(10.0, 10.0, 0.0, 0.0), rect(60.0, 40.0, 100.0, 100.0)];
         let pl = nest(&parts, 200.0, 200.0, 3.0, 5.0, true).unwrap();
-        assert_eq!(
-            pl[1],
-            Placement {
-                part: 1,
-                sheet: 0,
-                angle: 0,
-                dx: 5.0 - 100.0,
-                dy: 5.0 - 100.0
-            }
-        );
+        assert_eq!(pl[1], Placement { part: 1, sheet: 0, angle: 0, dx: 5.0 - 100.0, dy: 5.0 - 100.0 });
         check(&parts, &pl, 200.0, 200.0, 3.0, 5.0);
     }
 
     #[test]
     fn deterministic() {
-        let parts: Vec<Ring> = (0..30)
-            .map(|k| blob(10.0 + f64::from(k % 7) * 4.0, 50, f64::from(k), 1.0))
-            .collect();
+        let parts: Vec<Ring> = (0..30).map(|k| blob(10.0 + f64::from(k % 7) * 4.0, 50, f64::from(k), 1.0)).collect();
         let a = nest(&parts, 200.0, 150.0, 3.0, 5.0, true).unwrap();
         assert_eq!(a, nest(&parts, 200.0, 150.0, 3.0, 5.0, true).unwrap());
         check(&parts, &a, 200.0, 150.0, 3.0, 5.0);
@@ -1121,79 +882,30 @@ mod tests {
     fn bad_input_errors() {
         let sq = vec![rect(5.0, 5.0, 0.0, 0.0)];
         let line = vec![vec![[0.0, 0.0], [1.0, 1.0]]];
-        assert!(matches!(
-            nest(&line, 100.0, 100.0, 3.0, 5.0, true),
-            Err(FlatError::Setting { name: "part", .. })
-        ));
-        assert!(matches!(
-            nest(&sq, 10.0, 10.0, 3.0, 5.0, true),
-            Err(FlatError::Setting { name: "sheet", .. })
-        ));
-        assert!(matches!(
-            nest(&sq, 100.0, 9.0, 3.0, 5.0, true),
-            Err(FlatError::Setting { name: "sheet", .. })
-        ));
-        assert!(matches!(
-            nest(&sq, 100.0, 100.0, -1.0, 5.0, true),
-            Err(FlatError::Setting { name: "gap", .. })
-        ));
-        assert!(matches!(
-            nest(&sq, 100.0, 100.0, f64::NAN, 5.0, true),
-            Err(FlatError::Setting { name: "gap", .. })
-        ));
-        assert!(matches!(
-            nest(&sq, 100.0, 100.0, 3.0, -1.0, true),
-            Err(FlatError::Setting { name: "margin", .. })
-        ));
-        assert!(matches!(
-            nest(&sq, f64::INFINITY, 100.0, 3.0, 5.0, true),
-            Err(FlatError::Setting { name: "sheet", .. })
-        ));
+        assert!(matches!(nest(&line, 100.0, 100.0, 3.0, 5.0, true), Err(FlatError::Setting { name: "part", .. })));
+        assert!(matches!(nest(&sq, 10.0, 10.0, 3.0, 5.0, true), Err(FlatError::Setting { name: "sheet", .. })));
+        assert!(matches!(nest(&sq, 100.0, 9.0, 3.0, 5.0, true), Err(FlatError::Setting { name: "sheet", .. })));
+        assert!(matches!(nest(&sq, 100.0, 100.0, -1.0, 5.0, true), Err(FlatError::Setting { name: "gap", .. })));
+        assert!(matches!(nest(&sq, 100.0, 100.0, f64::NAN, 5.0, true), Err(FlatError::Setting { name: "gap", .. })));
+        assert!(matches!(nest(&sq, 100.0, 100.0, 3.0, -1.0, true), Err(FlatError::Setting { name: "margin", .. })));
+        assert!(matches!(nest(&sq, f64::INFINITY, 100.0, 3.0, 5.0, true), Err(FlatError::Setting { name: "sheet", .. })));
         let nan = vec![vec![[0.0, 0.0], [1.0, f64::NAN], [1.0, 1.0]]];
-        assert!(matches!(
-            nest(&nan, 100.0, 100.0, 3.0, 5.0, true),
-            Err(FlatError::Setting { name: "part", .. })
-        ));
+        assert!(matches!(nest(&nan, 100.0, 100.0, 3.0, 5.0, true), Err(FlatError::Setting { name: "part", .. })));
         let far = vec![rect(1.0, 1.0, 1e6, 0.0)];
-        assert!(matches!(
-            nest(&far, 100.0, 100.0, 3.0, 5.0, true),
-            Err(FlatError::Setting { name: "part", .. })
-        ));
+        assert!(matches!(nest(&far, 100.0, 100.0, 3.0, 5.0, true), Err(FlatError::Setting { name: "part", .. })));
     }
 
     #[test]
     fn budgets_are_enforced() {
         let many: Vec<Ring> = (0..=MAX_PARTS).map(|_| rect(1.0, 1.0, 0.0, 0.0)).collect();
-        assert_eq!(
-            nest(&many, 100.0, 100.0, 3.0, 5.0, true),
-            Err(FlatError::TooBig("parts to nest"))
-        );
-        let big = vec![
-            blob(10.0, MAX_POINTS / 2 + 1, 0.0, 1.0),
-            blob(10.0, MAX_POINTS / 2, 0.0, 1.0),
-        ];
-        assert_eq!(
-            nest(&big, 100.0, 100.0, 3.0, 5.0, true),
-            Err(FlatError::TooBig("points to nest"))
-        );
+        assert_eq!(nest(&many, 100.0, 100.0, 3.0, 5.0, true), Err(FlatError::TooBig("parts to nest")));
+        let big = vec![blob(10.0, MAX_POINTS / 2 + 1, 0.0, 1.0), blob(10.0, MAX_POINTS / 2, 0.0, 1.0)];
+        assert_eq!(nest(&big, 100.0, 100.0, 3.0, 5.0, true), Err(FlatError::TooBig("points to nest")));
     }
 
     #[test]
     fn hostile_numbers_never_panic() {
-        let vals = [
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            0.0,
-            -1.0,
-            1e-300,
-            5e-324,
-            1e300,
-            1e5,
-            2e5,
-            0.3,
-            50.0,
-        ];
+        let vals = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -1.0, 1e-300, 5e-324, 1e300, 1e5, 2e5, 0.3, 50.0];
         let parts = vec![rect(5.0, 5.0, 0.0, 0.0), blob(3.0, 20, 0.0, 1.0)];
         for &w in &vals {
             for &h in &vals {
@@ -1212,15 +924,7 @@ mod tests {
             vec![[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]],
             vec![[0.0, 0.0], [20.0, 20.0], [20.0, 0.0], [0.0, 20.0]],
             rect(30.0, 30.0, 0.0, 0.0),
-            vec![
-                [0.0, 0.0],
-                [40.0, 0.0],
-                [40.0, 10.0],
-                [20.0, 10.0],
-                [20.0, 60.0],
-                [20.0, 10.0],
-                [0.0, 10.0],
-            ],
+            vec![[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [20.0, 10.0], [20.0, 60.0], [20.0, 10.0], [0.0, 10.0]],
         ];
         let pl = nest(&odd, 120.0, 80.0, 2.0, 3.0, true).unwrap();
         check(&odd, &pl, 120.0, 80.0, 2.0, 3.0);
@@ -1234,11 +938,7 @@ mod tests {
 
     #[test]
     fn rasters_mark_exactly_the_grown_outline() {
-        let shapes = [
-            ell(20.0, 15.0, 4.0),
-            blob(6.0, 40, 1.0, 1.3),
-            vec![[0.0, 0.0], [9.0, 0.0], [4.0, 0.0]],
-        ];
+        let shapes = [ell(20.0, 15.0, 4.0), blob(6.0, 40, 1.0, 1.3), vec![[0.0, 0.0], [9.0, 0.0], [4.0, 0.0]]];
         for ring in &shapes {
             for (cell, delta) in [(0.7, 0.5), (1.3, 3.2), (0.25, 0.0)] {
                 let mut b = Bits::new(70, 60);
@@ -1247,14 +947,7 @@ mod tests {
                 for r in 0..b.ny {
                     for c in 0..b.nx {
                         let p = [x0 + (c as f64 + 0.5) * cell, y0 + (r as f64 + 0.5) * cell];
-                        let d = if inside(p, ring) {
-                            0.0
-                        } else {
-                            edges(ring)
-                                .iter()
-                                .map(|&(a, q)| pt_seg(p, a, q))
-                                .fold(f64::INFINITY, f64::min)
-                        };
+                        let d = if inside(p, ring) { 0.0 } else { edges(ring).iter().map(|&(a, q)| pt_seg(p, a, q)).fold(f64::INFINITY, f64::min) };
                         if (d - delta).abs() < 1e-9 || d < 1e-9 && delta == 0.0 {
                             continue; // on the boundary: either way
                         }
@@ -1289,47 +982,23 @@ mod tests {
 
     #[test]
     fn symmetric_turns_are_tried_once() {
-        let g = Grid {
-            cell: 1.0,
-            hd: std::f64::consts::FRAC_1_SQRT_2,
-            iw: 200.0,
-            ih: 100.0,
-            gw: 207,
-            gh: 107,
-        };
+        let g = Grid { cell: 1.0, hd: std::f64::consts::FRAC_1_SQRT_2, iw: 200.0, ih: 100.0, gw: 207, gh: 107 };
         let all = [0, 90, 180, 270];
         assert_eq!(poses(&rect(10.0, 10.0, 0.0, 0.0), &all, &g).len(), 1);
         assert_eq!(poses(&rect(20.0, 10.0, 0.0, 0.0), &all, &g).len(), 2);
         assert_eq!(poses(&ell(20.0, 10.0, 3.0), &all, &g).len(), 4);
-        assert_eq!(
-            poses(&rect(20.0, 150.0, 0.0, 0.0), &all, &g)
-                .iter()
-                .map(|p| p.angle)
-                .collect::<Vec<_>>(),
-            vec![90]
-        );
+        assert_eq!(poses(&rect(20.0, 150.0, 0.0, 0.0), &all, &g).iter().map(|p| p.angle).collect::<Vec<_>>(), vec![90]);
     }
 
     #[test]
     fn hundred_detailed_parts_nest() {
         let mut rng = Lcg(1);
-        let parts: Vec<Ring> = (0..100)
-            .map(|k| blob(rng.uniform(15.0, 45.0), 300, f64::from(k), 1.5))
-            .collect();
+        let parts: Vec<Ring> = (0..100).map(|k| blob(rng.uniform(15.0, 45.0), 300, f64::from(k), 1.5)).collect();
         let pl = nest(&parts, 600.0, 400.0, 3.0, 5.0, true).unwrap();
         let per = check(&parts, &pl, 600.0, 400.0, 3.0, 5.0);
-        let area: f64 = parts
-            .iter()
-            .map(|r| super::super::region::ring_area(r).abs())
-            .sum();
-        println!(
-            "100 parts of 300 points: sheets {per:?}, part area {:.0}% of the sheets",
-            100.0 * area / (590.0 * 390.0 * per.len() as f64)
-        );
+        let area: f64 = parts.iter().map(|r| super::super::region::ring_area(r).abs()).sum();
+        println!("100 parts of 300 points: sheets {per:?}, part area {:.0}% of the sheets", 100.0 * area / (590.0 * 390.0 * per.len() as f64));
         // the parts cover about 4 usable sheets; a true-shape packer needs few more
-        assert!(
-            per.len() <= (area / (590.0 * 390.0) / 0.5).ceil() as usize,
-            "{per:?}"
-        );
+        assert!(per.len() <= (area / (590.0 * 390.0) / 0.5).ceil() as usize, "{per:?}");
     }
 }

@@ -16,13 +16,11 @@
 use crate::flat::{finish, mesh_section, section, slice};
 
 pub use crate::flat::finish::{Machine, Sheet, SheetSettings};
-pub use crate::flat::slice::{
-    Axis, FabResult, FabSettings, Frame, Loose, PartKind, Style, Warning, MAX_DOWELS, MAX_SLICES,
-};
+pub use crate::flat::slice::{Axis, FabResult, FabSettings, Frame, Loose, MAX_DOWELS, MAX_SLICES, PartKind, Style, Warning};
 pub use crate::flat::{FlatError, Shape};
 
 use solidcore_ops::body::Body;
-use solidcore_ops::session::{with_body, Answer};
+use solidcore_ops::session::{Answer, with_body};
 use solidcore_ops::{Error, Result};
 
 /// The slicing settings a slicing starts from: stacked layers along Z from 3 mm sheet.
@@ -71,10 +69,7 @@ impl<T> Answer for Out<T> {
         // ops' `Error` cannot name `FlatError` (solidcore-ops is below the feature crates), so the
         // session records a refused slicing as ops' own refusal; the caller gets the FlatError
         // itself in the inner result.
-        self.0.as_ref().err().map(|_| Error::Refused {
-            operation: "fab_slice",
-            reason: "the slicing refused its input",
-        })
+        self.0.as_ref().err().map(|_| Error::Refused { operation: "fab_slice", reason: "the slicing refused its input" })
     }
 }
 
@@ -82,10 +77,7 @@ impl<T> Answer for Out<T> {
 ///
 /// # Errors
 /// The session's and the kernel's (outer); the slicing's refusal (inner).
-pub fn slice_body(
-    body: &Body,
-    settings: &FabSettings,
-) -> Result<std::result::Result<FabResult, FlatError>> {
+pub fn slice_body(body: &Body, settings: &FabSettings) -> Result<std::result::Result<FabResult, FlatError>> {
     let out = with_body("fab_slice_body", body, |k, b| {
         let mut model = match section::BrepSection::new(k, b, settings.chord) {
             Ok(m) => m,
@@ -104,17 +96,8 @@ pub fn slice_body(
 /// # Errors
 /// None of its own (outer, the same shape as [`slice_body`]); the slicing's refusal (inner),
 /// also for a point that is not a number or a mesh that is too big.
-pub fn slice_mesh(
-    positions: &[[f64; 3]],
-    triangles: &[[u32; 3]],
-    settings: &FabSettings,
-) -> Result<std::result::Result<FabResult, FlatError>> {
-    let mut model = match mesh_section::MeshSection::new(
-        positions,
-        triangles,
-        settings.chord,
-        settings.mesh_gap,
-    ) {
+pub fn slice_mesh(positions: &[[f64; 3]], triangles: &[[u32; 3]], settings: &FabSettings) -> Result<std::result::Result<FabResult, FlatError>> {
+    let mut model = match mesh_section::MeshSection::new(positions, triangles, settings.chord, settings.mesh_gap) {
         Ok(m) => m,
         Err(e) => return Ok(Err(e)),
     };
@@ -125,10 +108,7 @@ pub fn slice_mesh(
 ///
 /// # Errors
 /// The slicing's refusal: sheet settings out of range, a part that fits on no sheet.
-pub fn layout_sheets(
-    result: &FabResult,
-    sheets: &SheetSettings,
-) -> std::result::Result<Vec<Sheet>, FlatError> {
+pub fn layout_sheets(result: &FabResult, sheets: &SheetSettings) -> std::result::Result<Vec<Sheet>, FlatError> {
     finish::layout(result, sheets)
 }
 
@@ -155,31 +135,11 @@ mod tests {
     fn a_ball_is_sliced_finished_and_packed_in_every_style() {
         let ball = solidcore_ops::body::make_sphere([0.0, 0.0, 50.0], 50.0).unwrap();
         let volume = ball.volume(1e-6).unwrap();
-        for style in [
-            Style::Stacked,
-            Style::Rod,
-            Style::Base,
-            Style::Back,
-            Style::Waffle,
-        ] {
-            let axis = if style == Style::Stacked {
-                Axis::Z
-            } else {
-                Axis::X
-            };
-            let s = FabSettings {
-                style,
-                axis,
-                thickness: 5.0,
-                count: 5,
-                ..DEFAULT_SETTINGS
-            };
+        for style in [Style::Stacked, Style::Rod, Style::Base, Style::Back, Style::Waffle] {
+            let axis = if style == Style::Stacked { Axis::Z } else { Axis::X };
+            let s = FabSettings { style, axis, thickness: 5.0, count: 5, ..DEFAULT_SETTINGS };
             let res = slice_body(&ball, &s).unwrap().unwrap();
-            let slices = res
-                .parts
-                .iter()
-                .filter(|p| p.kind == PartKind::Slice)
-                .count();
+            let slices = res.parts.iter().filter(|p| p.kind == PartKind::Slice).count();
             assert_eq!(
                 slices,
                 if style == Style::Stacked {
@@ -195,16 +155,8 @@ mod tests {
                 assert!(part_area(&p.shape) > 0.0);
                 assert!(part_size(&p.shape).is_some_and(|[w, h]| w > 0.0 && h > 0.0));
             }
-            for machine in [
-                Machine::Laser { kerf: DEFAULT_KERF },
-                Machine::Router {
-                    tool_diameter: DEFAULT_TOOL_DIAMETER,
-                },
-            ] {
-                let ss = SheetSettings {
-                    machine,
-                    ..DEFAULT_SHEETS
-                };
+            for machine in [Machine::Laser { kerf: DEFAULT_KERF }, Machine::Router { tool_diameter: DEFAULT_TOOL_DIAMETER }] {
+                let ss = SheetSettings { machine, ..DEFAULT_SHEETS };
                 let sheets = layout_sheets(&res, &ss).unwrap();
                 let placed: usize = sheets.iter().map(|sh| sh.parts.len()).sum();
                 assert_eq!(placed as u64, res.count(), "{style:?} {machine:?}");
@@ -216,36 +168,17 @@ mod tests {
     #[test]
     fn a_bad_setting_is_the_slicings_refusal_not_the_sessions() {
         let ball = solidcore_ops::body::make_sphere([0.0, 0.0, 0.0], 10.0).unwrap();
-        let s = FabSettings {
-            thickness: -1.0,
-            ..DEFAULT_SETTINGS
-        };
-        assert!(matches!(
-            slice_body(&ball, &s).unwrap().unwrap_err(),
-            FlatError::Setting {
-                name: "thickness",
-                ..
-            }
-        ));
-        let s = FabSettings {
-            chord: 0.0,
-            ..DEFAULT_SETTINGS
-        };
-        assert!(matches!(
-            slice_body(&ball, &s).unwrap(),
-            Err(FlatError::Setting { .. })
-        ));
+        let s = FabSettings { thickness: -1.0, ..DEFAULT_SETTINGS };
+        assert!(matches!(slice_body(&ball, &s).unwrap().unwrap_err(), FlatError::Setting { name: "thickness", .. }));
+        let s = FabSettings { chord: 0.0, ..DEFAULT_SETTINGS };
+        assert!(matches!(slice_body(&ball, &s).unwrap(), Err(FlatError::Setting { .. })));
     }
 
     /// A box 80 mm tall cut into 6 mm layers: 13 layers cover 78 mm and the slicing says so; a
     /// box 78 mm tall is covered whole and gets no such warning.
     #[test]
     fn a_stack_that_leaves_part_of_the_body_out_warns_by_how_much() {
-        let s = FabSettings {
-            thickness: 6.0,
-            dowels: 0,
-            ..DEFAULT_SETTINGS
-        };
+        let s = FabSettings { thickness: 6.0, dowels: 0, ..DEFAULT_SETTINGS };
         let tall = solidcore_ops::body::make_box([0.0, 0.0, 0.0], [200.0, 120.0, 80.0]).unwrap();
         let res = slice_body(&tall, &s).unwrap().unwrap();
         assert_eq!(res.parts.len(), 13);
@@ -253,12 +186,7 @@ mod tests {
             .warnings
             .iter()
             .filter_map(|w| match w {
-                Warning::NotCovered {
-                    axis,
-                    layers,
-                    covered,
-                    length,
-                } => Some((*axis, *layers, *covered, *length)),
+                Warning::NotCovered { axis, layers, covered, length } => Some((*axis, *layers, *covered, *length)),
                 _ => None,
             })
             .collect();
@@ -269,43 +197,16 @@ mod tests {
         let whole = solidcore_ops::body::make_box([0.0, 0.0, 0.0], [200.0, 120.0, 78.0]).unwrap();
         let res = slice_body(&whole, &s).unwrap().unwrap();
         assert_eq!(res.parts.len(), 13);
-        assert!(
-            !res.warnings
-                .iter()
-                .any(|w| matches!(w, Warning::NotCovered { .. })),
-            "{:?}",
-            res.warnings
-        );
+        assert!(!res.warnings.iter().any(|w| matches!(w, Warning::NotCovered { .. })), "{:?}", res.warnings);
     }
 
     /// The box from `o` with sides `s` as a mesh: 8 corners, 12 outward triangles.
     fn box_mesh(o: [f64; 3], s: [f64; 3]) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
         let [x0, y0, z0] = o;
         let [x1, y1, z1] = [x0 + s[0], y0 + s[1], z0 + s[2]];
-        let p = vec![
-            [x0, y0, z0],
-            [x1, y0, z0],
-            [x1, y1, z0],
-            [x0, y1, z0],
-            [x0, y0, z1],
-            [x1, y0, z1],
-            [x1, y1, z1],
-            [x0, y1, z1],
-        ];
-        let t = vec![
-            [0, 2, 1],
-            [0, 3, 2],
-            [4, 5, 6],
-            [4, 6, 7],
-            [0, 1, 5],
-            [0, 5, 4],
-            [1, 2, 6],
-            [1, 6, 5],
-            [2, 3, 7],
-            [2, 7, 6],
-            [3, 0, 4],
-            [3, 4, 7],
-        ];
+        let p = vec![[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]];
+        let t =
+            vec![[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
         (p, t)
     }
 
@@ -317,18 +218,8 @@ mod tests {
         let body = solidcore_ops::body::make_box(o, size).unwrap();
         let (p, mut t) = box_mesh(o, size);
         for s in [
-            FabSettings {
-                thickness: 6.0,
-                dowels: 0,
-                ..DEFAULT_SETTINGS
-            },
-            FabSettings {
-                style: Style::Waffle,
-                axis: Axis::X,
-                thickness: 5.0,
-                count: 4,
-                ..DEFAULT_SETTINGS
-            },
+            FabSettings { thickness: 6.0, dowels: 0, ..DEFAULT_SETTINGS },
+            FabSettings { style: Style::Waffle, axis: Axis::X, thickness: 5.0, count: 4, ..DEFAULT_SETTINGS },
         ] {
             let brep = slice_body(&body, &s).unwrap().unwrap();
             let mesh = slice_mesh(&p, &t, &s).unwrap().unwrap();
@@ -338,47 +229,16 @@ mod tests {
                 let (am, ab) = (part_area(&m.shape), part_area(&b.shape));
                 assert!((am - ab).abs() < 1e-6 * ab, "{}: {am} vs {ab}", m.name);
             }
-            let kinds = |r: &FabResult| {
-                r.warnings
-                    .iter()
-                    .map(std::mem::discriminant)
-                    .collect::<Vec<_>>()
-            };
+            let kinds = |r: &FabResult| r.warnings.iter().map(std::mem::discriminant).collect::<Vec<_>>();
             assert_eq!(kinds(&mesh), kinds(&brep), "{:?}", mesh.warnings);
         }
         t.push([0, 2, 1]);
-        let s = FabSettings {
-            thickness: 6.0,
-            dowels: 0,
-            ..DEFAULT_SETTINGS
-        };
+        let s = FabSettings { thickness: 6.0, dowels: 0, ..DEFAULT_SETTINGS };
         let res = slice_mesh(&p, &t, &s).unwrap().unwrap();
         assert_eq!(res.parts.len(), 13);
-        assert!(
-            matches!(
-                res.warnings.first(),
-                Some(Warning::MeshRepaired { duplicates: 1, .. })
-            ),
-            "{:?}",
-            res.warnings
-        );
-        assert!(
-            res.warnings
-                .iter()
-                .any(|w| matches!(w, Warning::NotCovered { .. })),
-            "{:?}",
-            res.warnings
-        );
-        let bad = FabSettings {
-            mesh_gap: Some(-1.0),
-            ..s
-        };
-        assert!(matches!(
-            slice_mesh(&p, &t, &bad).unwrap(),
-            Err(FlatError::Setting {
-                name: "mesh_gap",
-                ..
-            })
-        ));
+        assert!(matches!(res.warnings.first(), Some(Warning::MeshRepaired { duplicates: 1, .. })), "{:?}", res.warnings);
+        assert!(res.warnings.iter().any(|w| matches!(w, Warning::NotCovered { .. })), "{:?}", res.warnings);
+        let bad = FabSettings { mesh_gap: Some(-1.0), ..s };
+        assert!(matches!(slice_mesh(&p, &t, &bad).unwrap(), Err(FlatError::Setting { name: "mesh_gap", .. })));
     }
 }
