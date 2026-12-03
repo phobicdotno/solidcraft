@@ -110,14 +110,16 @@ pub(crate) fn spec_and_field(doc: &Document, vals: &BTreeMap<String, Value>, f: 
     Ok(HingeInputs { spec, angle, anchor, field, sketch: ss })
 }
 
-/// The plate's outline seen along `plane`'s normal: the loops of every body of `scope` in `shown`.
-/// A body with no flat face facing along the normal is refused; one with faces neither flat nor
-/// square to the sketch is read from its flat faces, with a warning.
+/// The plate's outline seen along `plane`'s normal: the union of the outlines of every body of
+/// `scope` in `shown`, so where two targets overlap their shared footprint stays material (the
+/// planner counts crossings, which two loops over the same place would cancel). A body with no
+/// flat face facing along the normal is refused; one with faces neither flat nor square to the
+/// sketch is read from its flat faces, with a warning.
 pub(crate) fn plate(shown: &ModelState, plane: &Plane, scope: &[String], warning: &mut Option<String>) -> Result<Vec<Loop2>> {
-    let mut loops = Vec::new();
+    let mut regions = Vec::new();
     let mut any = false;
+    let mut tolerance = 0.0_f64;
     for b in shown.bodies.iter().filter(|b| scope.contains(&b.name)) {
-        any = true;
         let outline = kernel::living_hinge::plate_outline(&b.body, plane)?;
         if outline.regions.is_empty() {
             return Err(DocError::Invalid(format!("{} has no flat face parallel to the sketch: a living hinge cuts a flat plate", b.name)));
@@ -131,12 +133,16 @@ pub(crate) fn plate(shown: &ModelState, plane: &Plane, scope: &[String], warning
                 ),
             );
         }
-        loops.extend(outline.regions.iter().flat_map(|r| r.loops().cloned()));
+        // Each body's outline is one union already; a second body's is joined to the ones before,
+        // to the looser of the tolerances they were read to.
+        tolerance = tolerance.max(outline.tolerance).clamp(1e-9, 1.0);
+        regions = if any { kernel::planar_regions_boolean(&regions, &outline.regions, kernel::BoolOp::Union, tolerance)? } else { outline.regions };
+        any = true;
     }
     if !any {
         return Err(DocError::Invalid("a living hinge needs a plate to cut".into()));
     }
-    Ok(loops)
+    Ok(regions.iter().flat_map(|r| r.loops().cloned()).collect())
 }
 
 /// The slots over `field` in `plate`, checked against the cap.
@@ -184,8 +190,7 @@ pub(crate) fn plan(inputs: &HingeInputs, plate: &[Loop2], warning: &mut Option<S
 /// The cutting tool of `plan`: every slot a prism from `-reach` to `reach` along the normal of
 /// `plane`, as one body. The slots are in the hinge frame, the sketch frame turned by `angle`.
 pub(crate) fn cut(plane: &Plane, angle: f64, plan: &LivingHingePlan, slot_width: f64, reach: f64) -> Result<Vec<Traced>> {
-    let (s, c) = angle.sin_cos();
-    let frame = Plane { origin: plane.origin, x: plane.x * c + plane.y * s, y: plane.y * c - plane.x * s };
+    let frame = kernel::living_hinge::turned_frame(plane, angle);
     // The slots lie apart: the planner keeps material between them.
     let regions = plan.slots.iter().map(|slot| kernel::living_hinge::slot_region(slot, slot_width)).collect::<std::result::Result<Vec<_>, _>>()?;
     cell_grid::prism_tool(&frame, &regions, -reach, reach)

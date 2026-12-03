@@ -343,6 +343,22 @@ fn the_entry_refuses_an_empty_area_and_an_empty_plate() {
 }
 
 #[test]
+fn an_empty_area_has_no_area_and_a_far_one_is_too_far() {
+    let s = spec(HingeClip::RunOut, 3.0);
+    let plate = [frame_rect(0.0, 0.0, 60.0, 100.0)];
+    let message = |field: &[Vec<NearEdge>]| match plan(field, &plate, None, &s, None) {
+        Err(LivingHingeError::Field(m)) => m,
+        other => panic!("{other:?}"),
+    };
+    assert!(message(&[]).contains("no area"), "{}", message(&[]));
+    assert!(message(&[Vec::new()]).contains("no area"), "{}", message(&[Vec::new()]));
+    let far = [frame_rect(2e9, 0.0, 2e9 + 60.0, 100.0)];
+    assert!(message(&far).contains("of the origin"), "{}", message(&far));
+    let endless = [frame_rect(0.0, 0.0, f64::INFINITY, 100.0)];
+    assert!(message(&endless).contains("not finite"), "{}", message(&endless));
+}
+
+#[test]
 fn the_box_of_a_half_disc_holds_its_top() {
     let half =
         [vec![NearEdge::Arc { center: (0.0, 0.0), radius: 2.0, start: 0.0, sweep: std::f64::consts::PI }, NearEdge::Line((-2.0, 0.0), (2.0, 0.0))]];
@@ -546,6 +562,43 @@ fn an_area_meets_a_plate_only_by_overlapping_it() {
     assert!(meets_plate(diamond, &plate));
 }
 
+/// A closed polygon of `n` lines around `c`, every side slanted against its neighbours.
+fn frame_polygon(c: (f64, f64), r: f64, n: i32) -> Vec<NearEdge> {
+    let at = |i: i32| {
+        let a = std::f64::consts::TAU * f64::from(i) / f64::from(n);
+        (c.0 + r * det::cos(a), c.1 + r * det::sin(a))
+    };
+    (0..n).map(|i| NearEdge::Line(at(i), at(i + 1))).collect()
+}
+
+#[test]
+fn far_apart_edges_do_not_change_whether_an_area_meets_a_plate() {
+    // A far island of 64 slanted sides: its carriers cross the plate's and the area's at many rows
+    // inside the plate's span of `v`, but its edges' boxes are apart from theirs.
+    let island = frame_polygon((1000.0, 40.0), 30.0, 64);
+    let plate = vec![frame_rect(0.0, 0.0, 120.0, 80.0)];
+    let with_island = |field: Vec<NearEdge>| vec![field, island.clone()];
+    let fields = [
+        frame_rect(40.0, 0.0, 80.0, 80.0),
+        frame_rect(110.0, 70.0, 130.0, 90.0),
+        frame_disc((125.0, 40.0), 10.0),
+        frame_rect(120.0, 0.0, 160.0, 80.0),
+        frame_rect(120.0, 80.0, 140.0, 100.0),
+        frame_disc((130.0, 40.0), 10.0),
+        frame_polygon((60.0, 40.0), 20.0, 48),
+        frame_polygon((140.0, 40.0), 20.0, 48),
+    ];
+    for field in fields {
+        let alone = meets(&[field.clone()], &plate);
+        assert_eq!(meets(&with_island(field.clone()), &plate), alone, "{field:?}");
+        // The island in the plate's outline instead (a second, far plate loop): same answer.
+        let far_plate = vec![plate[0].clone(), island.clone()];
+        assert_eq!(meets(&[field.clone()], &far_plate), alone, "{field:?}");
+    }
+    assert!(meets(&with_island(frame_polygon((60.0, 40.0), 20.0, 48)), &plate));
+    assert!(!meets(&with_island(frame_polygon((140.0, 40.0), 20.0, 48)), &plate));
+}
+
 /// A sketch rectangle as a loop of four lines, counter-clockwise.
 fn sketch_rect(x0: f64, y0: f64, x1: f64, y1: f64) -> crate::Loop2 {
     use crate::Vec2;
@@ -642,4 +695,47 @@ fn slots_shorter_than_the_bridge_are_still_cut() {
     for slot in plan.slots.iter().filter(|s| s.kind == SlotKind::Shortened) {
         assert!(slot.a1 - slot.a0 + 0.2 >= 10.0 - TOL, "{slot:?}");
     }
+}
+
+/// The default bend axis runs along the area's longer side, read exactly: a 40 x 80 area along Y,
+/// an 80 x 40 one and a square along X, and an arc's top counts in its height.
+#[test]
+fn the_bend_axis_runs_along_the_areas_longer_side() {
+    use crate::{Loop2, Seg2, Vec2};
+    let rect = |w: f64, h: f64| Loop2 {
+        segs: vec![
+            Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(w, 0.0) },
+            Seg2::Line { a: Vec2::new(w, 0.0), b: Vec2::new(w, h) },
+            Seg2::Line { a: Vec2::new(w, h), b: Vec2::new(0.0, h) },
+            Seg2::Line { a: Vec2::new(0.0, h), b: Vec2::new(0.0, 0.0) },
+        ],
+    };
+    assert_eq!(along_longer_side(&[rect(40.0, 80.0)]), Some(true));
+    assert_eq!(along_longer_side(&[rect(80.0, 40.0)]), Some(false));
+    assert_eq!(along_longer_side(&[rect(50.0, 50.0)]), Some(false));
+    assert_eq!(along_longer_side(&[]), None);
+    // A 40 wide, 10 high strip under a half disc of radius 20: 30 high, still along X; with a
+    // radius-20 half disc on a 40 x 25 block it is 45 high, along Y.
+    let domed = |h: f64| Loop2 {
+        segs: vec![
+            Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(40.0, 0.0) },
+            Seg2::Line { a: Vec2::new(40.0, 0.0), b: Vec2::new(40.0, h) },
+            Seg2::Arc { center: Vec2::new(20.0, h), radius: 20.0, start: 0.0, sweep: std::f64::consts::PI },
+            Seg2::Line { a: Vec2::new(0.0, h), b: Vec2::new(0.0, 0.0) },
+        ],
+    };
+    assert_eq!(along_longer_side(&[domed(10.0)]), Some(false));
+    assert_eq!(along_longer_side(&[domed(25.0)]), Some(true));
+}
+
+/// The hinge frame is the sketch frame turned by the angle about its normal, origin kept.
+#[test]
+fn the_hinge_frame_is_the_sketch_frame_turned() {
+    use solidcore_record::{Plane, Vec3};
+    let p = Plane { origin: Vec3::new(1.0, 2.0, 3.0), x: Vec3::new(1.0, 0.0, 0.0), y: Vec3::new(0.0, 1.0, 0.0) };
+    let q = turned_frame(&p, std::f64::consts::FRAC_PI_2);
+    assert_eq!((q.origin.x, q.origin.y, q.origin.z), (1.0, 2.0, 3.0));
+    assert!(close(q.x.x, 0.0) && close(q.x.y, 1.0) && close(q.y.x, -1.0) && close(q.y.y, 0.0), "{q:?}");
+    let same = turned_frame(&p, 0.0);
+    assert!(close(same.x.x, 1.0) && close(same.y.y, 1.0), "{same:?}");
 }

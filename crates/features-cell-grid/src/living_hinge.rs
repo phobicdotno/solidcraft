@@ -58,6 +58,40 @@ pub const CHORD: f64 = 1e-3;
 /// How far inside its reach a slot may come and still be kept (mm): a rounding, not room.
 pub const GRAZE: f64 = 1e-9;
 
+/// Whether the slots of a hinge over the area of the outer loops `loops` (sketch coordinates) run
+/// along its longer side by default: `true` (along Y) when the area reaches further along Y than
+/// along X, `false` (along X) when it is at least as wide as tall, so a square runs along X. The
+/// reaches are exact for lines and arcs (their ends and the arcs' axis extremes) and within
+/// [`CHORD`] for conics and Béziers ([`Region2::extent_along`]). `None` for no loops or a loop
+/// whose reach is not measured.
+#[must_use]
+pub fn along_longer_side(loops: &[Loop2]) -> Option<bool> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for lp in loops {
+        let r = Region2 { outer: lp.clone(), holes: Vec::new() };
+        for (i, d) in [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)].into_iter().enumerate() {
+            let (l, h) = r.extent_along(d, CHORD)?;
+            (lo[i], hi[i]) = (lo[i].min(l), hi[i].max(h));
+        }
+    }
+    (lo[0] <= hi[0]).then(|| hi[1] - lo[1] > hi[0] - lo[0])
+}
+
+/// [`along_longer_side`] of record loops (the app's), converted field for field.
+#[must_use]
+pub fn along_longer_side_of(loops: &[solidcore_record::Loop2]) -> Option<bool> {
+    along_longer_side(&loops.iter().map(solidcore_convert::loop2).collect::<Vec<_>>())
+}
+
+/// The hinge frame of the sketch plane `plane` with the slots along `angle` (radians from the
+/// sketch's X axis): the same origin, its `x` turned by `angle` towards `y` (`u`, along the slots)
+/// and its `y` turned with it (`v`, across the rows).
+#[must_use]
+pub fn turned_frame(plane: &solidcore_record::Plane, angle: f64) -> solidcore_record::Plane {
+    let (s, c) = angle.sin_cos();
+    solidcore_record::Plane { origin: plane.origin, x: plane.x * c + plane.y * s, y: plane.y * c - plane.x * s }
+}
+
 /// What happens to slots the edges cross.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HingeClip {

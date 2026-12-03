@@ -6,7 +6,6 @@
 use serde_json::Value;
 use solidcraft_doc::expr::Kind;
 use solidcraft_doc::{BodyName, Expr, FeatureKind, MAX_CUT_SLOTS, ProfileSel, SketchId};
-use solidcraft_geom::prelude::*;
 use solidcraft_kernel::living_hinge::{HingeClip, Loop2};
 
 use super::CommandSpec;
@@ -26,7 +25,7 @@ const MAX_SIZE: f64 = 1e9;
 /// A slot's width when none is given (mm).
 const DEFAULT_SLOT_WIDTH: f64 = 0.2;
 
-const HELP_HEAD: &str = "slot_length: expr (a slot's length tip to tip, as cut); bridge: expr (the material between two slots in one row); row_spacing: expr (center line to center line between rows); slot_width?: expr (the cut's width, about a laser's kerf; default 0.2 mm); angle?: expr (the slots' direction, which is the bend axis, from the sketch's X axis; default: along the area's longer side, 0 or 90 deg, stored in the feature); anchor?: [x,y,z] (a slot's center, projected onto the sketch plane; default: the pattern centered on the area); clip?: run_out|shorten|whole (slots the edges cross: every other row runs out through the plate's edge and the rest are shortened; all shortened, leaving a solid border; or only whole slots; default run_out); margin?: expr (the least material between a slot's end and every edge of the area and its keep-outs; default 0); sketch?: id|name (default: active or last sketch; its closed profiles hold the area: a loop inside another is a keep-out); profiles?: as solid.extrude; targets?: [body] (the plate; default: the one body with a face in the sketch's plane under the area, found when the feature is made and stored in it); name?. Cuts through the plate, at most ";
+const HELP_HEAD: &str = "slot_length: expr (a slot's length tip to tip, as cut); bridge: expr (the material between two slots in one row); row_spacing: expr (center line to center line between rows); slot_width?: expr (the cut's width, about a laser's kerf; default 0.2 mm); angle?: expr (the slots' direction, which is the bend axis, from the sketch's X axis; default: along the area's longer side, 0 or 90 deg, stored in the feature); anchor?: [x,y,z] (a slot's center, projected onto the sketch plane; default: the pattern centered on the area); clip?: run_out|shorten|whole (slots the edges cross: every other row runs out through the plate's edge and the rest are shortened; all shortened, leaving a solid border; or only whole slots; default run_out); margin?: expr (the least material between a slot's end and every edge of the area and its keep-outs; default 0); sketch?: id|name (default: active or last sketch; its closed profiles hold the area: a loop inside another is a keep-out); profiles?: as solid.extrude; targets?: [body] (the plate; default: the one body with a face in the sketch's plane under the area, among the active component's bodies or `participants`, found when the feature is made and stored in it; several such bodies are refused); name?. Cuts through the plate, at most ";
 const HELP_TAIL: &str =
     " slots in one operation (more are refused with their count). Not for sheet metal yet. The faces cut have no stable names yet";
 /// The parameter help, with the cap read from [`MAX_CUT_SLOTS`] so the text cannot drift from the limit.
@@ -101,7 +100,7 @@ fn living_hinge(s: &mut Session, p: &Value) -> Result<Value> {
     let profiles = if p.get("profiles").is_none() { default_extrude_profiles(s, sketch) } else { profiles(p, cmd)? };
     let mut targets = string_list(cmd, p, "targets")?;
     if targets.is_empty() {
-        targets = resolve_plate(s, sketch, &profiles, cmd)?;
+        targets = resolve_plate(s, p, sketch, &profiles, cmd)?;
     }
     let angle = match angle {
         Some(a) => Some(a),
@@ -129,15 +128,36 @@ fn living_hinge(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The default plate (design 2, 3.5): the one body with a flat face in the sketch's plane whose
-/// outline meets the area, read from the model as it stands before the new feature. Every decision
-/// is a kernel call; this only counts the answers. None or several are refused.
-fn resolve_plate(s: &Session, sketch: u64, profiles: &ProfileSel, cmd: &str) -> Result<Vec<String>> {
+/// outline meets the area, read from the model as it stands before the new feature. Only the
+/// bodies the feature may work on are candidates: those `participants` names (`*` every body),
+/// else the active component's own, else, when it has none (an assembly's root), those of the
+/// components inside it. Every decision is a kernel call; this only counts the answers. None or
+/// several are refused.
+fn resolve_plate(s: &Session, p: &Value, sketch: u64, profiles: &ProfileSel, cmd: &str) -> Result<Vec<String>> {
+    let participants = string_list(cmd, p, "participants")?;
     let st = s.model.state();
     let Some(ss) = st.sketch(sketch) else { return Ok(Vec::new()) };
     let regions = solidcraft_sketch::merge_regions(&solidcraft_doc::select_profiles(ss, profiles).map_err(|e| bad(cmd, e.to_string()))?);
     let field: Vec<Loop2> = regions.iter().flat_map(|r| r.loops().cloned()).collect();
+    let every = participants.iter().any(|n| n == "*");
+    let every_within = participants.is_empty() && s.cut_takes_every_body(&st);
+    let eligible = |b: &solidcraft_doc::ModelBody| {
+        if b.envelope {
+            return false;
+        }
+        let comp = s.doc.model_body_component(b);
+        if every {
+            true
+        } else if !participants.is_empty() {
+            participants.contains(&b.name)
+        } else if every_within {
+            s.doc.component_within(comp, s.active_component)
+        } else {
+            comp == s.active_component
+        }
+    };
     let mut found = Vec::new();
-    for b in &st.bodies {
+    for b in st.bodies.iter().filter(|b| eligible(b)) {
         // A body the plate reader cannot take (a mesh) is no plate.
         let Ok(outline) = solidcraft_kernel::living_hinge::plate_outline(&b.body, &ss.plane) else { continue };
         for face in outline.faces.iter().filter(|f| f.in_plane) {
@@ -156,7 +176,7 @@ fn resolve_plate(s: &Session, sketch: u64, profiles: &ProfileSel, cmd: &str) -> 
         )),
         _ => {
             let last = found.pop().unwrap_or_default();
-            Err(bad(cmd, format!("the area lies over {} and {last}: name the plate to cut with \"targets\"", found.join(", "))))
+            Err(bad(cmd, format!("the area lies over {} and {last}: name the plate to cut with \"targets\" or \"participants\"", found.join(", "))))
         }
     }
 }
@@ -169,11 +189,9 @@ fn longer_side_angle(s: &Session, sketch: u64, profiles: &ProfileSel, cmd: &str)
     let st = s.model.state();
     let Some(ss) = st.sketch(sketch) else { return Ok(None) };
     let regions = solidcraft_sketch::merge_regions(&solidcraft_doc::select_profiles(ss, profiles).map_err(|e| bad(cmd, e.to_string()))?);
-    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-    for q in regions.iter().flat_map(|r| r.outer.polyline(1e-2).into_vec()) {
-        (lo[0], lo[1], hi[0], hi[1]) = (lo[0].min(q.x), lo[1].min(q.y), hi[0].max(q.x), hi[1].max(q.y));
-    }
-    Ok((lo[0] <= hi[0] && hi[1] - lo[1] > hi[0] - lo[0]).then(|| Expr::new("90 deg")))
+    let outer: Vec<Loop2> = regions.iter().map(|r| r.outer.clone()).collect();
+    let along_y = solidcraft_kernel::living_hinge::along_longer_side(&outer).map_err(|e| bad(cmd, e.to_string()))?;
+    Ok((along_y == Some(true)).then(|| Expr::new("90 deg")))
 }
 
 /// Adds the feature's report (what the evaluation cut) to its reply.

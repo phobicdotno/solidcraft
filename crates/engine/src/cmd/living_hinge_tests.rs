@@ -105,6 +105,40 @@ fn a_living_hinge_refuses_no_plate_or_several() {
     assert!(e.contains("the area lies over") && e.contains("Wall") && e.contains("Other"), "{e}");
 }
 
+/// Two plates side by side under one area: `participants` naming one scopes the default plate to
+/// it, so the hinge is cut there alone and that plate is stored; without it, or with `*`, both
+/// are candidates and the request stays ambiguous.
+#[test]
+fn participants_scope_the_default_plate() {
+    let two_plates = || {
+        let mut s = wall();
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": 120, "width": 80, "height": 3, "corner": [0, 80, 0], "operation": "new_body", "body_name": "Other"}),
+        );
+        run(&mut s, "sketch.create", json!({"plane": "XY", "offset": 3, "name": "Both"}));
+        run(&mut s, "sketch.rectangle.two_point", json!({"p0": [40, 10], "p1": [80, 150]}));
+        run(&mut s, "sketch.finish", json!({}));
+        s
+    };
+    let mut s = two_plates();
+    let reply = hinge(&mut s, json!({"sketch": "Both", "participants": ["Other"]})).unwrap();
+    assert_eq!(reply["changed_bodies"], json!(["Other"]), "{reply}");
+    let id = reply["feature"].as_u64().unwrap();
+    let f = s.doc.features.iter().find(|f| f.id == id).unwrap();
+    let solidcraft_doc::FeatureKind::LivingHinge { targets, .. } = &f.kind else { panic!("{f:?}") };
+    assert_eq!(targets.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["Other"]);
+
+    for extra in
+        [json!({"sketch": "Both"}), json!({"sketch": "Both", "participants": ["*"]}), json!({"sketch": "Both", "participants": ["Wall", "Other"]})]
+    {
+        let mut s = two_plates();
+        let e = hinge(&mut s, extra.clone()).unwrap_err().to_string();
+        assert!(e.contains("the area lies over") && e.contains("Wall") && e.contains("Other"), "{extra}: {e}");
+    }
+}
+
 #[test]
 fn a_living_hinge_warns_when_its_slots_are_no_longer_than_its_bridges() {
     let mut s = wall();

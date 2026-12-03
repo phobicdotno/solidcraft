@@ -4,6 +4,7 @@
 
 use solidcore_record::living_hinge::HingeSlot;
 use solidcore_record::{Plane, Region2};
+use solidcraft_features_cell_grid::living_hinge as hinge;
 use solidcraft_features_cell_grid::ops::living_hinge as ops;
 
 pub use solidcore_record::living_hinge::{HingeClip, LivingHingePlan, LivingHingeSpec, SlotKind};
@@ -41,6 +42,23 @@ pub fn plan(field: &[Loop2], plate: &[Loop2], spec: &LivingHingeSpec, angle: f64
 /// [`KernelError::Internal`] for a kernel panic.
 pub fn meets(field: &[Loop2], plate: &[Loop2]) -> Result<bool> {
     guard(WHAT, || Ok(ops::meets(field, plate)))
+}
+
+/// Whether the slots over the area of the outer loops `loops` (sketch coordinates) run along Y by
+/// default: `Some(true)` when the area is taller than wide, `Some(false)` (along X) when it is at
+/// least as wide as tall; `None` for no loops or one whose extent is not measured.
+///
+/// # Errors
+/// [`KernelError::Internal`] for a kernel panic.
+pub fn along_longer_side(loops: &[Loop2]) -> Result<Option<bool>> {
+    guard(WHAT, || Ok(hinge::along_longer_side_of(loops)))
+}
+
+/// The hinge frame of the sketch plane `plane` with the slots along `angle` (radians from the
+/// sketch's X axis): the same origin, its axes turned by `angle`.
+#[must_use]
+pub fn turned_frame(plane: &Plane, angle: f64) -> Plane {
+    hinge::turned_frame(plane, angle)
 }
 
 /// The region of `slot` in the hinge frame: a stadium `slot_width` wide around its centre line.
