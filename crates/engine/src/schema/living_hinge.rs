@@ -68,7 +68,10 @@ pub struct LivingHingeParams {
     pub profiles: Option<ProfilesParam>,
     #[serde(flatten)]
     pub pattern: HingePattern,
-    /// The plate to cut. Default: the bodies of the active component (or `participants`).
+    /// The plate to cut. Default: the one body, among the active component's bodies (or those
+    /// `participants` names), with a flat face in the sketch's plane under the area. It is found
+    /// when the feature is made and stored in it, so later changes to the model do not change
+    /// which plate is cut. No such body, or more than one, is refused: name the plate then.
     #[serde(default)]
     pub targets: Option<StringList>,
     #[serde(flatten, deserialize_with = "feature_common")]
