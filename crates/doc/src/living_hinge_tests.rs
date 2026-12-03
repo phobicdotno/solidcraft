@@ -188,3 +188,51 @@ fn a_living_hinge_on_a_chamfered_plate_warns_and_cuts() {
     let w = r.warning.unwrap_or_default();
     assert!(w.contains("neither flat nor square to the sketch"), "{w}");
 }
+
+/// Two plates over the same place, both targets: their shared footprint is plate, so the hinge
+/// cuts the slots it cuts in one of them (two outlines over one place would cancel, and leave no
+/// slot to fit).
+#[test]
+fn a_living_hinge_over_two_overlapping_plates_cuts_their_union() {
+    use solidcraft_kernel::living_hinge::Vec2;
+    let (a, c) = (Vec2::new(30.0, 20.0), Vec2::new(70.0, 40.0));
+    let (one, one_id) = plate_and_hinge(a, c, json!({}));
+    let mut one_model = crate::Model::default();
+    one_model.evaluate(&one);
+    let one_result = one_model.results.iter().find(|r| r.id == one_id).unwrap();
+    assert!(one_result.error.is_none(), "{:?}", one_result.error);
+    let want = one_result.state.living_hinge_report(one_id).expect("the hinge's report").clone();
+
+    let mut doc = plate();
+    let twin = doc.features.first().unwrap().kind.clone();
+    doc.add_feature(twin, Some("Twin")).unwrap();
+    let mut plates = crate::Model::default();
+    plates.evaluate(&doc);
+    let names: Vec<String> = plates.state().bodies.iter().map(|b| b.name.clone()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    let id = hinge_over(&mut doc, a, c, json!({"targets": names}));
+    let mut model = crate::Model::default();
+    model.evaluate(&doc);
+    let r = model.results.iter().find(|r| r.id == id).unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    let got = r.state.living_hinge_report(id).expect("the hinge's report");
+    assert_eq!((got.slots, got.rows, got.whole, got.shortened, got.run_out), (want.slots, want.rows, want.whole, want.shortened, want.run_out));
+}
+
+/// A reopened design reports its living hinge without evaluating it again: the report is kept
+/// with the saved model.
+#[test]
+fn a_reopened_living_hinge_keeps_its_report() {
+    use solidcraft_kernel::living_hinge::Vec2;
+    let (doc, id) = plate_and_hinge(Vec2::new(30.0, 20.0), Vec2::new(70.0, 40.0), json!({}));
+    let mut model = crate::Model::default();
+    model.evaluate(&doc);
+    let want = model.result(id).and_then(|r| r.state.living_hinge_report(id)).expect("the hinge's report").clone();
+    let saved = model.saved(&doc).expect("a saved model");
+    let reopened = crate::Model::adopt(&doc, &saved).expect("the saved model is adopted");
+    let r = reopened.result(id).expect("the hinge's result");
+    assert_eq!(r.state.living_hinge_report(id), Some(&want));
+    // And through the file's text, as Open reads it.
+    let text = serde_json::to_string(&saved.records).unwrap();
+    assert!(text.contains("\"living_hinges\""), "the report is in the saved model");
+}

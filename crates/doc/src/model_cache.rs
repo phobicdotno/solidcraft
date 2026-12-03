@@ -734,6 +734,11 @@ impl Writer {
         if !st.member_ends.is_empty() {
             r["member_ends"] = serde_json::to_value(&st.member_ends).ok()?;
         }
+        // A living hinge's report is kept so a reopened design still reports its slots without
+        // being evaluated again; a state after no hinge stays as small as before.
+        if !st.living_hinges.is_empty() {
+            r["living_hinges"] = serde_json::to_value(&st.living_hinges).ok()?;
+        }
         self.states.push(r);
         self.state_index.insert(id, self.states.len() - 1);
         Some(self.states.len() - 1)
@@ -1231,8 +1236,12 @@ impl SavedModel {
                 named_faces,
                 // A join's notice is for the evaluation that made it, not kept with the cache.
                 kept_separate: BTreeMap::new(),
-                // Nor a living hinge's report: its result is read from the evaluation that cut it.
-                living_hinges: BTreeMap::new(),
+                // A living hinge's report is kept with the state that cut it, so a reopened
+                // design reports it; older saved models have none and evaluate it on a change.
+                living_hinges: match s.get("living_hinges") {
+                    Some(v) => serde_json::from_value(v.clone()).map_err(invalid)?,
+                    None => BTreeMap::new(),
+                },
                 // A Tab and Slot's report is for the evaluation that made it too.
                 tab_slots: BTreeMap::new(),
                 // Not kept either: a saved model's states carry no lineage, so the check of a
