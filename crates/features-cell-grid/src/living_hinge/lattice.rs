@@ -96,13 +96,22 @@ impl Lattice {
     }
 }
 
+/// Refuses a box with a coordinate that is not a number, an empty or flat box (an empty area's box
+/// is inverted, from `+inf` to `-inf`), an infinite one, then one beyond [`MAX_COORD`], in that
+/// order, so the message names the real cause.
 fn check_box(b: &FrameBox) -> Result<(), LivingHingeError> {
     let all = [b.u_min, b.u_max, b.v_min, b.v_max];
-    if !all.iter().all(|x| x.abs() <= MAX_COORD) {
-        return Err(LivingHingeError::Field(format!("it must lie within {MAX_COORD} mm of the origin")));
+    if all.iter().any(|x| x.is_nan()) {
+        return Err(LivingHingeError::Field("a coordinate is not a number".into()));
     }
     if !(b.u_min < b.u_max && b.v_min < b.v_max) {
         return Err(LivingHingeError::Field("it has no area".into()));
+    }
+    if !all.iter().all(|x| x.is_finite()) {
+        return Err(LivingHingeError::Field("a coordinate is not finite".into()));
+    }
+    if !all.iter().all(|x| x.abs() <= MAX_COORD) {
+        return Err(LivingHingeError::Field(format!("it must lie within {MAX_COORD} mm of the origin")));
     }
     Ok(())
 }

@@ -17,32 +17,51 @@ use crate::{Loop2, Region2, Seg2, Vec2, det};
 /// along `u` or `v`. Empty loops give an inverted box, which the lattice refuses.
 pub fn frame_box(loops: &[Vec<NearEdge>]) -> FrameBox {
     let mut b = FrameBox { u_min: f64::INFINITY, u_max: f64::NEG_INFINITY, v_min: f64::INFINITY, v_max: f64::NEG_INFINITY };
+    for edge in loops.iter().flatten() {
+        add_edge(&mut b, edge);
+    }
+    b
+}
+
+/// Grows `b` by `edge`: a line's or chord's two ends, an arc's ends and the points where it is
+/// furthest along `u` or `v`.
+fn add_edge(b: &mut FrameBox, edge: &NearEdge) {
     let mut add = |p: (f64, f64)| {
         b.u_min = b.u_min.min(p.0);
         b.u_max = b.u_max.max(p.0);
         b.v_min = b.v_min.min(p.1);
         b.v_max = b.v_max.max(p.1);
     };
-    for edge in loops.iter().flatten() {
-        match *edge {
-            NearEdge::Line(a, c) | NearEdge::Chord(a, c) => {
-                add(a);
-                add(c);
-            }
-            NearEdge::Arc { center, radius, start, sweep } => {
-                let at = |a: f64| (center.0 + radius * det::cos(a), center.1 + radius * det::sin(a));
-                add(at(start));
-                add(at(start + sweep));
-                for quarter in 0_i32..4 {
-                    let a = f64::from(quarter) * FRAC_PI_2;
-                    if sweeps(start, sweep, a) {
-                        add(at(a));
-                    }
+    match *edge {
+        NearEdge::Line(a, c) | NearEdge::Chord(a, c) => {
+            add(a);
+            add(c);
+        }
+        NearEdge::Arc { center, radius, start, sweep } => {
+            let at = |a: f64| (center.0 + radius * det::cos(a), center.1 + radius * det::sin(a));
+            add(at(start));
+            add(at(start + sweep));
+            for quarter in 0_i32..4 {
+                let a = f64::from(quarter) * FRAC_PI_2;
+                if sweeps(start, sweep, a) {
+                    add(at(a));
                 }
             }
         }
     }
-    b
+}
+
+/// The box of one edge ([`add_edge`]) grown by [`ON_EDGE`] on every side, so edges that touch or
+/// nearly touch keep their boxes overlapping.
+fn edge_box(edge: &NearEdge) -> FrameBox {
+    let mut b = FrameBox { u_min: f64::INFINITY, u_max: f64::NEG_INFINITY, v_min: f64::INFINITY, v_max: f64::NEG_INFINITY };
+    add_edge(&mut b, edge);
+    FrameBox { u_min: b.u_min - ON_EDGE, u_max: b.u_max + ON_EDGE, v_min: b.v_min - ON_EDGE, v_max: b.v_max + ON_EDGE }
+}
+
+/// Whether two boxes share a point.
+fn boxes_overlap(x: &FrameBox, y: &FrameBox) -> bool {
+    !(x.u_max < y.u_min || y.u_max < x.u_min || x.v_max < y.v_min || y.v_max < x.v_min)
 }
 
 /// A loop of the plate's or the area's outline as near edges (design 6.4): lines and arcs as they
@@ -288,7 +307,11 @@ fn crossing_vs(x: &Carrier, y: &Carrier, out: &mut Vec<f64>) {
 }
 
 /// The rows where the slices of two regions can change their order: every edge end, every arc's
-/// top and bottom, every crossing of an edge of `a` with one of `b`.
+/// top and bottom, every crossing of an edge of `a` with one of `b` whose boxes overlap.
+///
+/// Two edges whose boxes ([`edge_box`]) are apart never hold slices on one row that could swap:
+/// either no row meets both, or every row that does finds them in the same order along `u`. So a
+/// crossing of their carriers changes no slab's answer, and is left out.
 fn critical_vs(a: &[Vec<NearEdge>], b: &[Vec<NearEdge>]) -> Vec<f64> {
     let mut vs = Vec::new();
     for e in a.iter().chain(b).flatten() {
@@ -305,9 +328,13 @@ fn critical_vs(a: &[Vec<NearEdge>], b: &[Vec<NearEdge>]) -> Vec<f64> {
             }
         }
     }
+    let b_edges: Vec<(FrameBox, Carrier)> = b.iter().flatten().map(|y| (edge_box(y), carrier(y))).collect();
     for x in a.iter().flatten() {
-        for y in b.iter().flatten() {
-            crossing_vs(&carrier(x), &carrier(y), &mut vs);
+        let (x_box, x_carrier) = (edge_box(x), carrier(x));
+        for (y_box, y_carrier) in &b_edges {
+            if boxes_overlap(&x_box, y_box) {
+                crossing_vs(&x_carrier, y_carrier, &mut vs);
+            }
         }
     }
     vs.retain(|v| v.is_finite());
