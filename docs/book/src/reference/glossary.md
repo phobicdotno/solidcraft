@@ -1287,8 +1287,8 @@ share a catalogue entry. Each meaning below gets its own term and, in time, its 
 | | a minimum distance field | clearance | the Interference and plastic rules dialogs; `solid.finger_joint` |
 | | a hole sized for a bolt to pass through | clearance (hole) | the Hole dialog's Hole Tap Type, `ui.hole_clearance` |
 | | the room a Combine cut leaves round its tools | offset (Combine) | the Combine dialog's Offset, `ui.combine_offset` |
-| Bridge | the material left between two slots in one row of a living hinge | bridge (hinge) | the Living Hinge dialog's Bridge row, `ui.living_hinge.bridge` |
 | | the room between a tab and its slot, on each side | clearance (joint) | the Tab and Slot dialog's Clearance row, `ui.tab_slot.clearance` |
+| Bridge | the material left between two slots in one row of a living hinge | bridge (hinge) | the Living Hinge dialog's Bridge row, `ui.living_hinge.bridge` |
 | Fit | fit the view to the model | fit (view) | the view's Fit action, `ui.fit` |
 | | how much room a clearance hole leaves around the bolt | clearance fit | the Hole dialog's Fit, `ui.clearance_fit` |
 | Flat | a hole's flat bottom | flat bottom | the Hole dialog's tip |
