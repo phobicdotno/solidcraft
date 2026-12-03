@@ -1415,6 +1415,65 @@ fn cell_grid_takes_the_profiles_of_one_sketch() {
     d.inputs[0].items = picks;
     assert_eq!(apply_commands(&h.app, &d).unwrap_err(), String::from(tr!(h.app, "error.cell_grid_one_sketch")));
 }
+/// Living Hinge cuts one sketch: a box over two sketches keeps the last sketch's profiles, as
+/// Cell Grid does, so none are dropped without a word when the command is built.
+#[test]
+fn a_living_hinge_keeps_one_sketchs_profiles() {
+    let (mut h, first, _) = repeated_profile_fixture();
+    let second = h.app.run("sketch.create", json!({"plane":"XY","offset":20})).unwrap()["sketch"].as_u64().unwrap();
+    h.app.run("sketch.rectangle.two_point", json!({"p0":[0,0],"p1":[2,2]})).unwrap();
+    h.app.run("sketch.finish", json!({})).unwrap();
+    let picks = vec![Sel::Profile { sketch: first, index: 0 }, Sel::Profile { sketch: second, index: 0 }];
+    let mut d = Dialog::for_command(&h.app, "solid.living_hinge").unwrap();
+    d.take_box(&h.app.session, picks, false);
+    assert_eq!(d.inputs[0].items, [Sel::Profile { sketch: second, index: 0 }]);
+}
+
+/// A remembered Living Hinge brings back its sizes, not its Plate pre-fill and Bend axis preset:
+/// those belonged to its area, so the next one picks its plate and longer side again.
+#[test]
+fn a_remembered_living_hinge_presets_plate_and_axis_again() {
+    let mut h = Harness::new();
+    h.app.preferences.remember_dialog_values = true;
+    let mut hinge = Dialog::for_command(&h.app, "solid.living_hinge").unwrap();
+    let Kind::LivingHinge(lh) = &mut hinge.kind else { panic!("living hinge") };
+    lh.slot_length = "25 mm".into();
+    lh.axis = 1;
+    lh.plate_filled = true;
+    lh.axis_set = true;
+    remember(&mut h.app, &hinge);
+    let recalled = Dialog::for_command(&h.app, "solid.living_hinge").unwrap();
+    let Kind::LivingHinge(lh) = &recalled.kind else { panic!("living hinge") };
+    assert_eq!(lh.slot_length, "25 mm", "the sizes come back");
+    assert!(!lh.plate_filled && !lh.axis_set, "{lh:?}");
+}
+
+/// Editing a Living Hinge with an anchor: untouched, OK keeps the stored anchor; once the Anchor
+/// input is cleared, the command has none, as the empty field shows.
+#[test]
+fn clearing_the_living_hinge_anchor_drops_the_stored_one() {
+    let mut h = Harness::new();
+    h.app.run("solid.box", json!({"length": 120, "width": 80, "height": 3, "body_name": "Wall"})).unwrap();
+    h.app.run("sketch.create", json!({"plane": "XY", "offset": 3, "name": "HingeArea"})).unwrap();
+    h.app.run("sketch.rectangle.two_point", json!({"p0": [40, 0], "p1": [80, 80]})).unwrap();
+    h.app.run("sketch.finish", json!({})).unwrap();
+    let feature = h
+        .app
+        .run(
+            "solid.living_hinge",
+            json!({"sketch": "HingeArea", "slot_length": 20, "bridge": 3, "row_spacing": 1.5, "anchor": [60, 40, 3], "targets": ["Wall"]}),
+        )
+        .unwrap()["feature"]
+        .as_u64()
+        .unwrap();
+    let mut d = for_feature(&h.app, feature, None).unwrap();
+    let commands = apply_commands(&h.app, &d).unwrap();
+    assert!(commands[0].1.get("anchor").is_some(), "untouched: the stored anchor stays: {commands:?}");
+    crate::dialogs::clear_input(&mut d, 2);
+    let commands = apply_commands(&h.app, &d).unwrap();
+    assert!(commands[0].1.get("anchor").is_none(), "{commands:?}");
+}
+
 /// The anchor takes a construction point as well as a vertex: the command gets its point; a
 /// pick that names no point in the model is refused.
 #[test]

@@ -3197,6 +3197,7 @@ fn retain_profile_list_sketch(kind: &Kind, input: &mut SelInput, sel: &Sel) {
             | Kind::Frame(_)
             | Kind::Sheet(_)
             | Kind::CellGrid(_)
+            | Kind::LivingHinge(_)
     ) {
         retain_profile_sketch(kind, input, sel);
     }
@@ -4601,6 +4602,10 @@ fn stored_input_reference_key(d: &Dialog, index: usize) -> Option<&'static str> 
     if matches!(d.kind, Kind::Section { .. }) && index == 0 {
         return Some("plane");
     }
+    // An edited Living Hinge keeps its typed anchor until the Anchor input is picked or cleared.
+    if matches!(d.kind, Kind::LivingHinge(_)) && index == 2 {
+        return Some("anchor");
+    }
     if !d.inputs.first().is_some_and(|i| i.accept == selection::FEATURES) {
         return None;
     }
@@ -4735,6 +4740,13 @@ pub(crate) fn input_rows_range(d: &mut Dialog, ui: &mut egui::Ui, s: &Session, n
                             tr!("ui.viewport_status_section_plane").into()
                         } else if stored_reference.is_some() && matches!(d.kind, Kind::OffsetPlane { .. }) {
                             tr!("sketch_panel.plane_fixed").into()
+                        } else if let Some(reference) = stored_reference.filter(|_| matches!(d.kind, Kind::LivingHinge(_))) {
+                            // The stored anchor's coordinates, as typed.
+                            let coords: Vec<String> = reference
+                                .as_array()
+                                .map(|xs| xs.iter().map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string)).collect())
+                                .unwrap_or_default();
+                            format!("({})", coords.join(", "))
                         } else if custom_axis || stored_reference.is_some() {
                             tr!("dialog.custom_axis").into()
                         } else if !inp.multi {
@@ -6652,6 +6664,12 @@ fn recall(app: &SolveApp, dialog: &mut Dialog) {
             previous.ghost = fresh.ghost;
             previous.picked_tubes.clear();
             previous.overrides.clone_from(&fresh.overrides);
+        }
+        // The sizes come back; the Plate pre-fill and the Bend axis from the area's longer side
+        // belonged to that hinge's area, so a new one picks its plate and axis again.
+        (Kind::LivingHinge(previous), Kind::LivingHinge(fresh)) => {
+            previous.plate_filled = fresh.plate_filled;
+            previous.axis_set = fresh.axis_set;
         }
         _ => {}
     }
