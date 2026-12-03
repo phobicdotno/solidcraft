@@ -498,7 +498,6 @@ fn planar_face_regions_with_data<T: Clone>(
     keep: impl Fn(FaceId, Option<Vec3>) -> Result<bool>,
     data: impl Fn(EdgeId, bool) -> T,
 ) -> Result<SheetRegionsWithData<T>> {
-    let (_, _, _, n) = super::profile::axes(frame);
     let mut work = READ_WORK;
     let mut owner: HashMap<VertexId, usize> = HashMap::new();
     let mut out = SheetRegionsWithData {
@@ -518,126 +517,154 @@ fn planar_face_regions_with_data<T: Clone>(
         if !keep(face, normal)? {
             continue;
         }
-        let Some(normal) = normal else {
-            return Err(refused("a face not on a plane"));
-        };
-        let up = normal.dot(n);
-        if up.abs() < 1.0 - 1e-9 {
-            return Err(refused("a face not in the plane of the regions"));
-        }
-        let loops = face_get_boundary_loops(b, face)?;
-        let mut pieces = Vec::new();
-        let mut uses = loops.edges.iter().zip(&loops.orientations);
-        for &count in &loops.edge_counts {
-            let mut segs: Vec<(Option<VertexId>, Seg2, T)> = Vec::new();
-            let mut tols: Vec<f64> = Vec::new();
-            for (&e, o) in uses.by_ref().take(count) {
-                let forward = matches!(o, OrientType::Same);
-                let ed = b.edge(e)?;
-                let curve = ed
-                    .curve
-                    .as_ref()
-                    .ok_or_else(|| refused("an edge without a curve"))?;
-                let (v0, v1) = (edge::start_vertex(b, e)?, edge::end_vertex(b, e)?);
-                let (Some(v0), Some(v1)) = (v0, v1) else {
-                    return Err(refused("an edge without its vertices"));
-                };
-                let (p0, p1) = (b.vertex(v0)?.point, b.vertex(v1)?.point);
-                let run = Run {
-                    curve,
-                    interval: ed.interval,
-                    forward,
-                    ends: if forward { [p0, p1] } else { [p1, p0] },
-                };
-                // no closer than the kernel holds the edge
-                let tol = tol.max(edge::tolerance(b, e)?);
-                let read = planar_pieces(k, &run, frame, tol, &mut work, true)
-                    .or_else(|| short_line(k, &run, frame, tol).map(|s| vec![s]))
-                    .ok_or_else(|| refused("an edge not read exactly in the plane"))?;
-                // The callback's flag distinguishes one whole-edge segment from
-                // emitted subpieces; merged source sets cannot name each subpiece.
-                let whole = read.len() == 1;
-                // the first piece of the edge starts on the use's first vertex
-                let start = if forward { v0 } else { v1 };
-                tols.extend(std::iter::repeat_n(tol, read.len()));
-                segs.extend(
-                    read.into_iter()
-                        .enumerate()
-                        .map(|(i, s)| ((i == 0).then_some(start), s, data(e, whole))),
-                );
-                for v in [v0, v1] {
-                    out.touching |= *owner.entry(v).or_insert(f) != f;
-                }
-            }
-            let corners = segs
-                .iter()
-                .map(|(v, _, _)| match v {
-                    Some(v) => Ok(Some(to_local(frame, b.vertex(*v)?.point))),
-                    None => Ok(None),
-                })
-                .collect::<Result<Vec<_>>>()?;
-            weld_lines(&mut segs, &corners, &tols);
-            for (piece, data) in simple_loops_with_data(segs, |a, b| a.is_some() && a == b) {
-                pieces.push(if up > 0.0 {
-                    LoopWithData {
-                        boundary: piece,
-                        data,
-                    }
-                } else {
-                    LoopWithData {
-                        boundary: piece.reversed(),
-                        data: data.into_iter().rev().collect(),
-                    }
-                });
-            }
-        }
-        let first = out.regions.len();
-        let mut holes = Vec::new();
-        for piece in pieces {
-            match piece.boundary.signed_area()?.sign() {
-                Some(true) => out.regions.push(RegionWithData {
-                    region: Region2 {
-                        outer: piece.boundary,
-                        holes: Vec::new(),
-                    },
-                    outer: piece.data,
-                    holes: Vec::new(),
-                }),
-                Some(false) => holes.push(piece),
-                None => return Err(refused("a loop whose turning its area does not decide")),
-            }
-        }
-        for hole in holes {
-            let mid = hole
-                .boundary
-                .segs
-                .first()
-                .map(|s| s.point_at(0.5))
-                .ok_or_else(|| refused("an empty loop"))?;
-            let mut best: Option<(f64, usize)> = None;
-            for (i, r) in out.regions.iter().enumerate().skip(first) {
-                if r.region
-                    .outer
-                    .holds(mid)
-                    .ok_or_else(|| refused("a hole whose place is not decided"))?
-                {
-                    let area = r.region.outer.signed_area()?.value;
-                    if best.is_none_or(|(a, _)| area < a) {
-                        best = Some((area, i));
-                    }
-                }
-            }
-            let (_, i) = best.ok_or_else(|| refused("a hole outside its face's material"))?;
-            let region = out
-                .regions
-                .get_mut(i)
-                .ok_or_else(|| refused("a hole outside its face's material"))?;
-            region.region.holes.push(hole.boundary);
-            region.holes.push(hole.data);
-        }
+        read_face_regions(
+            k, b, frame, tol, face, f, normal, &mut work, &mut owner, &data, &mut out,
+        )?;
     }
     canonical_with_data(&mut out.regions, tol)?;
     Ok(out)
+}
+
+/// Reads the one face `face` (the `f`th of the body, its surface's natural unit normal `normal`,
+/// `None` when not on a plane) as [`planar_face_regions_with_data`] reads each face it keeps:
+/// appends its regions to `out` (not yet in canonical order), marks `out.touching` when one of
+/// its vertices is owned by another face in `owner`, and spends the read's budget from `work`.
+///
+/// # Errors
+///
+/// Those of [`planar_face_regions_with_data`] for one face.
+fn read_face_regions<T: Clone>(
+    k: &Kernel,
+    b: &Brep,
+    frame: &Frame,
+    tol: f64,
+    face: FaceId,
+    f: usize,
+    normal: Option<Vec3>,
+    work: &mut usize,
+    owner: &mut HashMap<VertexId, usize>,
+    data: &impl Fn(EdgeId, bool) -> T,
+    out: &mut SheetRegionsWithData<T>,
+) -> Result<()> {
+    let (_, _, _, n) = super::profile::axes(frame);
+    let Some(normal) = normal else {
+        return Err(refused("a face not on a plane"));
+    };
+    let up = normal.dot(n);
+    if up.abs() < 1.0 - 1e-9 {
+        return Err(refused("a face not in the plane of the regions"));
+    }
+    let loops = face_get_boundary_loops(b, face)?;
+    let mut pieces = Vec::new();
+    let mut uses = loops.edges.iter().zip(&loops.orientations);
+    for &count in &loops.edge_counts {
+        let mut segs: Vec<(Option<VertexId>, Seg2, T)> = Vec::new();
+        let mut tols: Vec<f64> = Vec::new();
+        for (&e, o) in uses.by_ref().take(count) {
+            let forward = matches!(o, OrientType::Same);
+            let ed = b.edge(e)?;
+            let curve = ed
+                .curve
+                .as_ref()
+                .ok_or_else(|| refused("an edge without a curve"))?;
+            let (v0, v1) = (edge::start_vertex(b, e)?, edge::end_vertex(b, e)?);
+            let (Some(v0), Some(v1)) = (v0, v1) else {
+                return Err(refused("an edge without its vertices"));
+            };
+            let (p0, p1) = (b.vertex(v0)?.point, b.vertex(v1)?.point);
+            let run = Run {
+                curve,
+                interval: ed.interval,
+                forward,
+                ends: if forward { [p0, p1] } else { [p1, p0] },
+            };
+            // no closer than the kernel holds the edge
+            let tol = tol.max(edge::tolerance(b, e)?);
+            let read = planar_pieces(k, &run, frame, tol, work, true)
+                .or_else(|| short_line(k, &run, frame, tol).map(|s| vec![s]))
+                .ok_or_else(|| refused("an edge not read exactly in the plane"))?;
+            // The callback's flag distinguishes one whole-edge segment from
+            // emitted subpieces; merged source sets cannot name each subpiece.
+            let whole = read.len() == 1;
+            // the first piece of the edge starts on the use's first vertex
+            let start = if forward { v0 } else { v1 };
+            tols.extend(std::iter::repeat_n(tol, read.len()));
+            segs.extend(
+                read.into_iter()
+                    .enumerate()
+                    .map(|(i, s)| ((i == 0).then_some(start), s, data(e, whole))),
+            );
+            for v in [v0, v1] {
+                out.touching |= *owner.entry(v).or_insert(f) != f;
+            }
+        }
+        let corners = segs
+            .iter()
+            .map(|(v, _, _)| match v {
+                Some(v) => Ok(Some(to_local(frame, b.vertex(*v)?.point))),
+                None => Ok(None),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        weld_lines(&mut segs, &corners, &tols);
+        for (piece, data) in simple_loops_with_data(segs, |a, b| a.is_some() && a == b) {
+            pieces.push(if up > 0.0 {
+                LoopWithData {
+                    boundary: piece,
+                    data,
+                }
+            } else {
+                LoopWithData {
+                    boundary: piece.reversed(),
+                    data: data.into_iter().rev().collect(),
+                }
+            });
+        }
+    }
+    let first = out.regions.len();
+    let mut holes = Vec::new();
+    for piece in pieces {
+        match piece.boundary.signed_area()?.sign() {
+            Some(true) => out.regions.push(RegionWithData {
+                region: Region2 {
+                    outer: piece.boundary,
+                    holes: Vec::new(),
+                },
+                outer: piece.data,
+                holes: Vec::new(),
+            }),
+            Some(false) => holes.push(piece),
+            None => return Err(refused("a loop whose turning its area does not decide")),
+        }
+    }
+    for hole in holes {
+        let mid = hole
+            .boundary
+            .segs
+            .first()
+            .map(|s| s.point_at(0.5))
+            .ok_or_else(|| refused("an empty loop"))?;
+        let mut best: Option<(f64, usize)> = None;
+        for (i, r) in out.regions.iter().enumerate().skip(first) {
+            if r.region
+                .outer
+                .holds(mid)
+                .ok_or_else(|| refused("a hole whose place is not decided"))?
+            {
+                let area = r.region.outer.signed_area()?.value;
+                if best.is_none_or(|(a, _)| area < a) {
+                    best = Some((area, i));
+                }
+            }
+        }
+        let (_, i) = best.ok_or_else(|| refused("a hole outside its face's material"))?;
+        let region = out
+            .regions
+            .get_mut(i)
+            .ok_or_else(|| refused("a hole outside its face's material"))?;
+        region.region.holes.push(hole.boundary);
+        region.holes.push(hole.data);
+    }
+    Ok(())
 }
 
 /// One planar face of a body parallel to a frame, read as regions of the frame.
@@ -687,8 +714,28 @@ pub fn parallel_faces(k: &Kernel, b: &Brep, frame: &Frame, tol: f64) -> Result<P
         if let SurfaceKind::Plane(plane) = surface.kind() {
             let up = plane.evaluate_normal().dot(n);
             if up.abs() >= 1.0 - 1e-9 {
-                // this face alone, read as `sheet_regions` reads each face, in canonical order
-                let regions = planar_face_regions(k, b, frame, tol, |g, _| Ok(g == face))?.regions;
+                // this face alone, read as `sheet_regions` reads each face (with a fresh read
+                // budget, as a read of the face alone), in canonical order; no rescan of the body
+                let mut work = READ_WORK;
+                let mut read = SheetRegionsWithData {
+                    regions: Vec::new(),
+                    touching: false,
+                };
+                read_face_regions(
+                    k,
+                    b,
+                    frame,
+                    tol,
+                    face,
+                    0,
+                    Some(plane.evaluate_normal()),
+                    &mut work,
+                    &mut HashMap::new(),
+                    &|_, _| (),
+                    &mut read,
+                )?;
+                canonical_with_data(&mut read.regions, tol)?;
+                let regions = read.regions.into_iter().map(|r| r.region).collect();
                 let (point, _, _) = plane.is_planar();
                 // the face's outward side, not its surface's normal: a boolean keeps a face on a
                 // surface facing the other way (a recess floor on the pocket tool's bottom)
