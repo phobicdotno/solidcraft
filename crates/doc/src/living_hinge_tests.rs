@@ -219,6 +219,41 @@ fn a_living_hinge_over_two_overlapping_plates_cuts_their_union() {
     assert_eq!((got.slots, got.rows, got.whole, got.shortened, got.run_out), (want.slots, want.rows, want.whole, want.shortened, want.run_out));
 }
 
+/// Two plates apart, both targets, the area over one: the other plate is left whole and the
+/// hinge cuts the slots it cuts on that plate alone.
+#[test]
+fn a_living_hinge_over_one_of_two_separate_plates_cuts_that_plate_alone() {
+    use solidcraft_kernel::living_hinge::{Vec2, Vec3};
+    let (a, c) = (Vec2::new(30.0, 20.0), Vec2::new(70.0, 40.0));
+    let (one, one_id) = plate_and_hinge(a, c, json!({}));
+    let mut one_model = crate::Model::default();
+    one_model.evaluate(&one);
+    let want = one_model.results.iter().find(|r| r.id == one_id).and_then(|r| r.state.living_hinge_report(one_id)).expect("the hinge's report").clone();
+
+    let mut doc = plate();
+    let apart = FeatureKind::Box {
+        corner: crate::point_expr(Vec3::new(200.0, 0.0, -3.0)),
+        length: "100 mm".into(),
+        width: "60 mm".into(),
+        height: "3 mm".into(),
+        operation: crate::Operation::NewBody,
+        centred: false,
+        turn: None,
+    };
+    doc.add_feature(apart, Some("Apart")).unwrap();
+    let mut plates = crate::Model::default();
+    plates.evaluate(&doc);
+    let names: Vec<String> = plates.state().bodies.iter().map(|b| b.name.clone()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    let id = hinge_over(&mut doc, a, c, json!({"targets": names}));
+    let mut model = crate::Model::default();
+    model.evaluate(&doc);
+    let r = model.results.iter().find(|r| r.id == id).unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    let got = r.state.living_hinge_report(id).expect("the hinge's report");
+    assert_eq!((got.slots, got.rows, got.whole, got.shortened, got.run_out), (want.slots, want.rows, want.whole, want.shortened, want.run_out));
+}
+
 /// A reopened design reports its living hinge without evaluating it again: the report is kept
 /// with the saved model.
 #[test]
