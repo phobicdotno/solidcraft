@@ -420,6 +420,7 @@ fn two_walls_overlapping_at_a_corner_point_to_finger_joint() {
         assert!(!e.contains("face to face"), "{t} → {sl}: {e}");
         assert_eq!(s.doc.features.len(), n, "{t} → {sl}: a refused tab and slot was added");
     }
+}
 
 /// A 3 mm dogbone relief (relief design 8, fixture F): each of the 3 slots' 4 corners gains
 /// r²(π/2 − 1) over Bottom's 6 mm, and each tab's 2 roots lose the same over Wall's 6 mm.
