@@ -44,6 +44,8 @@ pub use plan::{closed_edges, frame_box, frame_loop, frame_point, meets, near_loo
 pub use rows::{RowSpan, plan_rows, plan_rows_zoned};
 pub use spans::{chain_ids, clean_ends, row_crossings, row_spans, row_zone};
 
+use crate::{Loop2, Region2, Vec2};
+
 /// A field edge this near the plate's edge lies on it (mm): the gap a loop may have and still
 /// close.
 pub const ON_EDGE: f64 = 1e-4;
