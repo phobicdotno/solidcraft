@@ -1895,7 +1895,7 @@ fn shown_solid(s: &Session, b: &solidcraft_doc::ModelBody) -> bool {
 /// are components inside it) works on the bodies of the components inside it whose geometry is
 /// in its own frame, as an import places it: a profile sketched on such a part's face meets the
 /// part where it is shown (#3223).
-fn active_scope<'a>(s: &Session, st: &'a solidcraft_doc::ModelState) -> Vec<&'a solidcraft_doc::ModelBody> {
+pub(super) fn active_scope<'a>(s: &Session, st: &'a solidcraft_doc::ModelState) -> Vec<&'a solidcraft_doc::ModelBody> {
     let active = s.active_component;
     // A component's envelope stands in for its parts in checks only: it is never worked on.
     let own: Vec<_> = st.bodies.iter().filter(|b| !b.envelope && s.doc.model_body_component(b) == active).collect();

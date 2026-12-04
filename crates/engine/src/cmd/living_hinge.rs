@@ -131,33 +131,23 @@ fn living_hinge(s: &mut Session, p: &Value) -> Result<Value> {
 /// outline meets the area, read from the model as it stands before the new feature. Only the
 /// bodies the feature may work on are candidates: those `participants` names (`*` every body),
 /// else the active component's own, else, when it has none (an assembly's root), those of the
-/// components inside it. Every decision is a kernel call; this only counts the answers. None or
-/// several are refused.
+/// components inside it whose geometry is in its frame (`active_scope`, as other features use).
+/// Every decision is a kernel call; this only counts the answers. None or several are refused.
 fn resolve_plate(s: &Session, p: &Value, sketch: u64, profiles: &ProfileSel, cmd: &str) -> Result<Vec<String>> {
     let participants = string_list(cmd, p, "participants")?;
     let st = s.model.state();
     let Some(ss) = st.sketch(sketch) else { return Ok(Vec::new()) };
     let regions = solidcraft_sketch::merge_regions(&solidcraft_doc::select_profiles(ss, profiles).map_err(|e| bad(cmd, e.to_string()))?);
     let field: Vec<Loop2> = regions.iter().flat_map(|r| r.loops().cloned()).collect();
-    let every = participants.iter().any(|n| n == "*");
-    let every_within = participants.is_empty() && s.cut_takes_every_body(&st);
-    let eligible = |b: &solidcraft_doc::ModelBody| {
-        if b.envelope {
-            return false;
-        }
-        let comp = s.doc.model_body_component(b);
-        if every {
-            true
-        } else if !participants.is_empty() {
-            participants.contains(&b.name)
-        } else if every_within {
-            s.doc.component_within(comp, s.active_component)
-        } else {
-            comp == s.active_component
-        }
+    let candidates: Vec<&solidcraft_doc::ModelBody> = if participants.iter().any(|n| n == "*") {
+        st.bodies.iter().filter(|b| !b.envelope).collect()
+    } else if !participants.is_empty() {
+        st.bodies.iter().filter(|b| !b.envelope && participants.contains(&b.name)).collect()
+    } else {
+        super::features::active_scope(s, &st)
     };
     let mut found = Vec::new();
-    for b in st.bodies.iter().filter(|b| eligible(b)) {
+    for b in candidates {
         // A body the plate reader cannot take (a mesh) is no plate.
         let Ok(outline) = solidcraft_kernel::living_hinge::plate_outline(&b.body, &ss.plane) else { continue };
         for face in outline.faces.iter().filter(|f| f.in_plane) {

@@ -76,7 +76,7 @@ pub fn along_longer_side(loops: &[Loop2]) -> Option<bool> {
             (lo[i], hi[i]) = (lo[i].min(l), hi[i].max(h));
         }
     }
-    (lo[0] <= hi[0]).then(|| hi[1] - lo[1] > hi[0] - lo[0])
+    (lo[0] <= hi[0]).then_some(hi[1] - lo[1] > hi[0] - lo[0])
 }
 
 /// [`along_longer_side`] of record loops (the app's), converted field for field.
