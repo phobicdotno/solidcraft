@@ -1468,10 +1468,11 @@ fn clearing_the_living_hinge_anchor_drops_the_stored_one() {
         .unwrap();
     let mut d = for_feature(&h.app, feature, None).unwrap();
     let commands = apply_commands(&h.app, &d).unwrap();
-    assert!(commands[0].1.get("anchor").is_some(), "untouched: the stored anchor stays: {commands:?}");
+    assert_eq!(commands[0].0, "timeline.redefine");
+    assert!(commands[0].1["params"].get("anchor").is_some(), "untouched: the stored anchor stays: {commands:?}");
     crate::dialogs::clear_input(&mut d, 2);
     let commands = apply_commands(&h.app, &d).unwrap();
-    assert!(commands[0].1.get("anchor").is_none(), "{commands:?}");
+    assert!(commands[0].1["params"].get("anchor").is_none(), "{commands:?}");
 }
 
 /// The anchor takes a construction point as well as a vertex: the command gets its point; a
