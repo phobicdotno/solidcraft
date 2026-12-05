@@ -1,10 +1,10 @@
 //! Slice for Laser / CNC: a body cut into flat parts for sheet stock and those parts packed onto
-//! sheets, through the fabrication crate's recipe ([`solidcraft_features_fabrication::ops::fab`]).
+//! sheets, through the fabrication crate's recipe ([`solidcraft_feature_fabrication::ops::fab`]).
 //! Nothing here computes geometry; every call into solidcore runs under [`crate::guard`].
 
-use solidcraft_features_fabrication::ops::fab as ops_fab;
-use solidcraft_features_fabrication::ops::fab::Sheet;
-pub use solidcraft_features_fabrication::ops::fab::{
+use solidcraft_feature_fabrication::ops::fab as ops_fab;
+use solidcraft_feature_fabrication::ops::fab::Sheet;
+pub use solidcraft_feature_fabrication::ops::fab::{
     Axis, DEFAULT_KERF, DEFAULT_SETTINGS, DEFAULT_SHEETS, DEFAULT_TOOL_DIAMETER, FabResult, FabSettings, FlatError, Frame, Loose, MAX_DOWELS,
     MAX_SLICES, Machine, PartKind, Shape, SheetSettings, Style, Warning,
 };

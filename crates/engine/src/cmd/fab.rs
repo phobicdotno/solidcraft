@@ -5,7 +5,7 @@
 //!
 //! An analysis and an export: neither command changes the design. The parts follow the body: run
 //! again after a change and they are cut from the changed body. The geometry is the fabrication
-//! crate's (`solidcraft_features_fabrication::ops::fab` through `solidcraft_kernel::fab`); this
+//! crate's (`solidcraft_feature_fabrication::ops::fab` through `solidcraft_kernel::fab`); this
 //! file reads the parameters, names the body, words the warnings and writes the files.
 
 use serde_json::{Map, Value, json};
