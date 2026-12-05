@@ -731,7 +731,7 @@ fn the_bend_axis_runs_along_the_areas_longer_side() {
 /// The hinge frame is the sketch frame turned by the angle about its normal, origin kept.
 #[test]
 fn the_hinge_frame_is_the_sketch_frame_turned() {
-    use solidcore_record::{Plane, Vec3};
+    use cad_values::{Plane, Vec3};
     let p = Plane { origin: Vec3::new(1.0, 2.0, 3.0), x: Vec3::new(1.0, 0.0, 0.0), y: Vec3::new(0.0, 1.0, 0.0) };
     let q = turned_frame(&p, std::f64::consts::FRAC_PI_2);
     assert_eq!((q.origin.x, q.origin.y, q.origin.z), (1.0, 2.0, 3.0));

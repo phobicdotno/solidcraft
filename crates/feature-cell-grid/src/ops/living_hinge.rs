@@ -7,15 +7,10 @@
 
 use crate::living_hinge as kernel;
 use crate::living_hinge::NearEdge;
-use solidcore::prism::{read, sheet};
-use solidcore_convert as convert;
-use solidcore_record::living_hinge::{HingeSlot, LivingHingePlan, LivingHingeSpec};
-use solidcore_record::{Loop2, Plane, Region2, Vec2};
+use crate::living_hinge::data::{HingeSlot, LivingHingePlan, LivingHingeSpec};
+use cad_values::{Loop2, Plane, Region2, Vec2};
 
-use solidcore_ops::boolean::BooleanOp;
-use solidcore_ops::prism::planar_regions_boolean;
-use solidcore_ops::session::{Answer, read_body};
-use solidcore_ops::{Body, Error};
+use solidcraft_kernel::{BoolOp, Body, KernelError, planar_regions_boolean};
 
 pub use crate::living_hinge::{LivingHingeError, MAX_SLOTS, MIN_SIZE};
 
@@ -31,7 +26,7 @@ fn frame_loops(loops: &[Loop2], angle: f64, field: bool) -> Result<Vec<Vec<NearE
     loops
         .iter()
         .map(|lp| {
-            kernel::frame_loop(&convert::loop2(lp), angle).ok_or_else(|| {
+            kernel::frame_loop(lp, angle).ok_or_else(|| {
                 let why = "a curve of it cannot be followed by chords".to_owned();
                 if field { LivingHingeError::Field(why) } else { LivingHingeError::Plate(why) }
             })
@@ -75,7 +70,7 @@ pub fn meets(field: &[Loop2], plate: &[Loop2]) -> bool {
 /// The region of `slot` in the hinge frame: a stadium `slot_width` wide around its centre line.
 #[must_use]
 pub fn slot_region(slot: &HingeSlot, slot_width: f64) -> Region2 {
-    convert::record_region2(&kernel::slot_region(&kernel::convert::slot(slot), slot_width))
+    kernel::slot_region(&kernel::convert::slot(slot), slot_width)
 }
 
 /// One flat face of a plate parallel to the sketch plane (design 6.1).
@@ -107,44 +102,30 @@ pub struct PlateOutline {
     pub tolerance: f64,
 }
 
-struct Read(sheet::ParallelFaces, f64);
-
-impl Answer for Read {}
-
 /// The outline of the plate `body` seen along `plane`'s normal (design 6.1): its flat faces
-/// parallel to the plane read exactly ([`sheet::parallel_faces`]), and the union of those facing
-/// along the normal ([`planar_regions_boolean`], no boolean for one face). A face is `in_plane`
-/// when its level is within the read tolerance of 0.
+/// parallel to the plane as the kernel reads them ([`solidcraft_kernel::parallel_faces`]), and the
+/// union of those facing along the normal ([`planar_regions_boolean`], no boolean for one face). A
+/// face is `in_plane` when its level is within the read tolerance of 0.
 ///
 /// # Errors
-/// [`Error::Empty`] for a body without size; [`Error::Unsupported`] for a face not read exactly;
-/// those of [`planar_regions_boolean`] and the session.
-pub fn plate_outline(body: &Body, plane: &Plane) -> solidcore_ops::Result<PlateOutline> {
-    let frame = convert::plane(plane);
-    let Read(read, tolerance) = read_body("plate_outline", body, |k, b| {
-        let Some(tol) = read::planar_edges_tolerance(b) else {
-            return Ok(Read(sheet::ParallelFaces::default(), 0.0));
-        };
-        Ok(Read(sheet::parallel_faces(k, b, &frame, tol)?, tol))
-    })?;
+/// [`KernelError::Invalid`] for a body without size; the kernel's for a face it cannot read and
+/// for the union.
+pub fn plate_outline(body: &Body, plane: &Plane) -> solidcraft_kernel::Result<PlateOutline> {
+    let read = solidcraft_kernel::parallel_faces(body, plane)?;
+    let tolerance = read.tolerance;
     if tolerance <= 0.0 {
-        return Err(Error::Empty);
+        return Err(KernelError::Invalid("the plate has no size".into()));
     }
     let faces: Vec<PlateFace> = read
         .faces
-        .iter()
-        .map(|f| PlateFace {
-            regions: f.regions.iter().map(convert::record_region2).collect(),
-            level: f.level,
-            up: f.up,
-            in_plane: f.level.abs() <= tolerance,
-        })
+        .into_iter()
+        .map(|f| PlateFace { in_plane: f.level.abs() <= tolerance, regions: f.regions, level: f.level, up: f.up })
         .collect();
     let mut regions: Option<Vec<Region2>> = None;
     for f in faces.iter().filter(|f| f.up) {
         regions = Some(match regions {
             None => f.regions.clone(),
-            Some(acc) => planar_regions_boolean(&acc, &f.regions, BooleanOp::Union, tolerance)?,
+            Some(acc) => planar_regions_boolean(&acc, &f.regions, BoolOp::Union, tolerance)?,
         });
     }
     Ok(PlateOutline { regions: regions.unwrap_or_default(), faces, walls: read.walls, other: read.other, tolerance })
@@ -153,8 +134,8 @@ pub fn plate_outline(body: &Body, plane: &Plane) -> solidcore_ops::Result<PlateO
 #[cfg(test)]
 mod tests {
     use super::*;
-    use solidcore_record::Seg2;
-    use solidcore_record::living_hinge::{HingeClip, SlotKind};
+    use cad_values::{Seg2, Vec3};
+    use crate::living_hinge::data::{HingeClip, SlotKind};
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
         let p = [Vec2 { x: x0, y: y0 }, Vec2 { x: x1, y: y0 }, Vec2 { x: x1, y: y1 }, Vec2 { x: x0, y: y1 }];
@@ -253,7 +234,7 @@ mod tests {
 
     #[test]
     fn plate_outline_of_a_plain_plate_is_its_top() {
-        let plate = solidcore_ops::make_box([0.0, 0.0, -2.0], [40.0, 20.0, 2.0]).unwrap();
+        let plate = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -2.0), Vec3::new(40.0, 20.0, 0.0)).unwrap();
         let o = plate_outline(&plate, &Plane::XY).unwrap();
         assert_eq!(o.faces.len(), 2);
         assert_eq!((o.walls, o.other), (4, 0));
@@ -268,9 +249,9 @@ mod tests {
 
     #[test]
     fn plate_outline_of_a_recessed_plate_fills_the_recess() {
-        let plate = solidcore_ops::make_box([0.0, 0.0, -2.0], [40.0, 20.0, 2.0]).unwrap();
-        let pocket = solidcore_ops::make_box([10.0, 5.0, -1.0], [20.0, 10.0, 2.0]).unwrap();
-        let body = solidcore_ops::boolean::boolean(plate, pocket, BooleanOp::Subtract).unwrap().unwrap();
+        let plate = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -2.0), Vec3::new(40.0, 20.0, 0.0)).unwrap();
+        let pocket = solidcraft_kernel::box_solid(Vec3::new(10.0, 5.0, -1.0), Vec3::new(30.0, 15.0, 1.0)).unwrap();
+        let body = solidcraft_kernel::boolean(&plate, &pocket, BoolOp::Subtract).unwrap().unwrap();
         let o = plate_outline(&body, &Plane::XY).unwrap();
         let up: Vec<_> = o.faces.iter().filter(|f| f.up).collect();
         assert_eq!(up.len(), 2, "the top and the recess floor");
@@ -285,7 +266,7 @@ mod tests {
 
     #[test]
     fn plate_outline_of_a_body_seen_edge_on_has_no_up_face() {
-        let plate = solidcore_ops::make_box([0.0, 0.0, -2.0], [40.0, 20.0, 2.0]).unwrap();
+        let plate = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -2.0), Vec3::new(40.0, 20.0, 0.0)).unwrap();
         let o = plate_outline(&plate, &Plane::XZ).unwrap();
         assert_eq!(o.faces.iter().filter(|f| f.up).count(), 1);
         assert_eq!(o.regions.len(), 1);

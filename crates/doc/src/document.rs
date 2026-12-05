@@ -425,8 +425,8 @@ fn default_cell_clip() -> solidcraft_feature_cell_grid::data::Clip {
 /// The smallest slot length, bridge, row spacing and slot width of a living hinge, in mm.
 pub const LIVING_HINGE_MIN_SIZE: f64 = solidcraft_kernel::services::living_hinge::MIN_SIZE;
 
-fn default_hinge_clip() -> solidcraft_kernel::living_hinge::HingeClip {
-    solidcraft_kernel::living_hinge::HingeClip::RunOut
+fn default_hinge_clip() -> solidcraft_feature_cell_grid::living_hinge::route::HingeClip {
+    solidcraft_feature_cell_grid::living_hinge::route::HingeClip::RunOut
 }
 
 /// A plate of a Tab and Slot feature: its body, and the point that picked it, when one did.
@@ -2566,7 +2566,7 @@ pub enum FeatureKind {
         anchor: Option<PointExpr>,
         /// Slots the edges cross.
         #[serde(default = "default_hinge_clip")]
-        clip: solidcraft_kernel::living_hinge::HingeClip,
+        clip: solidcraft_feature_cell_grid::living_hinge::route::HingeClip,
         /// The least material between a slot's end and an edge (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[walk(length = "Margin")]

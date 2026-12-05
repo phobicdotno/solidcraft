@@ -1,19 +1,18 @@
 //! Living hinge calls (a kerf-bending pattern of staggered slots over a sketch area in a flat
-//! plate): the planner and the plate's outline ([`solidcraft_features_cell_grid::ops::living_hinge`]), each
-//! inside [`guard`], with its refusals as [`KernelError::Invalid`]. Computes nothing itself.
+//! plate): the planner ([`crate::ops::living_hinge`]) and the plate's outline, each inside the
+//! kernel's guard, with its refusals as [`KernelError::Invalid`]. Computes nothing itself.
 
-use solidcore_record::living_hinge::HingeSlot;
-use solidcore_record::{Plane, Region2};
-use solidcraft_features_cell_grid::living_hinge as hinge;
-use solidcraft_features_cell_grid::ops::living_hinge as ops;
+use crate::living_hinge as hinge;
+use crate::living_hinge::data::HingeSlot;
+use crate::ops::living_hinge as ops;
+use cad_values::{Plane, Region2};
 
-pub use solidcore_record::living_hinge::{HingeClip, LivingHingePlan, LivingHingeSpec, SlotKind};
-pub use solidcore_record::{Loop2, Vec2, Vec3};
+pub use crate::living_hinge::data::{HingeClip, LivingHingePlan, LivingHingeSpec, SlotKind};
+pub use cad_values::{Loop2, Vec2, Vec3};
 
-pub use solidcraft_features_cell_grid::ops::living_hinge::{MAX_SLOTS, PlateFace, PlateOutline};
+pub use crate::ops::living_hinge::{MAX_SLOTS, PlateFace, PlateOutline};
 
-use crate::body::Body;
-use crate::{KernelError, Result, guard};
+use solidcraft_kernel::{Body, KernelError, Result, guard};
 
 /// What the guard and the messages name.
 const WHAT: &str = "living hinge";
@@ -51,7 +50,7 @@ pub fn meets(field: &[Loop2], plate: &[Loop2]) -> Result<bool> {
 /// # Errors
 /// [`KernelError::Internal`] for a kernel panic.
 pub fn along_longer_side(loops: &[Loop2]) -> Result<Option<bool>> {
-    guard(WHAT, || Ok(hinge::along_longer_side_of(loops)))
+    guard(WHAT, || Ok(hinge::along_longer_side(loops)))
 }
 
 /// The hinge frame of the sketch plane `plane` with the slots along `angle` (radians from the
@@ -84,14 +83,9 @@ pub fn plate_outline(body: &Body, plane: &Plane) -> Result<PlateOutline> {
     if body.is_mesh() {
         return Err(KernelError::Invalid(format!("{WHAT}: the plate is a mesh body, not a solid")));
     }
-    let taken = body.ops_body().ok_or_else(|| KernelError::Failed(format!("{WHAT}: the kernel could not take the plate")))?;
-    guard(WHAT, || {
-        ops::plate_outline(&taken.0, plane).map_err(|e| match e {
-            solidcore_ops::Error::Empty => KernelError::Invalid(format!("{WHAT}: the plate has no size")),
-            solidcore_ops::Error::Unsupported(m) => KernelError::Invalid(format!("{WHAT}: the plate: {m}")),
-            solidcore_ops::Error::Internal(m) => KernelError::Internal(format!("{WHAT}: {m}")),
-            e => KernelError::Failed(format!("{WHAT}: the plate: {e}")),
-        })
+    ops::plate_outline(body, plane).map_err(|e| match e {
+        KernelError::Invalid(m) => KernelError::Invalid(format!("{WHAT}: the plate: {m}")),
+        e => e,
     })
 }
 
@@ -99,7 +93,7 @@ pub fn plate_outline(body: &Body, plane: &Plane) -> Result<PlateOutline> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
-    use solidcore_record::{Seg2, Vec3};
+    use cad_values::Seg2;
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
         let c = [Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)];
@@ -134,7 +128,7 @@ mod tests {
 
     #[test]
     fn a_box_plate_outline_is_its_top() {
-        let b = crate::box_solid(Vec3::new(0.0, 0.0, -2.0), Vec3::new(40.0, 20.0, 0.0)).unwrap();
+        let b = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -2.0), Vec3::new(40.0, 20.0, 0.0)).unwrap();
         let o = plate_outline(&b, &Plane::XY).unwrap();
         assert_eq!((o.walls, o.other, o.faces.len(), o.regions.len()), (4, 0, 2, 1));
         assert_eq!(o.faces.iter().filter(|f| f.up && f.in_plane).count(), 1);

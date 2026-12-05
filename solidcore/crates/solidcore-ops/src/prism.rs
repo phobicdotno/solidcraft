@@ -1315,6 +1315,65 @@ pub fn bridge_walls(
     Ok(out.0)
 }
 
+/// A planar face of a body parallel to a plane, as [`parallel_faces`] reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParallelFace {
+    /// The face's regions in the plane's coordinates, outer loops counter-clockwise, holes
+    /// clockwise, in canonical order.
+    pub regions: Vec<Region2>,
+    /// The face's level along the plane's normal (0 in the plane).
+    pub level: f64,
+    /// Whether the face's outward normal is the plane's normal.
+    pub up: bool,
+}
+
+/// A body's faces seen along a plane's normal, as [`parallel_faces`] reads them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParallelFaces {
+    /// The planar faces parallel to the plane, in the body's face order.
+    pub faces: Vec<ParallelFace>,
+    /// Faces along the normal (walls).
+    pub walls: usize,
+    /// The other faces (a chamfer, a rounded edge): counted, not read.
+    pub other: usize,
+    /// The tolerance the faces were read to (mm): the body's edges'; 0 for a body without
+    /// planar edges, when nothing was read.
+    pub tolerance: f64,
+}
+
+impl Answer for ParallelFaces {}
+
+/// The faces of `body` seen along `plane`'s normal ([`sheet::parallel_faces`]): every planar face
+/// parallel to the plane read exactly as regions of the plane, with its level along the normal
+/// and whether its outward normal is the plane's, and the counts of walls and other faces. Read to
+/// the body's edge tolerance ([`read::planar_edges_tolerance`]). Nothing is changed.
+///
+/// # Errors
+/// The kernel's refusal for a parallel face not read exactly; those of the session.
+pub fn parallel_faces(body: &Body, plane: &Plane) -> Result<ParallelFaces> {
+    let frame = convert::plane(plane);
+    read_body("parallel_faces", body, |k, b| {
+        let Some(tolerance) = read::planar_edges_tolerance(b) else {
+            return Ok(ParallelFaces::default());
+        };
+        let read = sheet::parallel_faces(k, b, &frame, tolerance)?;
+        Ok(ParallelFaces {
+            faces: read
+                .faces
+                .iter()
+                .map(|f| ParallelFace {
+                    regions: f.regions.iter().map(convert::record_region2).collect(),
+                    level: f.level,
+                    up: f.up,
+                })
+                .collect(),
+            walls: read.walls,
+            other: read.other,
+            tolerance,
+        })
+    })
+}
+
 /// A planar face of a body lying in a plane, as [`planar_faces_on`] reads it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanarFaceOn {

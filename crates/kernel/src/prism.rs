@@ -76,6 +76,16 @@ pub fn planar_faces_on(body: &Body, plane: &Plane, tolerance: f64) -> Result<Vec
     })
 }
 
+/// `body`'s faces seen along `plane`'s normal: its planar faces parallel to the plane as regions
+/// in the plane's coordinates, each with its level along the normal and whether it faces along
+/// it, and the counts of walls and other faces. solidcore's
+/// ([`solidcore_ops::prism::parallel_faces`]).
+pub fn parallel_faces(body: &Body, plane: &Plane) -> Result<solidcore_ops::prism::ParallelFaces> {
+    let form = body.ops_body_result("parallel faces", || KernelError::Invalid("parallel faces need an exact body".into()))?;
+    let (ops, _) = &*form;
+    crate::guard("parallel faces", || solidcore_ops::prism::parallel_faces(ops, plane).map_err(|e| plane_read_error("parallel faces", e)))
+}
+
 /// `body`'s section by `plane` as closed regions in the plane's coordinates, loops joined within
 /// `tolerance`. solidcore's ([`solidcore_ops::prism::plane_section_regions`]).
 pub fn plane_section_regions(body: &Body, plane: &Plane, tolerance: f64) -> Result<Vec<Region2>> {
@@ -176,7 +186,7 @@ pub fn bridge_walls(left: &Seg2, right: &Seg2, up: Vec2, below: f64) -> Result<s
     })
 }
 
-pub use solidcore_ops::prism::{BridgedWalls, ChannelFill, Contour, FillFailure, FillNote, FillOptions, FillRefusal, FillSide};
+pub use solidcore_ops::prism::{BridgedWalls, ChannelFill, Contour, FillFailure, FillNote, FillOptions, FillRefusal, FillSide, ParallelFace, ParallelFaces};
 
 /// Each loop closed within ten times `tol` and within the segment budget, each segment finite
 /// and of some length (a line's ends apart, an arc of a positive radius turning at most once).

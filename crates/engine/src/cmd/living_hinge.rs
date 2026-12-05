@@ -6,7 +6,7 @@
 use serde_json::Value;
 use solidcraft_doc::expr::Kind;
 use solidcraft_doc::{BodyName, Expr, FeatureKind, MAX_CUT_SLOTS, ProfileSel, SketchId};
-use solidcraft_kernel::living_hinge::{HingeClip, Loop2};
+use solidcraft_feature_cell_grid::living_hinge::route::{HingeClip, Loop2};
 
 use super::CommandSpec;
 use super::features::{add_feature, check_expr, default_extrude_profiles, feature_sketch, point_param, profiles};
@@ -149,10 +149,10 @@ fn resolve_plate(s: &Session, p: &Value, sketch: u64, profiles: &ProfileSel, cmd
     let mut found = Vec::new();
     for b in candidates {
         // A body the plate reader cannot take (a mesh) is no plate.
-        let Ok(outline) = solidcraft_kernel::living_hinge::plate_outline(&b.body, &ss.plane) else { continue };
+        let Ok(outline) = solidcraft_feature_cell_grid::living_hinge::route::plate_outline(&b.body, &ss.plane) else { continue };
         for face in outline.faces.iter().filter(|f| f.in_plane) {
             let loops: Vec<Loop2> = face.regions.iter().flat_map(|r| r.loops().cloned()).collect();
-            if solidcraft_kernel::living_hinge::meets(&field, &loops).map_err(|e| bad(cmd, e.to_string()))? {
+            if solidcraft_feature_cell_grid::living_hinge::route::meets(&field, &loops).map_err(|e| bad(cmd, e.to_string()))? {
                 found.push(b.name.clone());
                 break;
             }
@@ -180,7 +180,7 @@ fn longer_side_angle(s: &Session, sketch: u64, profiles: &ProfileSel, cmd: &str)
     let Some(ss) = st.sketch(sketch) else { return Ok(None) };
     let regions = solidcraft_sketch::merge_regions(&solidcraft_doc::select_profiles(ss, profiles).map_err(|e| bad(cmd, e.to_string()))?);
     let outer: Vec<Loop2> = regions.iter().map(|r| r.outer.clone()).collect();
-    let along_y = solidcraft_kernel::living_hinge::along_longer_side(&outer).map_err(|e| bad(cmd, e.to_string()))?;
+    let along_y = solidcraft_feature_cell_grid::living_hinge::route::along_longer_side(&outer).map_err(|e| bad(cmd, e.to_string()))?;
     Ok((along_y == Some(true)).then(|| Expr::new("90 deg")))
 }
 

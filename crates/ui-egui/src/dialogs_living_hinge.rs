@@ -9,7 +9,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 use solidcraft_engine::{Sel, doc::FeatureKind};
-use solidcraft_kernel::living_hinge::HingeClip;
+use solidcraft_feature_cell_grid::living_hinge::route::HingeClip;
 
 const CMD: &str = "solid.living_hinge";
 /// The clip choices, in the order of the Clip row.
@@ -97,7 +97,7 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
 /// is picked, or no body or more than one qualifies.
 fn plate_under(app: &SolveApp, inputs: &[SelInput]) -> Option<String> {
     use solidcraft_engine::geom::prelude::*;
-    use solidcraft_kernel::living_hinge::{Vec2, Vec3};
+    use solidcraft_feature_cell_grid::living_hinge::route::{Vec2, Vec3};
     let ps = crate::selection::items(inputs, 0).profiles();
     let sketch = ps.first()?.0;
     let st = crate::open_meshing::session_world(&app.session);
@@ -150,7 +150,7 @@ fn axis_from_area(app: &SolveApp, inputs: &[SelInput]) -> Option<usize> {
     let st = crate::open_meshing::session_world(&app.session);
     let ss = st.sketch(sketch)?;
     let outer: Vec<_> = ps.iter().filter(|p| p.0 == sketch).filter_map(|p| ss.profiles.get(p.1)).map(|p| p.region.outer.clone()).collect();
-    solidcraft_kernel::living_hinge::along_longer_side(&outer).ok().flatten().map(usize::from)
+    solidcraft_feature_cell_grid::living_hinge::route::along_longer_side(&outer).ok().flatten().map(usize::from)
 }
 
 /// Once the area is picked and the Bend axis is untouched, set it along the area's longer side
@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn living_hinge_anchor_takes_the_origin_and_snap_points() {
         use crate::viewport::Hit;
-        use solidcraft_kernel::living_hinge::Vec3;
+        use solidcraft_feature_cell_grid::living_hinge::route::Vec3;
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| {
             s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));

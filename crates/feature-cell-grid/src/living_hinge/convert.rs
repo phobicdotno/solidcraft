@@ -2,7 +2,7 @@
 //! the kernel, the plan comes back (`crate::living_hinge`).
 
 use crate::living_hinge as k;
-use solidcore_record::living_hinge::{HingeClip, HingeSlot, LivingHingePlan, LivingHingeSpec, SlotKind};
+use crate::living_hinge::data::{HingeClip, HingeSlot, LivingHingePlan, LivingHingeSpec, SlotKind};
 
 /// A record clip as the kernel's.
 #[must_use]
