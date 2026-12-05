@@ -4,7 +4,8 @@ use crate::{
     SolveApp,
     dialogs::Kind,
     selection::{BODIES, ORIGIN, PROFILES, SNAP_POINTS, SelInput, SelectionExt as _, VERTICES},
-    ui_kit::{BackingTooltipExt as _, choice_row, expr_row},
+    dialogs::tool_body::{ToolBody, render},
+    tool_form::{Content, Field, Report},
 };
 use serde_json::{Map, Value, json};
 use solidcraft_engine::{Sel, doc::FeatureKind};
@@ -91,13 +92,6 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
     })
 }
 
-/// A row with its tooltip, the message `tip`.
-fn tipped<R>(ui: &mut egui::Ui, tip: &str, row: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let row = ui.scope(row);
-    row.response.backing_on_hover_text(solidcraft_ui_text::tr(tip));
-    row.inner
-}
-
 /// The one body under the picked area, seen along the sketch's normal: the body whose box,
 /// projected on the sketch plane, holds a point inside each picked profile. None when no profile
 /// is picked, or no body or more than one qualifies.
@@ -171,49 +165,44 @@ fn preset_axis(app: &SolveApp, h: &mut LivingHinge, inputs: &[SelInput]) {
     }
 }
 
-pub fn rows(app: &SolveApp, ui: &mut egui::Ui, h: &mut LivingHinge, inputs: &mut [SelInput]) -> bool {
+pub fn rows(app: &SolveApp, host: &mut impl ToolBody, h: &mut LivingHinge, inputs: &mut [SelInput]) -> bool {
     prefill_plate(app, h, inputs);
     preset_axis(app, h, inputs);
     let axis = h.axis;
-    choice_row(
-        ui,
-        "ui.living_hinge.bend_axis",
-        "living_hinge_axis",
-        &mut h.axis,
-        &["ui.living_hinge.along_x", "ui.living_hinge.along_y", "ui.living_hinge.at_angle"],
+    render(
+        host,
+        [Field::choice(
+            "living_hinge_axis",
+            "ui.living_hinge.bend_axis",
+            &mut h.axis,
+            &["ui.living_hinge.along_x", "ui.living_hinge.along_y", "ui.living_hinge.at_angle"],
+        )],
     );
     h.axis_set |= h.axis != axis;
-    let mut enter = false;
+    let mut fields = Vec::new();
     if h.axis == 2 {
-        enter |= expr_row(ui, "ui.angle", &mut h.angle);
+        fields.push(Field::expr("living_hinge_angle", "ui.angle", &mut h.angle, ""));
     }
-    enter |= expr_row(ui, "ui.living_hinge.slot_length", &mut h.slot_length);
-    enter |= tipped(ui, "ui.living_hinge.bridge_tip", |ui| expr_row(ui, "ui.living_hinge.bridge", &mut h.bridge));
-    enter |= tipped(ui, "ui.living_hinge.row_spacing_tip", |ui| expr_row(ui, "ui.living_hinge.row_spacing", &mut h.row_spacing));
-    enter |= tipped(ui, "ui.living_hinge.slot_width_tip", |ui| expr_row(ui, "ui.living_hinge.slot_width", &mut h.slot_width));
-    tipped(ui, "ui.living_hinge.clip_tip", |ui| {
-        choice_row(
-            ui,
-            "ui.living_hinge.clip",
+    fields.extend([
+        Field::expr("living_hinge_slot_length", "ui.living_hinge.slot_length", &mut h.slot_length, ""),
+        Field::expr("living_hinge_bridge", "ui.living_hinge.bridge", &mut h.bridge, "").with_help(tr!("ui.living_hinge.bridge_tip")),
+        Field::expr("living_hinge_row_spacing", "ui.living_hinge.row_spacing", &mut h.row_spacing, "").with_help(tr!("ui.living_hinge.row_spacing_tip")),
+        Field::expr("living_hinge_slot_width", "ui.living_hinge.slot_width", &mut h.slot_width, "").with_help(tr!("ui.living_hinge.slot_width_tip")),
+        Field::choice(
             "living_hinge_clip",
+            "ui.living_hinge.clip",
             &mut h.clip,
             &["ui.living_hinge.run_out", "ui.living_hinge.shorten", "ui.living_hinge.whole"],
         )
-    });
-    enter |= tipped(ui, "ui.living_hinge.margin_tip", |ui| expr_row(ui, "ui.living_hinge.margin", &mut h.margin));
+        .with_help(tr!("ui.living_hinge.clip_tip")),
+        Field::expr("living_hinge_margin", "ui.living_hinge.margin", &mut h.margin, "").with_help(tr!("ui.living_hinge.margin_tip")),
+    ]);
+    let enter = render(host, fields);
     if let Some(reply) = &app.preview.report {
-        let lines = report_lines(&app.session.doc, reply);
-        for (i, line) in lines.iter().enumerate() {
-            let r = ui.label(line);
-            if i == 2 {
-                let outline = reply.get("outline_length_mm").and_then(Value::as_f64).unwrap_or(0.0);
-                let outline = crate::length_input::shown(&app.session.doc, outline);
-                r.backing_on_hover_text(solidcraft_ui_text::locale().format("ui.living_hinge.report_cut_tip", &[("outline", &outline)]));
-            }
-        }
+        let lines: Vec<Report> = report_lines(&app.session.doc, reply).into_iter().map(|(id, text)| Report::line(id, text)).collect();
+        render(host, [Field::content("living_hinge_report", Content::Report(&lines))]);
         if let Some(slow) = slow_warning(reply) {
-            let t = solidcraft_theme::Tokens::get();
-            ui.add(egui::Label::new(egui::RichText::new(slow).color(t.warning).size(t.font_small)).wrap());
+            render(host, [Field::warning("living_hinge_slow", &slow)]);
         }
     }
     enter
@@ -221,9 +210,12 @@ pub fn rows(app: &SolveApp, ui: &mut egui::Ui, h: &mut LivingHinge, inputs: &mut
 
 /// The report lines under the fields (design 13.4), from a preview's reply: counts, the cut
 /// length and the band's width, lengths in the design's unit.
-fn report_lines(doc: &solidcraft_engine::doc::Document, reply: &Value) -> Vec<String> {
+fn report_lines(doc: &solidcraft_engine::doc::Document, reply: &Value) -> Vec<(&'static str, String)> {
     let l = solidcraft_ui_text::locale();
-    report_args(doc, reply).iter().map(|(id, args)| l.format(id, &args.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>())).collect()
+    report_args(doc, reply)
+        .into_iter()
+        .map(|(id, args)| (id, l.format(id, &args.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>())))
+        .collect()
 }
 
 /// The slow warning under the report lines (design 13.4): a hinge of more than
@@ -406,7 +398,7 @@ mod tests {
     fn living_hinge_report_says_one_slot_and_one_row() {
         crate::i18n::install();
         let s = Session::default();
-        let line = |slots: u64, rows: u64| report_lines(&s.doc, &json!({"slots": slots, "rows": rows}))[0].clone();
+        let line = |slots: u64, rows: u64| report_lines(&s.doc, &json!({"slots": slots, "rows": rows}))[0].1.clone();
         assert_eq!(line(1, 1), "1 slot in 1 row");
         assert_eq!(line(2, 1), "2 slots in 1 row");
         assert_eq!(line(0, 0), "0 slots in 0 rows");
