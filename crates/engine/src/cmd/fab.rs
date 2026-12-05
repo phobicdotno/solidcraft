@@ -5,11 +5,11 @@
 //!
 //! An analysis and an export: neither command changes the design. The parts follow the body: run
 //! again after a change and they are cut from the changed body. The geometry is the fabrication
-//! crate's (`solidcraft_feature_fabrication::ops::fab` through `solidcraft_kernel::fab`); this
+//! crate's (`solidcraft_feature_fabrication::slice_body`); this
 //! file reads the parameters, names the body, words the warnings and writes the files.
 
 use serde_json::{Map, Value, json};
-use solidcraft_kernel::fab::{self as kfab, FabResult, FabSettings, FlatError, Machine, SheetSettings, Warning};
+use solidcraft_feature_fabrication::slice_body::{self as kfab, FabResult, FabSettings, FlatError, Machine, SheetSettings, Warning};
 
 use super::CommandSpec;
 use crate::params::bad;

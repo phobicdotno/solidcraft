@@ -292,7 +292,7 @@ fn a_part_bigger_than_the_sheet_is_named() {
 
 #[test]
 fn a_section_that_does_not_close_fails_naming_the_plane_and_the_gap() {
-    use solidcraft_kernel::fab::{Axis, FlatError};
+    use solidcraft_feature_fabrication::slice_body::{Axis, FlatError};
     let (_, ss) = super::settings(&Default::default());
     let e = super::refusal("fab.slice", &FlatError::OpenSection { axis: Axis::Z, at: 12.5, gap: 0.25 }, None, &ss);
     assert!(matches!(e, crate::EngineError::Other(_)), "{e}");
@@ -447,14 +447,14 @@ fn largest(sizes: &[(f64, f64)]) -> (f64, f64) {
 fn the_slicing_settings_reach_the_kernel_with_their_defaults() {
     let p: crate::schema::fab::FabSettingsParams = serde_json::from_value(json!({"style": "rod"})).unwrap();
     let (fs, ss) = super::settings(&p);
-    assert_eq!(fs.axis, solidcraft_kernel::fab::Axis::X);
+    assert_eq!(fs.axis, solidcraft_feature_fabrication::slice_body::Axis::X);
     assert_eq!(fs.thickness, 3.0);
     assert_eq!(ss.width, 600.0);
-    assert_eq!(ss.machine, solidcraft_kernel::fab::Machine::Laser { kerf: 0.15 });
+    assert_eq!(ss.machine, solidcraft_feature_fabrication::slice_body::Machine::Laser { kerf: 0.15 });
     let p: crate::schema::fab::FabSettingsParams = serde_json::from_value(json!({"machine": "cnc"})).unwrap();
     let (fs, ss) = super::settings(&p);
-    assert_eq!(fs.axis, solidcraft_kernel::fab::Axis::Z);
-    assert_eq!(ss.machine, solidcraft_kernel::fab::Machine::Router { tool_diameter: 3.175 });
+    assert_eq!(fs.axis, solidcraft_feature_fabrication::slice_body::Axis::Z);
+    assert_eq!(ss.machine, solidcraft_feature_fabrication::slice_body::Machine::Router { tool_diameter: 3.175 });
 }
 
 /// The words the params text gives as a default: after `default` in the clause that starts with
@@ -467,10 +467,10 @@ fn documented_default(start: &str) -> String {
 }
 
 /// Each default the params text states is the one a slicing starts from: the recipe's, through
-/// `solidcraft_kernel::fab`, and for the axis the one `settings` picks for the style.
+/// `solidcraft_feature_fabrication::slice_body`, and for the axis the one `settings` picks for the style.
 #[test]
 fn the_params_text_states_the_recipes_defaults() {
-    use solidcraft_kernel::fab::{DEFAULT_KERF, DEFAULT_SETTINGS as D, DEFAULT_SHEETS as S, DEFAULT_TOOL_DIAMETER};
+    use solidcraft_feature_fabrication::slice_body::{DEFAULT_KERF, DEFAULT_SETTINGS as D, DEFAULT_SHEETS as S, DEFAULT_TOOL_DIAMETER};
     for (start, value) in [
         ("thickness?", D.thickness.to_string()),
         ("play?", D.play.to_string()),

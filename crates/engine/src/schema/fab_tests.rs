@@ -114,10 +114,10 @@ fn slicings_and_exports_reply_with_their_schemas() {
 }
 
 /// Each setting's description gives the default a slicing starts from: the recipe's, through
-/// `solidcraft_kernel::fab`.
+/// `solidcraft_feature_fabrication::slice_body`.
 #[test]
 fn the_documented_defaults_are_the_recipes() {
-    use solidcraft_kernel::fab::{DEFAULT_KERF, DEFAULT_SETTINGS as D, DEFAULT_SHEETS as S, DEFAULT_TOOL_DIAMETER};
+    use solidcraft_feature_fabrication::slice_body::{DEFAULT_KERF, DEFAULT_SETTINGS as D, DEFAULT_SHEETS as S, DEFAULT_TOOL_DIAMETER};
     let schema = input_schema_for::<FabSliceParams>();
     for (key, value) in [
         ("thickness", D.thickness.to_string()),

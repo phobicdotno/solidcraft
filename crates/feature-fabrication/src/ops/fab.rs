@@ -6,9 +6,9 @@
 //! ([`slice::make`]), then each part finished and every part packed ([`finish::layout`]). It
 //! computes no geometric quantity.
 //!
-//! Each call answers twice: the outer [`Result`] fails when the session or the kernel does, the
-//! inner one when the slicing itself refuses (a setting out of range, nothing to cut, a part that
-//! fits on no sheet), with the [`FlatError`] that says which.
+//! Each call answers with the [`FlatError`] that says why the slicing refuses (a setting out of
+//! range, nothing to cut, a part that fits on no sheet, a section the kernel fails);
+//! [`crate::slice_body`] wraps it in the kernel's guard.
 //!
 //! The settings a slicing starts from are chosen here ([`DEFAULT_SETTINGS`], [`DEFAULT_SHEETS`]
 //! and the machines' [`DEFAULT_KERF`] and [`DEFAULT_TOOL_DIAMETER`]); the kernel holds none.
@@ -19,9 +19,7 @@ pub use crate::flat::finish::{Machine, Sheet, SheetSettings};
 pub use crate::flat::slice::{Axis, FabResult, FabSettings, Frame, Loose, MAX_DOWELS, MAX_SLICES, PartKind, Style, Warning};
 pub use crate::flat::{FlatError, Shape};
 
-use solidcore_ops::body::Body;
-use solidcore_ops::session::{Answer, with_body};
-use solidcore_ops::{Error, Result};
+use solidcraft_kernel::Body;
 
 /// The slicing settings a slicing starts from: stacked layers along Z from 3 mm sheet.
 pub const DEFAULT_SETTINGS: FabSettings = FabSettings {
@@ -61,31 +59,14 @@ pub const DEFAULT_SHEETS: SheetSettings = SheetSettings {
     label_height: 5.0,
 };
 
-/// A slicing or its refusal, as a kernel call answers inside the session.
-struct Out<T>(std::result::Result<T, FlatError>);
-
-impl<T> Answer for Out<T> {
-    fn refusal(&self) -> Option<Error> {
-        // ops' `Error` cannot name `FlatError` (solidcore-ops is below the feature crates), so the
-        // session records a refused slicing as ops' own refusal; the caller gets the FlatError
-        // itself in the inner result.
-        self.0.as_ref().err().map(|_| Error::Refused { operation: "fab_slice", reason: "the slicing refused its input" })
-    }
-}
-
-/// `body` cut into flat parts as `settings` say. `body` is unchanged.
+/// `body` cut into flat parts as `settings` say: the body sectioned through the kernel's
+/// facade ([`section::BrepSection`]), then the build style. `body` is unchanged.
 ///
 /// # Errors
-/// The session's and the kernel's (outer); the slicing's refusal (inner).
-pub fn slice_body(body: &Body, settings: &FabSettings) -> Result<std::result::Result<FabResult, FlatError>> {
-    let out = with_body("fab_slice_body", body, |k, b| {
-        let mut model = match section::BrepSection::new(k, b, settings.chord) {
-            Ok(m) => m,
-            Err(e) => return Ok(Out(Err(e))),
-        };
-        Ok(Out(slice::make(&mut model, settings)))
-    })?;
-    Ok(out.0)
+/// The slicing's refusal, also for a section the kernel fails.
+pub fn slice_body(body: &Body, settings: &FabSettings) -> std::result::Result<FabResult, FlatError> {
+    let mut model = section::BrepSection::new(body, settings.chord)?;
+    slice::make(&mut model, settings)
 }
 
 /// A triangle mesh cut into flat parts as `settings` say: `positions` (mm) and `triangles`
@@ -96,12 +77,9 @@ pub fn slice_body(body: &Body, settings: &FabSettings) -> Result<std::result::Re
 /// # Errors
 /// None of its own (outer, the same shape as [`slice_body`]); the slicing's refusal (inner),
 /// also for a point that is not a number or a mesh that is too big.
-pub fn slice_mesh(positions: &[[f64; 3]], triangles: &[[u32; 3]], settings: &FabSettings) -> Result<std::result::Result<FabResult, FlatError>> {
-    let mut model = match mesh_section::MeshSection::new(positions, triangles, settings.chord, settings.mesh_gap) {
-        Ok(m) => m,
-        Err(e) => return Ok(Err(e)),
-    };
-    Ok(slice::make(&mut model, settings))
+pub fn slice_mesh(positions: &[[f64; 3]], triangles: &[[u32; 3]], settings: &FabSettings) -> std::result::Result<FabResult, FlatError> {
+    let mut model = mesh_section::MeshSection::new(positions, triangles, settings.chord, settings.mesh_gap)?;
+    slice::make(&mut model, settings)
 }
 
 /// The parts of `result` finished for the machine of `sheets` and packed onto sheets.
