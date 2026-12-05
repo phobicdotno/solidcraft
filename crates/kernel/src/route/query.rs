@@ -190,6 +190,22 @@ impl FaceSurface {
     }
 }
 
+/// Whether face `face` of `record` has a NURBS form that turns its normal against the face's own
+/// (a shell's side is then read `forward != turns`). `Some(false)` without a form; `None` where
+/// the form does not evaluate or the record has no such face.
+#[must_use]
+pub fn face_form_turns(record: &Brep, face: usize) -> Option<bool> {
+    kernel().face_form_turns(record.faces.get(face)?)
+}
+
+/// The whole-turn cylinder wall, outside or bore, that is face `face` of `body` (a cell grid on a
+/// wall, #23010). A mesh body, a face that is not such a wall and a face index out of range are
+/// [`crate::KernelError::Invalid`] with the kernel's words.
+pub fn cylinder_wall(body: &crate::Body, face: usize) -> crate::Result<crate::cell_grid_wall::CylinderWall> {
+    body.require_brep("a cell grid on a wall")?;
+    kernel().cylinder_wall(body.record(), face).map_err(|e| crate::KernelError::Invalid(e.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

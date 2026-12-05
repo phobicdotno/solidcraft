@@ -1,7 +1,6 @@
-//! A cell grid on a cylinder wall as data: the wall as the kernel measured it, how deep the cells
-//! go, and the plan the kernel returns (`solidcore::cell_grid::plan_wall`): each cell is an
-//! annular sector, a [`SectorMaster`] revolved once and placed many times. Plain data: the
-//! unrolling, the closure round the wall and the placement are the kernel's.
+//! A cylinder wall as data: a whole-turn cylinder wall of a body as the kernel measured it, for
+//! a cell grid on a wall (`solidcraft_feature_cell_grid`, #23010). Plain data: reading the wall
+//! off a B-rep is the kernel's (`solidcore::query::cylinder_wall`).
 
 /// A whole-turn cylinder wall of a body, outside or bore. Lengths along the axis are measured
 /// from `axis_point`; the unrolled wall has x as arc length from `x_dir` along `tangent` and y
@@ -34,59 +33,4 @@ pub struct CylinderWall {
     pub open_hi: bool,
     /// The body's length tolerance.
     pub tol: f64,
-}
-
-/// How deep the cells go into the wall.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum WallDepth {
-    /// Through to the facing surface.
-    Through,
-    /// This far in from the picked wall.
-    Blind(f64),
-}
-
-/// One cutter shape: the section `[r_in, r_out] × [z0, z1]` in a plane through the axis,
-/// revolved about the plane's y axis by `sweep`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SectorMaster {
-    /// The section plane's origin, on the axis.
-    pub plane_origin: [f64; 3],
-    /// The section plane's x axis (radial).
-    pub plane_x: [f64; 3],
-    /// The section plane's y axis (the wall's axis).
-    pub plane_y: [f64; 3],
-    /// The section's low corner `(r_in, z0)`.
-    pub section_lo: [f64; 2],
-    /// The section's high corner `(r_out, z1)`.
-    pub section_hi: [f64; 2],
-    /// The angle revolved, in radians.
-    pub sweep: f64,
-}
-
-/// One cell: a master moved into place.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WallSector {
-    /// Index into [`WallCellPlan::masters`].
-    pub master: u32,
-    /// Row-major placement of the master.
-    pub placement: [[f64; 4]; 4],
-    /// The cell's lattice index along the wall.
-    pub i: i64,
-    /// The cell's lattice index along the axis.
-    pub j: i64,
-}
-
-/// The cells of a cell grid on a cylinder wall.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct WallCellPlan {
-    /// The distinct cutter shapes.
-    pub masters: Vec<SectorMaster>,
-    /// The cells.
-    pub sectors: Vec<WallSector>,
-    /// How many cells go round the wall.
-    pub round: u32,
-    /// The cells' area on the unrolled wall.
-    pub open_area: f64,
-    /// What the user should know about the plan.
-    pub warnings: Vec<String>,
 }

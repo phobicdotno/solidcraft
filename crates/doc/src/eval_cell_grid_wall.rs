@@ -1,13 +1,16 @@
 //! A cell grid on a cylinder wall (#23010): the cells are planned by solidcore on the unrolled
-//! wall (`solidcraft_kernel::plan_wall_cell_grid`), each cell is an annular sector, a master
+//! wall (`solidcraft_feature_cell_grid::route::plan_wall_cell_grid`), each cell is an annular sector, a master
 //! revolved once and moved into place, and the sectors, apart from each other by the web, are one
 //! tool: the wall's body is cut once, not once per cell. Only square cells cut into the wall are
 //! built yet: raised cells, a `direction`, a field sketch and sketched cells are refused.
 
 use std::collections::BTreeMap;
 
+use solidcore_record::{Loop2, Plane, Region2, Vec2, Vec3};
+use solidcraft_feature_cell_grid::data::CellGridSpec;
+use solidcraft_feature_cell_grid::route as cell_grid;
+use solidcraft_feature_cell_grid::{SectorMaster, WallDepth};
 use solidcraft_geom::prelude::*;
-use solidcraft_kernel::cell_grid_wall::{CellGridSpec, Loop2, Plane, Region2, SectorMaster, Vec2, Vec3, WallDepth};
 use solidcraft_kernel::{self as kernel, Body};
 
 use crate::eval::cell_grid::{MAX_CUT_CELLS, SLOW_CUT_CELLS};
@@ -98,7 +101,7 @@ pub(crate) fn wall_tools(
     if st.surface_sheets.iter().any(|sheet| sheet.body == mb.name) {
         return Err(DocError::Invalid("not supported yet: a cell grid cannot cut sheet metal; use sheet.perforate".into()));
     }
-    let wall = kernel::cylinder_wall(&mb.body, face_index).map_err(refused)?;
+    let wall = cell_grid::cylinder_wall(&mb.body, face_index).map_err(refused)?;
     let defaults = kernel::default_cell_grid();
     let sides = match sides {
         Some(e) => {
@@ -151,14 +154,14 @@ pub(crate) fn wall_tools(
     // The anchor is a point of the body's space, unrolled onto the wall; without one, the
     // kernel's anchor keeps the wall's seam in the middle of a web.
     spec.anchor = match anchor {
-        Some(p) => kernel::unroll_wall_point(&wall, point(vals, p)?).map_err(refused)?,
-        None => kernel::default_wall_anchor(&wall, &spec).map_err(refused)?,
+        Some(p) => cell_grid::unroll_wall_point(&wall, point(vals, p)?).map_err(refused)?,
+        None => cell_grid::default_wall_anchor(&wall, &spec).map_err(refused)?,
     };
     let depth = match depth {
         Some(e) if !*through_all => Some(val(vals, e, Kind::Length)?),
         _ => None,
     };
-    let plan = kernel::plan_wall_cell_grid(&wall, &spec, wall_depth(depth)?).map_err(refused)?;
+    let plan = cell_grid::plan_wall_cell_grid(&wall, &spec, wall_depth(depth)?).map_err(refused)?;
     if plan.sectors.is_empty() {
         return Err(DocError::Invalid("no cell fits on the wall: use smaller cells, a thinner web or `clip: free`".into()));
     }

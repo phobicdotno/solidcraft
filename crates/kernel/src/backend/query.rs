@@ -83,6 +83,10 @@ impl Queries for Solidcore {
         query.ray(o, d, accept, reach)
     }
 
+    fn cylinder_wall(&self, record: &Brep, face: usize) -> Result<solidcore_record::cell_grid_wall::CylinderWall, QueryRefused> {
+        solidcore_ops::cylinder_wall::cylinder_wall(record, face).map_err(QueryRefused)
+    }
+
     fn face_form_turns(&self, face: &solidcore_record::brep::Face) -> Option<bool> {
         solidcore_ops::label::form_turns(face)
     }
