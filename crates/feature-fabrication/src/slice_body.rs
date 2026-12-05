@@ -22,14 +22,10 @@ use solidcraft_kernel::{Body, KernelError, Result, guard};
 /// panic in the kernel.
 pub fn slice_body(body: &Body, settings: &FabSettings) -> Result<std::result::Result<FabResult, FlatError>> {
     if let Some((points, triangles)) = body.packed_triangle_mesh() {
-        return guard("slice for laser / CNC", || {
-            Ok(ops_fab::slice_mesh(&points, triangles, settings))
-        });
+        return guard("slice for laser / CNC", || Ok(ops_fab::slice_mesh(&points, triangles, settings)));
     }
     body.require_brep("Slice for Laser / CNC")?;
-    guard("slice for laser / CNC", || {
-        Ok(ops_fab::slice_body(body, settings))
-    })
+    guard("slice for laser / CNC", || Ok(ops_fab::slice_body(body, settings)))
 }
 
 /// The parts of `result` finished for the machine of `sheets` and packed onto sheets: the outer

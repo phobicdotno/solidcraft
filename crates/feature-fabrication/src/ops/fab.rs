@@ -106,17 +106,18 @@ pub fn part_size(shape: &Shape) -> Option<[f64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use solidcraft_math::Vec3;
 
     /// A ball of radius 50 on the XY plane, cut by the recipe in every style, finished for both
     /// machines and packed: the parts are those the kernel makes, the body is untouched.
     #[test]
     fn a_ball_is_sliced_finished_and_packed_in_every_style() {
-        let ball = solidcore_ops::body::make_sphere([0.0, 0.0, 50.0], 50.0).unwrap();
-        let volume = ball.volume(1e-6).unwrap();
+        let ball = solidcraft_kernel::sphere(Vec3::new(0.0, 0.0, 50.0), 50.0).unwrap();
+        let volume = ball.volume_at(1e-6).unwrap();
         for style in [Style::Stacked, Style::Rod, Style::Base, Style::Back, Style::Waffle] {
             let axis = if style == Style::Stacked { Axis::Z } else { Axis::X };
             let s = FabSettings { style, axis, thickness: 5.0, count: 5, ..DEFAULT_SETTINGS };
-            let res = slice_body(&ball, &s).unwrap().unwrap();
+            let res = slice_body(&ball, &s).unwrap();
             let slices = res.parts.iter().filter(|p| p.kind == PartKind::Slice).count();
             assert_eq!(
                 slices,
@@ -140,16 +141,16 @@ mod tests {
                 assert_eq!(placed as u64, res.count(), "{style:?} {machine:?}");
             }
         }
-        assert!((ball.volume(1e-6).unwrap() - volume).abs() < 1e-9 * volume);
+        assert!((ball.volume_at(1e-6).unwrap() - volume).abs() < 1e-9 * volume);
     }
 
     #[test]
     fn a_bad_setting_is_the_slicings_refusal_not_the_sessions() {
-        let ball = solidcore_ops::body::make_sphere([0.0, 0.0, 0.0], 10.0).unwrap();
+        let ball = solidcraft_kernel::sphere(Vec3::ZERO, 10.0).unwrap();
         let s = FabSettings { thickness: -1.0, ..DEFAULT_SETTINGS };
-        assert!(matches!(slice_body(&ball, &s).unwrap().unwrap_err(), FlatError::Setting { name: "thickness", .. }));
+        assert!(matches!(slice_body(&ball, &s).unwrap_err(), FlatError::Setting { name: "thickness", .. }));
         let s = FabSettings { chord: 0.0, ..DEFAULT_SETTINGS };
-        assert!(matches!(slice_body(&ball, &s).unwrap(), Err(FlatError::Setting { .. })));
+        assert!(matches!(slice_body(&ball, &s), Err(FlatError::Setting { .. })));
     }
 
     /// A box 80 mm tall cut into 6 mm layers: 13 layers cover 78 mm and the slicing says so; a
@@ -157,8 +158,8 @@ mod tests {
     #[test]
     fn a_stack_that_leaves_part_of_the_body_out_warns_by_how_much() {
         let s = FabSettings { thickness: 6.0, dowels: 0, ..DEFAULT_SETTINGS };
-        let tall = solidcore_ops::body::make_box([0.0, 0.0, 0.0], [200.0, 120.0, 80.0]).unwrap();
-        let res = slice_body(&tall, &s).unwrap().unwrap();
+        let tall = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(200.0, 120.0, 80.0)).unwrap();
+        let res = slice_body(&tall, &s).unwrap();
         assert_eq!(res.parts.len(), 13);
         let left_out: Vec<_> = res
             .warnings
@@ -172,8 +173,8 @@ mod tests {
         let (axis, layers, covered, length) = left_out[0];
         assert_eq!((axis, layers), (Axis::Z, 13));
         assert!((covered - 78.0).abs() < 1e-9 && (length - 80.0).abs() < 1e-6);
-        let whole = solidcore_ops::body::make_box([0.0, 0.0, 0.0], [200.0, 120.0, 78.0]).unwrap();
-        let res = slice_body(&whole, &s).unwrap().unwrap();
+        let whole = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(200.0, 120.0, 78.0)).unwrap();
+        let res = slice_body(&whole, &s).unwrap();
         assert_eq!(res.parts.len(), 13);
         assert!(!res.warnings.iter().any(|w| matches!(w, Warning::NotCovered { .. })), "{:?}", res.warnings);
     }
@@ -193,14 +194,14 @@ mod tests {
     #[test]
     fn a_mesh_box_is_sliced_like_the_brep_box() {
         let (o, size) = ([0.0, 0.0, 0.0], [200.0, 120.0, 80.0]);
-        let body = solidcore_ops::body::make_box(o, size).unwrap();
+        let body = solidcraft_kernel::box_solid(Vec3::from(o), Vec3::from(o) + Vec3::from(size)).unwrap();
         let (p, mut t) = box_mesh(o, size);
         for s in [
             FabSettings { thickness: 6.0, dowels: 0, ..DEFAULT_SETTINGS },
             FabSettings { style: Style::Waffle, axis: Axis::X, thickness: 5.0, count: 4, ..DEFAULT_SETTINGS },
         ] {
-            let brep = slice_body(&body, &s).unwrap().unwrap();
-            let mesh = slice_mesh(&p, &t, &s).unwrap().unwrap();
+            let brep = slice_body(&body, &s).unwrap();
+            let mesh = slice_mesh(&p, &t, &s).unwrap();
             assert_eq!(mesh.parts.len(), brep.parts.len(), "{:?}", s.style);
             for (m, b) in mesh.parts.iter().zip(&brep.parts) {
                 assert_eq!((&m.name, m.kind), (&b.name, b.kind));
@@ -212,11 +213,11 @@ mod tests {
         }
         t.push([0, 2, 1]);
         let s = FabSettings { thickness: 6.0, dowels: 0, ..DEFAULT_SETTINGS };
-        let res = slice_mesh(&p, &t, &s).unwrap().unwrap();
+        let res = slice_mesh(&p, &t, &s).unwrap();
         assert_eq!(res.parts.len(), 13);
         assert!(matches!(res.warnings.first(), Some(Warning::MeshRepaired { duplicates: 1, .. })), "{:?}", res.warnings);
         assert!(res.warnings.iter().any(|w| matches!(w, Warning::NotCovered { .. })), "{:?}", res.warnings);
         let bad = FabSettings { mesh_gap: Some(-1.0), ..s };
-        assert!(matches!(slice_mesh(&p, &t, &bad).unwrap(), Err(FlatError::Setting { name: "mesh_gap", .. })));
+        assert!(matches!(slice_mesh(&p, &t, &bad), Err(FlatError::Setting { name: "mesh_gap", .. })));
     }
 }

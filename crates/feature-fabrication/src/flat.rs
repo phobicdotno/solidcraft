@@ -15,13 +15,11 @@
 //! - [`font`]: single-stroke lettering for those labels;
 //! - [`nest`]: parts packed onto sheets.
 //!
-//! Regions here are polygons, not the exact lines-arcs-Béziers regions of [`solidcore::prism`]: each
+//! Regions here are polygons, not the kernel's exact lines-arcs-Béziers regions: each
 //! part of a sliced model takes many booleans and offsets (slots, tabs, dowel holes, kerf, label
 //! room), some of them offsets that overlap themselves and need non-zero winding, and a polygon
 //! engine (iOverlay, MIT OR Apache-2.0) does that work far more cheaply than the kernel's exact
-//! profile offset
-//! ([`create_offset_profile`](solidcore::primitive::api_primitives::create_offset_profile)) and exact
-//! 2D boolean ([`boolean_2d`](solidcore::boolean::api_brep::boolean_2d)). Section outlines are made
+//! profile offset and exact 2D boolean. Section outlines are made
 //! from the exact section curves and stay within the caller's chord tolerance of the exact
 //! section.
 //!

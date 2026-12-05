@@ -13,9 +13,9 @@
 //! Deviations: none (no upstream counterpart). No recursion.
 
 use super::{P2, Vec3};
+use crate::dogbone::{self, Options, Skip};
 use crate::{Refused, Result};
 use solidcraft_math::prelude::*;
-use crate::dogbone::{self, Options, Skip};
 
 const OP: &str = "flat::relief";
 

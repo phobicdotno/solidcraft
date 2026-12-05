@@ -1145,15 +1145,13 @@ mod tests {
 
     #[test]
     fn mesh_section_cube_equals_brep_cube() {
-        use crate::flat::api_primitives::create_box;
         use crate::flat::section::BrepSection;
         use crate::flat::slice::{Style, make};
-        use crate::flat::{Kernel, Point3};
+        use solidcraft_math::Vec3;
         let (p, t) = cube(20.0);
         let mut m = MeshSection::new(&p, &t, 0.01, None).unwrap();
-        let mut k = Kernel::default();
-        let mut b = create_box(&mut k, Point3::new(-10.0, -10.0, -10.0), 20.0, 20.0, 20.0).unwrap();
-        let mut brep = BrepSection::new(&k, &mut b, 0.01).unwrap();
+        let b = solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, -10.0), Vec3::new(10.0, 10.0, 10.0)).unwrap();
+        let mut brep = BrepSection::new(&b, 0.01).unwrap();
         for axis in [Axis::X, Axis::Y, Axis::Z] {
             for at in PLANES {
                 let got = m.section(axis, at).unwrap();
@@ -1626,7 +1624,7 @@ mod tests {
         }
     }
 
-    /// Run with `cargo test --release -p solidcore --lib -- --ignored mesh_slice_speed`.
+    /// Run with `cargo test --release -p solidcraft-feature-fabrication --lib -- --ignored mesh_slice_speed`.
     #[test]
     #[ignore = "timing; release builds only"]
     fn mesh_slice_speed() {

@@ -1224,9 +1224,8 @@ mod tests {
         assert_eq!(MIN_AREA_LIMIT, format!("0 to {MAX_AREA} mm²"));
         assert_eq!(LOOSE_AREA_LIMIT, format!("more than 0 and at most {MAX_AREA} mm²"));
     }
-    use crate::flat::api_primitives::create_sphere;
     use crate::flat::section::BrepSection;
-    use crate::flat::{Kernel, Point3};
+    use solidcraft_math::Vec3;
     use std::f64::consts::{PI, TAU};
 
     // ---- analytic models ----------------------------------------------------------------
@@ -2269,9 +2268,8 @@ mod tests {
 
     #[test]
     fn the_kernel_sphere_slices_in_every_style() {
-        let mut k = Kernel::default();
-        let mut b = create_sphere(&mut k, Point3::new(0.0, 0.0, 30.0), 30.0).unwrap();
-        let mut model = BrepSection::new(&k, &mut b, 0.01).unwrap();
+        let b = solidcraft_kernel::sphere(Vec3::new(0.0, 0.0, 30.0), 30.0).unwrap();
+        let mut model = BrepSection::new(&b, 0.01).unwrap();
         let cases = [
             (Style::Stacked, Axis::Z, 0),
             (Style::Rod, Axis::X, 0),
