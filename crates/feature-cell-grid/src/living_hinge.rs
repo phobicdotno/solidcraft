@@ -40,6 +40,25 @@ pub(crate) mod spans;
 #[cfg(test)]
 mod tests;
 
+/// The float functions the hinge maths names, as std's (main's cell grid calls std directly).
+pub(crate) mod det {
+    pub fn sin(x: f64) -> f64 {
+        x.sin()
+    }
+    pub fn cos(x: f64) -> f64 {
+        x.cos()
+    }
+    pub fn sin_cos(x: f64) -> (f64, f64) {
+        x.sin_cos()
+    }
+    pub fn atan2(y: f64, x: f64) -> f64 {
+        y.atan2(x)
+    }
+    pub fn hypot(a: f64, b: f64) -> f64 {
+        a.hypot(b)
+    }
+}
+
 pub use crate::{MAX_CELLS as MAX_SLOTS, MAX_COORD, MIN_SIZE};
 pub use near::{NearEdge, clean_crossing, component, near_set, near_union, outside};
 pub use plan::{closed_edges, frame_box, frame_loop, frame_point, meets, near_loop, plan, slot_region};

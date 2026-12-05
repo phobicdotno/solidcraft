@@ -251,7 +251,7 @@ mod tests {
     fn plate_outline_of_a_recessed_plate_fills_the_recess() {
         let plate = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -2.0), Vec3::new(40.0, 20.0, 0.0)).unwrap();
         let pocket = solidcraft_kernel::box_solid(Vec3::new(10.0, 5.0, -1.0), Vec3::new(30.0, 15.0, 1.0)).unwrap();
-        let body = solidcraft_kernel::boolean(&plate, &pocket, BoolOp::Subtract).unwrap().unwrap();
+        let body = solidcraft_kernel::boolean(&plate, &pocket, BoolOp::Cut).unwrap().unwrap();
         let o = plate_outline(&body, &Plane::XY).unwrap();
         let up: Vec<_> = o.faces.iter().filter(|f| f.up).collect();
         assert_eq!(up.len(), 2, "the top and the recess floor");
