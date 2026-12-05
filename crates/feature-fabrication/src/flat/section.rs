@@ -1,17 +1,17 @@
 //! The section of a B-rep by a plane square to a model axis, as a polygonal [`Region`].
 //!
-//! The kernel's exact planar section curves
-//! ([`create_planar_section_curves`]) are sampled by the kernel's tessellation
-//! ([`Curve::tessellate`]), projected to the slice's `(u, v)` of [`Axis::directions`], chained
-//! end to end into closed loops, simplified and filled even-odd, so a loop inside another is a
-//! hole. Tracing, sampling and simplifying each take a share of the caller's chord tolerance,
-//! the shares adding up to all of it, so the outline stays within it of the exact section.
-//! Where two curves meet, the end of one is dropped for the start of the next when they are
-//! within the join tolerance (the chord held to 1e-3..=0.05 mm), which may add that much
-//! there: the hard bound is the chord plus the join tolerance. The kernel's curves meet far
-//! closer than that (about 1e-13 mm in the tests), so in practice the outline is within the
-//! chord. Curves whose ends do not join into closed loops leave the section incomplete, and it
-//! is refused ([`FlatError::OpenSection`]).
+//! The kernel's facade sections the body ([`solidcraft_kernel::plane_section_regions`]): its
+//! exact section curves, read as lines, arcs and free-form segments in the plane, joined end to
+//! end into closed loops within the join tolerance (the chord held to 1e-3..=0.05 mm) and its
+//! holes placed. Each loop is sampled within a share of the caller's chord tolerance
+//! ([`Loop2Geom::polyline`]), taken to the slice's `(u, v)` of [`Axis::directions`],
+//! simplified and filled even-odd, so a loop inside another is a hole. Sampling and simplifying
+//! each take a share of the chord, leaving the rest for the kernel's own tracing of the section
+//! curves, so the outline stays within it of the exact section. Where two curves meet, the
+//! kernel joins ends within the join tolerance, which may add that much there: the hard bound is
+//! the chord plus the join tolerance. The kernel's curves meet far closer than that (about
+//! 1e-13 mm in the tests), so in practice the outline is within the chord. A section whose curves
+//! do not close is refused by the kernel ([`FlatError::Section`]).
 //!
 //! A plane through a vertex of the body, or lying in one of its planar faces, has no
 //! well-defined section (a face in the plane is material on one side only; a sphere's pole
@@ -22,21 +22,19 @@
 //!
 //! Deviations: none (no upstream counterpart). No recursion.
 
-use solidcore::curve::curve::Curve;
-use solidcore::nurbs::b_spline_curve::Tessellation;
-use solidcore::query::api_queries::brep_bounding_box;
-use solidcore::topology::brep::p1 as brep1;
-use solidcore::topology::brep::planar_section::{PlanarSectionOptions, SectionOutputs, create_planar_section_curves};
-use solidcore::topology::{Brep, FaceId, vertex};
+// A feature crate reaches the kernel only through solidcraft-kernel; its plain values are
+// solidcraft-math's (docs/design/kernel-layer.md).
+use solidcraft_kernel::Body;
+use solidcraft_math::{Loop2Geom, Plane, Region2, Vec3};
 
 use super::region;
 use super::slice::{Axis, Sectioner};
-use super::{FlatError, FlatResult, Kernel, KernelResult, P2, Point3, Region, Ring, SolidError, Vec3, det};
+use super::{FlatError, FlatResult, P2, Region, Ring, det};
 
-/// The most section curves one plane may give.
+/// The most section loops (outlines and holes) one plane may give.
 pub const MAX_SECTION_CURVES: usize = 20_000;
 
-/// The most sample points one section may have, all curves together.
+/// The most sample points one section may have, all loops together.
 pub const MAX_SECTION_SAMPLES: usize = 2_000_000;
 
 /// The least and the most (mm) [`join_tolerance`] allows curve ends to be apart.
@@ -68,13 +66,12 @@ const BOUND_SLACK: f64 = VERTEX_CLEARANCE / 20.0;
 /// The smallest and largest chord tolerances (mm) a section accepts.
 pub(crate) const CHORD_RANGE: (f64, f64) = (1e-4, 10.0);
 
-// The three steps from the exact section to an outline share the chord tolerance: the kernel
-// traces the section curves within `TRACE_SHARE` of it, the samples' chords stay within
+// The steps from the exact section to an outline share the chord tolerance: the kernel traces
+// the section curves (a tenth of the chord is left for it), the samples' chords stay within
 // `SAMPLE_SHARE` of the traced curves, and simplifying keeps the outline within
-// `SIMPLIFY_SHARE` of the samples. Their errors add up, so the shares add up to 1 and the
-// outline stays within the chord of the exact section, except where curve ends are joined
+// `SIMPLIFY_SHARE` of the samples. Their errors add up, so the shares add up to at most 1 and
+// the outline stays within the chord of the exact section, except where curve ends are joined
 // (see `join_tolerance`, which is not a share).
-const TRACE_SHARE: f64 = 0.1;
 const SAMPLE_SHARE: f64 = 0.85;
 const SIMPLIFY_SHARE: f64 = 0.05;
 
@@ -87,8 +84,7 @@ fn chord_ok(chord: f64) -> bool {
 
 /// A B-rep sectioned by planes square to the model axes: the [`Sectioner`] of a real body.
 pub struct BrepSection<'a> {
-    k: &'a Kernel,
-    b: &'a mut Brep,
+    b: &'a Body,
     chord: f64,
     bounds: [f64; 6],
     /// The middle of the bounds, where each section plane's point is taken.
@@ -100,27 +96,23 @@ impl<'a> BrepSection<'a> {
     /// The sectioner of body `b`, its outlines within `chord` mm of the exact section, plus the
     /// join tolerance where section curves meet (see the module docs).
     ///
-    /// The bounds are the kernel's tight bounding box; a body without geometry has bounds that
-    /// are not finite, which [`super::slice::make`] reads as nothing to cut.
+    /// The bounds are the kernel's tight bounding box ([`Body::exact_bounds`]); a body without
+    /// geometry has bounds that are not finite, which [`super::slice::make`] reads as nothing to
+    /// cut.
     ///
     /// # Errors
     /// [`FlatError::Setting`] for a chord not finite or outside `1e-4..=10` mm; the kernel's
-    /// errors listing the vertices or computing the box.
-    pub fn new(k: &'a Kernel, b: &'a mut Brep, chord: f64) -> FlatResult<Self> {
+    /// error computing the box.
+    pub fn new(b: &'a Body, chord: f64) -> FlatResult<Self> {
         if !chord_ok(chord) {
             return Err(FlatError::Setting { name: "chord", limit: CHORD_LIMIT });
         }
-        let ext = brep_bounding_box(k, b, true)?;
-        let bounds =
-            if ext.is_defined() { [ext.min_at(0), ext.min_at(1), ext.min_at(2), ext.max_at(0), ext.max_at(1), ext.max_at(2)] } else { [f64::NAN; 6] };
-        let mut vertices = Vec::new();
-        for v in brep1::vertices(b, None)? {
-            let p = vertex::point(b, v)?;
-            vertices.push([p.x, p.y, p.z]);
-        }
+        let ext = b.exact_bounds()?;
+        let bounds = if ext.is_empty() { [f64::NAN; 6] } else { [ext.min.x, ext.min.y, ext.min.z, ext.max.x, ext.max.y, ext.max.z] };
+        let vertices = (0..b.vertex_count()).filter_map(|i| b.vertex_point(i)).map(|p| [p.x, p.y, p.z]).collect();
         let [x0, y0, z0, x1, y1, z1] = bounds;
         let centre = [(x0 + x1) / 2.0, (y0 + y1) / 2.0, (z0 + z1) / 2.0];
-        Ok(BrepSection { k, b, chord, bounds, centre, vertices })
+        Ok(BrepSection { b, chord, bounds, centre, vertices })
     }
 
     /// The plane position actually sectioned for `axis = at`: `at` moved by the first of
@@ -182,7 +174,7 @@ impl Sectioner for BrepSection<'_> {
     /// position asked for.
     fn section(&mut self, axis: Axis, at: f64) -> FlatResult<Region> {
         let plane = self.nudged(axis, at);
-        section_at(self.k, self.b, axis, plane, self.chord, self.centre).map_err(|e| match e {
+        section_at(self.b, axis, plane, self.chord, self.centre).map_err(|e| match e {
             FlatError::Section { axis, error, .. } => FlatError::Section { axis, at, error },
             FlatError::OpenSection { axis, gap, .. } => FlatError::OpenSection { axis, at, gap },
             other => other,
@@ -193,120 +185,79 @@ impl Sectioner for BrepSection<'_> {
 /// The material of body `b` on the plane `axis = at` exactly (no nudging), in the slice
 /// coordinates of [`Axis::directions`], its outlines within `chord` mm of the exact section
 /// (plus [`join_tolerance`] where curves meet). The plane's point is `centre` moved onto the
-/// plane (the body's middle, so the kernel's bounded plane sits over the body however far it is
-/// from the origin).
-///
-/// # Errors
-/// [`FlatError::Setting`] for `at` not finite or a chord out of range; [`FlatError::TooBig`]
-/// past [`MAX_SECTION_CURVES`] or [`MAX_SECTION_SAMPLES`]; [`FlatError::Section`] for the
-/// kernel's section and evaluation errors; [`FlatError::OpenSection`] for section curves that
-/// do not close into outlines.
-fn section_at(k: &Kernel, b: &mut Brep, axis: Axis, at: f64, chord: f64, centre: [f64; 3]) -> FlatResult<Region> {
-    let (curves, faces) = section_curves(k, b, axis, at, chord, centre)?;
-    let (_, u, v) = axis.directions();
-    let mut budget = MAX_SECTION_SAMPLES;
-    let mut pieces: Vec<(Ring, Option<FaceId>)> = Vec::new();
-    for (i, c) in curves.iter().enumerate() {
-        let samples = sample_curve(k, c, chord * SAMPLE_SHARE).map_err(|error| FlatError::Section { axis, at, error })?;
-        take(&mut budget, samples.points.len())?;
-        let flat: Ring = samples.points.iter().map(|p| [dot(*p, u), dot(*p, v)]).filter(|q| q.iter().all(|x| x.is_finite())).collect();
-        let flat = drop_repeats(flat);
-        if flat.len() >= 2 {
-            pieces.push((flat, faces.get(i).copied()));
-        }
-    }
-    let rings = outlines(pieces, axis, at, chord)?;
-    Ok(region::from_rings(&rings, true))
-}
-
-/// The sampled pieces of the section by the plane `axis = at` as its outlines: copies left
-/// out, chained into closed rings and simplified within `SIMPLIFY_SHARE` of `chord`.
-///
-/// # Errors
-/// [`FlatError::OpenSection`] with the gap when the pieces do not close into rings within
-/// the join tolerance: the section is incomplete.
-fn outlines(pieces: Vec<(Ring, Option<FaceId>)>, axis: Axis, at: f64, chord: f64) -> FlatResult<Vec<Ring>> {
-    let tol = join_tolerance(chord);
-    let rings = chain(dedupe(pieces, tol), tol).map_err(|gap| FlatError::OpenSection { axis, at, gap })?;
-    Ok(rings.into_iter().map(|r| region::simplify_ring(&r, chord * SIMPLIFY_SHARE)).collect())
-}
-
-/// The kernel's exact section curves of body `b` by the plane `axis = at` through `centre`
-/// moved onto the plane (see [`section_at`]), traced within `TRACE_SHARE` of `chord`, and the
-/// face each curve lies on.
+/// plane (the body's middle, so the section's plane coordinates stay small however far the body
+/// is from the origin).
 ///
 /// # Errors
 /// [`FlatError::Setting`] for `at` not finite or a kilometre or more from the origin, or a chord
-/// out of range; [`FlatError::Section`] for the kernel's errors and for a face list that is not
-/// one face per curve; [`FlatError::TooBig`] past [`MAX_SECTION_CURVES`].
-fn section_curves(k: &Kernel, b: &mut Brep, axis: Axis, at: f64, chord: f64, centre: [f64; 3]) -> FlatResult<(Vec<Curve>, Vec<FaceId>)> {
+/// out of range; [`FlatError::TooBig`] past [`MAX_SECTION_CURVES`] or [`MAX_SECTION_SAMPLES`];
+/// [`FlatError::Section`] for the kernel's section errors, a section that does not close among
+/// them.
+fn section_at(b: &Body, axis: Axis, at: f64, chord: f64, centre: [f64; 3]) -> FlatResult<Region> {
     if !(at.is_finite() && at.abs() < region::KM) {
         return Err(FlatError::Setting { name: "section position", limit: "finite and less than 1000000 mm from the origin" });
     }
     if !chord_ok(chord) {
         return Err(FlatError::Setting { name: "chord", limit: CHORD_LIMIT });
     }
-    let (n, _, _) = axis.directions();
+    let (_, u, v) = axis.directions();
     let mut point = centre;
     if let Some(p) = point.get_mut(axis.index()) {
         *p = at;
     }
-    let opts = PlanarSectionOptions {
-        approx_tol_3d: Some(chord * TRACE_SHARE),
-        outputs: SectionOutputs { curves_3d: true, faces: true, ..SectionOutputs::default() },
-        ..PlanarSectionOptions::default()
-    };
-    let made = create_planar_section_curves(k, b, Point3::new(point[0], point[1], point[2]), Vec3::new(n[0], n[1], n[2]), &opts)
-        .map_err(|error| FlatError::Section { axis, at, error })?;
-    let curves = made.curves_3d.ok_or(FlatError::Section {
-        axis,
-        at,
-        error: SolidError::PortInvariant { operation: "flat section", reason: "the kernel's section gave no list of curves" },
-    })?;
-    if curves.len() > MAX_SECTION_CURVES {
+    // u x v is the axis' normal: the plane's x and y are the slice's u and v
+    let plane = Plane { origin: Vec3::from(point), x: Vec3::from(u), y: Vec3::from(v) };
+    let regions =
+        solidcraft_kernel::plane_section_regions(b, &plane, join_tolerance(chord)).map_err(|error| FlatError::Section { axis, at, error })?;
+    let loops = regions.iter().map(|r| 1 + r.holes.len()).sum::<usize>();
+    if loops > MAX_SECTION_CURVES {
         return Err(FlatError::TooBig("section curves"));
     }
-    let faces = face_per_curve(made.faces, curves.len()).map_err(|error| FlatError::Section { axis, at, error })?;
-    Ok((curves, faces))
+    // the plane's (u, v) are the slice's less the origin's
+    let offset = [dot(point, u), dot(point, v)];
+    let rings = flatten(&regions, offset, chord)?;
+    Ok(region::from_rings(&rings, true))
 }
 
-/// The kernel's face list of a section, one face per curve.
+/// Every loop of the kernel's `regions` as a ring of the slice: sampled within `SAMPLE_SHARE` of
+/// `chord`, moved by `offset` from the plane's coordinates to the slice's, its repeats dropped
+/// and simplified within `SIMPLIFY_SHARE` of `chord`. A loop of fewer than three points
+/// encloses nothing and gives no ring.
 ///
 /// # Errors
-/// [`SolidError::PortInvariant`] for a list that is missing or not one face per curve:
-/// without the faces, [`dedupe`] cannot tell a seam's copies from two near outlines of one face.
-fn face_per_curve(faces: Option<Vec<FaceId>>, curves: usize) -> KernelResult<Vec<FaceId>> {
-    match faces {
-        Some(f) if f.len() == curves => Ok(f),
-        _ => Err(SolidError::PortInvariant { operation: "flat section", reason: "the kernel's section did not give one face per curve" }),
+/// [`FlatError::TooBig`] past [`MAX_SECTION_SAMPLES`].
+fn flatten(regions: &[Region2], offset: P2, chord: f64) -> FlatResult<Vec<Ring>> {
+    let mut budget = MAX_SECTION_SAMPLES;
+    let mut rings = Vec::new();
+    for lp in regions.iter().flat_map(|r| std::iter::once(&r.outer).chain(&r.holes)) {
+        let samples = lp.polyline(chord * SAMPLE_SHARE).into_vec();
+        take(&mut budget, samples.len())?;
+        let flat: Ring = samples.iter().map(|p| [p.x + offset[0], p.y + offset[1]]).filter(|q| q.iter().all(|x| x.is_finite())).collect();
+        let mut flat = drop_repeats(flat);
+        // the polyline leaves out its closing point; a repeat of the first is dropped too
+        if flat.len() > 1 && flat.first().zip(flat.last()).is_some_and(|(a, b)| near(*a, *b, REPEAT)) {
+            flat.pop();
+        }
+        if flat.len() >= 3 {
+            rings.push(region::simplify_ring(&flat, chord * SIMPLIFY_SHARE));
+        }
     }
+    Ok(rings)
 }
 
-fn dot(p: Point3, d: [f64; 3]) -> f64 {
-    p.x * d[0] + p.y * d[1] + p.z * d[2]
+fn dot(p: [f64; 3], d: [f64; 3]) -> f64 {
+    p[0] * d[0] + p[1] * d[1] + p[2] * d[2]
 }
 
-/// How far apart (mm) two curve ends may be and still join, and how close two polylines must
-/// be to be copies: the chord, held to `1e-3..=0.05` mm. A join drops one of the two ends, so
-/// where curves meet the outline may be off by this much on top of the chord: up to ten
-/// chords at the smallest chord (1e-4 mm), less than the chord above 0.05 mm. It is not a
-/// share of the chord: the kernel's section curves of neighbouring faces meet far closer
-/// (about 1e-13 mm in the flat and app `fab` tests), and a tolerance as tight as a share would
-/// refuse sections whose curves meet only within the kernel's tolerances, and keep both
-/// copies of a seam curve, whose middle samples lie up to about one chord apart along it.
+/// How far apart (mm) two curve ends may be and still join: the chord, held to `1e-3..=0.05`
+/// mm. A join drops one of the two ends, so where curves meet the outline may be off by this
+/// much on top of the chord: up to ten chords at the smallest chord (1e-4 mm), less than the
+/// chord above 0.05 mm. It is not a share of the chord: the kernel's section curves of
+/// neighbouring faces meet far closer (about 1e-13 mm in the flat and app `fab` tests), and a
+/// tolerance as tight as a share would refuse sections whose curves meet only within the
+/// kernel's tolerances.
 fn join_tolerance(chord: f64) -> f64 {
     chord.clamp(JOIN_RANGE.0, JOIN_RANGE.1)
-}
-
-/// The samples of a curve from its start to its end, each chord within `chord` of the curve:
-/// the kernel's tessellation with its chord height test alone (the angle test off, no least
-/// number of segments). A curve without a finite, non-empty interval is refused.
-fn sample_curve(k: &Kernel, c: &Curve, chord: f64) -> KernelResult<Tessellation> {
-    let ivl = c.natural_interval();
-    if !(ivl.min().is_finite() && ivl.max().is_finite() && ivl.max() > ivl.min()) {
-        return Err(SolidError::PortInvariant { operation: "flat section", reason: "a section curve has no finite, non-empty interval" });
-    }
-    c.tessellate(k, &ivl, chord, 0.0, 1)
 }
 
 /// Takes `n` samples from the budget.
@@ -332,99 +283,6 @@ pub(crate) fn drop_repeats(r: Ring) -> Ring {
 
 pub(crate) fn near(a: P2, b: P2, tol: f64) -> bool {
     det::hypot(a[0] - b[0], a[1] - b[1]) <= tol
-}
-
-/// How close (mm) the ends and middles of two polylines of one face must be for them to be
-/// copies (a curve on the seam of a periodic face, traced from both of its sides).
-const SAME_FACE_COPY: f64 = 1e-6;
-
-/// The polylines with copies left out: a curve on a seam may come from the faces on both of
-/// its sides. Two polylines are copies when their ends and middles meet within `tol`, in
-/// either direction, and they come from different faces (or a face is not known). Two
-/// polylines of one face are copies only within [`SAME_FACE_COPY`]: just under the top of a
-/// torus its one face gives two circles that may be closer than `tol`, and both are outlines.
-fn dedupe(pieces: Vec<(Ring, Option<FaceId>)>, tol: f64) -> Vec<Ring> {
-    // the middle is the mean of the two middle points, the same in either direction
-    let key = |r: &Ring| -> Option<(P2, P2, P2)> {
-        let (m0, m1) = (r.get((r.len() - 1) / 2)?, r.get(r.len() / 2)?);
-        let mid = [(m0[0] + m1[0]) / 2.0, (m0[1] + m1[1]) / 2.0];
-        Some((*r.first()?, mid, *r.last()?))
-    };
-    let meets = |(a, m, b): (P2, P2, P2), (c, n, d): (P2, P2, P2), tol: f64| {
-        near(m, n, tol) && ((near(a, c, tol) && near(b, d, tol)) || (near(a, d, tol) && near(b, c, tol)))
-    };
-    let mut kept: Vec<Ring> = Vec::new();
-    let mut keys: Vec<((P2, P2, P2), Option<FaceId>)> = Vec::new();
-    for (r, face) in pieces {
-        let Some((a, m, b)) = key(&r) else { continue };
-        let copy = keys.iter().any(|&(other, f)| {
-            let tol = match (face, f) {
-                (Some(x), Some(y)) if x == y => tol.min(SAME_FACE_COPY),
-                _ => tol,
-            };
-            meets((a, m, b), other, tol)
-        });
-        if !copy {
-            keys.push(((a, m, b), face));
-            kept.push(r);
-        }
-    }
-    kept
-}
-
-/// The polylines joined end to end into closed rings. A polyline that closes on itself is a
-/// ring; otherwise the nearest free end within `tol` is joined (either direction). A chain
-/// that closes with fewer than three points encloses nothing and gives no ring.
-///
-/// # Errors
-/// The gap (mm) between the ends of the first chain that does not close within `tol`.
-fn chain(mut pieces: Vec<Ring>, tol: f64) -> Result<Vec<Ring>, f64> {
-    // taken from the front so the result follows the kernel's curve order
-    pieces.reverse();
-    let mut rings: Vec<Ring> = Vec::new();
-    while let Some(mut cur) = pieces.pop() {
-        while let (Some(&start), Some(&end)) = (cur.first(), cur.last()) {
-            if cur.len() >= 3 && near(start, end, tol) {
-                break;
-            }
-            let Some((i, reversed)) = nearest_end(&pieces, end, tol) else {
-                break;
-            };
-            // taken in place: an empty piece has no ends to find and is skipped when its turn comes
-            let Some(mut next) = pieces.get_mut(i).map(std::mem::take) else {
-                break;
-            };
-            if reversed {
-                next.reverse();
-            }
-            cur.extend(next.into_iter().skip(1));
-        }
-        let (Some(&start), Some(&end)) = (cur.first(), cur.last()) else {
-            continue;
-        };
-        if !near(start, end, tol) {
-            return Err(det::hypot(start[0] - end[0], start[1] - end[1]));
-        }
-        cur.pop();
-        if cur.len() >= 3 {
-            rings.push(cur);
-        }
-    }
-    Ok(rings)
-}
-
-/// The free polyline whose start (or end, `true`) is nearest to `p`, within `tol`.
-fn nearest_end(pieces: &[Ring], p: P2, tol: f64) -> Option<(usize, bool)> {
-    let d = |q: Option<&P2>| q.map_or(f64::INFINITY, |q| det::hypot(q[0] - p[0], q[1] - p[1]));
-    let mut best: Option<(f64, usize, bool)> = None;
-    for (i, r) in pieces.iter().enumerate() {
-        for (dist, rev) in [(d(r.first()), false), (d(r.last()), true)] {
-            if dist <= tol && best.is_none_or(|b| dist < b.0) {
-                best = Some((dist, i, rev));
-            }
-        }
-    }
-    best.map(|(_, i, r)| (i, r))
 }
 
 #[cfg(test)]
