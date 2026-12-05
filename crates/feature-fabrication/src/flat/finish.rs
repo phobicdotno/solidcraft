@@ -132,7 +132,7 @@ pub const RELIEF_CHORD: f64 = 0.005;
 /// cut is over by at most [`RELIEF_CHORD`]. The largest piece is kept.
 ///
 /// # Errors
-/// [`FlatError::Kernel`] with the relief computation's [`solidcore::SolidError::InvalidInput`] for
+/// [`FlatError::Relief`] with the relief computation's [`crate::RefusedKind::InvalidInput`] for
 /// a diameter that is not positive and finite or past 2 km, and for a shape whose material has
 /// no outline of three or more points, more than a million points in a ring or a point beyond a
 /// kilometre.
@@ -518,7 +518,7 @@ mod tests {
     use super::super::region::{area, contains, ring_area, shape_area};
     use super::super::slice::{Axis, FabPart, Mark};
     use super::*;
-    use crate::flat::SolidError;
+    use crate::{Refused, RefusedKind};
 
     fn sq(x0: f64, y0: f64, x1: f64, y1: f64, ccw: bool) -> Ring {
         let mut r = vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
@@ -823,9 +823,9 @@ mod tests {
     fn a_bad_bit_or_a_shape_without_material_is_refused() {
         let s = slot_plate();
         for d in [0.0, -4.0, f64::NAN, f64::INFINITY, 5e6] {
-            assert!(matches!(relieve_corners(&s, d), Err(FlatError::Kernel(SolidError::InvalidInput { .. }))), "{d}");
+            assert!(matches!(relieve_corners(&s, d), Err(FlatError::Relief(Refused { kind: RefusedKind::InvalidInput, .. }))), "{d}");
         }
-        assert!(matches!(relieve_corners(&Shape::default(), 4.0), Err(FlatError::Kernel(SolidError::InvalidInput { .. }))));
+        assert!(matches!(relieve_corners(&Shape::default(), 4.0), Err(FlatError::Relief(Refused { kind: RefusedKind::InvalidInput, .. }))));
         // an outline with no inside corner gets nothing
         let sq_shape = solid(sq(0.0, 0.0, 10.0, 10.0, true));
         assert!(close(shape_area(&relieve_corners(&sq_shape, 3.0).unwrap()), 100.0, 1e-9));
@@ -1050,7 +1050,7 @@ mod tests {
             let routed = finish(&p, &ss);
             if v > 0.0 {
                 assert!(matches!(lasered, Err(FlatError::Setting { name: "kerf", .. })), "kerf {v}");
-                assert!(matches!(routed, Err(FlatError::Kernel(_))), "bit {v}");
+                assert!(matches!(routed, Err(FlatError::Relief(_))), "bit {v}");
             } else {
                 assert_eq!(lasered.unwrap().shape, p.shape, "kerf {v}");
                 let f = routed.unwrap();

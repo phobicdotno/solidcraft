@@ -7,12 +7,14 @@
 //! circle with the dogbone module's wedge computation, the one the reliefs along a solid's edges
 //! use; [`super::finish::relieve_corners`] cuts the circles out of the part's material.
 //!
-//! Every function checks its input and returns [`SolidError::InvalidInput`] for a number that is
+//! Every function checks its input and returns [`crate::RefusedKind::InvalidInput`] for a number that is
 //! not finite or out of range; nothing here panics on input.
 //!
 //! Deviations: none (no upstream counterpart). No recursion.
 
-use super::{KernelResult as Result, P2, SolidError, Vec3};
+use super::{P2, Vec3};
+use crate::{Refused, Result};
+use solidcraft_math::prelude::*;
 use crate::dogbone::{self, Options, Skip};
 
 const OP: &str = "flat::relief";
@@ -37,7 +39,7 @@ pub(crate) struct Relief {
 /// its neighbours. The circles come in the order of their corners.
 ///
 /// # Errors
-/// [`SolidError::InvalidInput`] for options out of range, fewer than 3 or more than
+/// [`crate::RefusedKind::InvalidInput`] for options out of range, fewer than 3 or more than
 /// [`MAX_RING`] vertices, a coordinate that is not finite or a kilometre
 /// ([`super::region::KM`], the flat module's bound) or more from the origin, a point
 /// repeated by the next (the last and the first included), or a ring that folds straight back on
@@ -62,7 +64,7 @@ pub(crate) fn ring_reliefs(ring: &[P2], options: &Options) -> Result<Vec<Relief>
 /// so `prev`, `at` and `next` are distinct.
 ///
 /// # Errors
-/// [`SolidError::InvalidInput`] where the ring folds straight back at `at`, and the wedge
+/// [`crate::RefusedKind::InvalidInput`] where the ring folds straight back at `at`, and the wedge
 /// computation's.
 fn corner(prev: P2, at: P2, next: P2, o: &Options) -> Result<Option<Relief>> {
     let a = Vec3::new(prev[0] - at[0], prev[1] - at[1], 0.0);
@@ -108,8 +110,8 @@ fn check_ring(ring: &[P2]) -> Result<()> {
     Ok(())
 }
 
-fn invalid(reason: &'static str) -> SolidError {
-    SolidError::InvalidInput { operation: OP, reason }
+fn invalid(reason: &'static str) -> Refused {
+    Refused::invalid(OP, reason)
 }
 
 #[cfg(test)]
@@ -197,9 +199,9 @@ mod tests {
         l
     }
 
-    fn refused(ring: &[P2], o: &Options) -> &'static str {
+    fn refused(ring: &[P2], o: &Options) -> String {
         match ring_reliefs(ring, o) {
-            Err(SolidError::InvalidInput { reason, .. }) => reason,
+            Err(Refused { kind: crate::RefusedKind::InvalidInput, reason, .. }) => reason,
             other => panic!("{other:?}"),
         }
     }
