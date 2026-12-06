@@ -1533,13 +1533,11 @@ pub struct ModelState {
     tab_slots: BTreeMap<u64, tab_slot::TabSlotReport>,
     /// The sources (indices into its `bodies`) each body Pattern could not copy and left out (by
     /// feature id), so the session keeps the names stored for their copies in their places
-    /// ([`crate::Feature::pattern_pins`]).
-    pattern_left_out: BTreeMap<u64, Vec<usize>>,
-    /// What each living hinge cut (by feature id), for its result.
-    living_hinges: BTreeMap<u64, living_hinge::HingeReport>,
     /// ([`crate::Feature::pattern_pins`]); for an Endplate Connector, the body-name slots it left
     /// empty ([`crate::Feature::body_name_slots_left_out`]).
     pub(crate) pattern_left_out: BTreeMap<u64, Vec<usize>>,
+    /// What each living hinge cut (by feature id), for its result.
+    living_hinges: BTreeMap<u64, living_hinge::HingeReport>,
     /// The original slots of the bodies a pattern made when individual copies were omitted.
     pattern_body_layouts: BTreeMap<u64, PatternBodyLayout>,
     /// How each Frame Member feature finished its members' ends (by feature id, #4003): each body it made with its

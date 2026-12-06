@@ -33,8 +33,8 @@ pub mod data;
 pub(crate) mod lattice;
 pub(crate) mod near;
 pub(crate) mod plan;
-pub(crate) mod rows;
 pub mod route;
+pub(crate) mod rows;
 pub(crate) mod spans;
 
 #[cfg(test)]

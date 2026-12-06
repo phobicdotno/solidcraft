@@ -172,6 +172,7 @@ pub(super) fn fields(d: &mut Dialog) -> Option<Vec<Field<'_>>> {
         | Kind::Weld { .. }
         | Kind::Dogbone { .. }
         | Kind::TabSlot { .. }
+        | Kind::LivingHinge { .. }
         | Kind::CellGrid { .. }
         | Kind::RotateMember { .. }
         | Kind::FrameTrim { .. }

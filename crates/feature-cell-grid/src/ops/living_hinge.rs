@@ -10,7 +10,7 @@ use crate::living_hinge::NearEdge;
 use crate::living_hinge::data::{HingeSlot, LivingHingePlan, LivingHingeSpec};
 use cad_values::{Loop2, Plane, Region2, Vec2};
 
-use solidcraft_kernel::{BoolOp, Body, KernelError, planar_regions_boolean};
+use solidcraft_kernel::{Body, BoolOp, KernelError, planar_regions_boolean};
 
 pub use crate::living_hinge::{LivingHingeError, MAX_SLOTS, MIN_SIZE};
 
@@ -116,11 +116,8 @@ pub fn plate_outline(body: &Body, plane: &Plane) -> solidcraft_kernel::Result<Pl
     if tolerance <= 0.0 {
         return Err(KernelError::Invalid("the plate has no size".into()));
     }
-    let faces: Vec<PlateFace> = read
-        .faces
-        .into_iter()
-        .map(|f| PlateFace { in_plane: f.level.abs() <= tolerance, regions: f.regions, level: f.level, up: f.up })
-        .collect();
+    let faces: Vec<PlateFace> =
+        read.faces.into_iter().map(|f| PlateFace { in_plane: f.level.abs() <= tolerance, regions: f.regions, level: f.level, up: f.up }).collect();
     let mut regions: Option<Vec<Region2>> = None;
     for f in faces.iter().filter(|f| f.up) {
         regions = Some(match regions {
@@ -134,8 +131,8 @@ pub fn plate_outline(body: &Body, plane: &Plane) -> solidcraft_kernel::Result<Pl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cad_values::{Seg2, Vec3};
     use crate::living_hinge::data::{HingeClip, SlotKind};
+    use cad_values::{Seg2, Vec3};
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
         let p = [Vec2 { x: x0, y: y0 }, Vec2 { x: x1, y: y0 }, Vec2 { x: x1, y: y1 }, Vec2 { x: x0, y: y1 }];

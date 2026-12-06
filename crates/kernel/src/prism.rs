@@ -186,7 +186,9 @@ pub fn bridge_walls(left: &Seg2, right: &Seg2, up: Vec2, below: f64) -> Result<s
     })
 }
 
-pub use solidcore_ops::prism::{BridgedWalls, ChannelFill, Contour, FillFailure, FillNote, FillOptions, FillRefusal, FillSide, ParallelFace, ParallelFaces};
+pub use solidcore_ops::prism::{
+    BridgedWalls, ChannelFill, Contour, FillFailure, FillNote, FillOptions, FillRefusal, FillSide, ParallelFace, ParallelFaces,
+};
 
 /// Each loop closed within ten times `tol` and within the segment budget, each segment finite
 /// and of some length (a line's ends apart, an arc of a positive radius turning at most once).

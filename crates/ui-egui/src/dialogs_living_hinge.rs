@@ -3,8 +3,8 @@
 use crate::{
     SolveApp,
     dialogs::Kind,
-    selection::{BODIES, ORIGIN, PROFILES, SNAP_POINTS, SelInput, SelectionExt as _, VERTICES},
     dialogs::tool_body::{ToolBody, render},
+    selection::{BODIES, ORIGIN, PROFILES, SNAP_POINTS, SelInput, SelectionExt as _, VERTICES},
     tool_form::{Content, Field, Report},
 };
 use serde_json::{Map, Value, json};
@@ -186,7 +186,8 @@ pub fn rows(app: &SolveApp, host: &mut impl ToolBody, h: &mut LivingHinge, input
     fields.extend([
         Field::expr("living_hinge_slot_length", "ui.living_hinge.slot_length", &mut h.slot_length, ""),
         Field::expr("living_hinge_bridge", "ui.living_hinge.bridge", &mut h.bridge, "").with_help(tr!("ui.living_hinge.bridge_tip")),
-        Field::expr("living_hinge_row_spacing", "ui.living_hinge.row_spacing", &mut h.row_spacing, "").with_help(tr!("ui.living_hinge.row_spacing_tip")),
+        Field::expr("living_hinge_row_spacing", "ui.living_hinge.row_spacing", &mut h.row_spacing, "")
+            .with_help(tr!("ui.living_hinge.row_spacing_tip")),
         Field::expr("living_hinge_slot_width", "ui.living_hinge.slot_width", &mut h.slot_width, "").with_help(tr!("ui.living_hinge.slot_width_tip")),
         Field::choice(
             "living_hinge_clip",

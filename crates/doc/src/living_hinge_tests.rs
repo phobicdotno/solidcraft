@@ -66,7 +66,11 @@ fn a_living_hinge_has_its_tags() {
 
 /// A 100 x 60 x 3 mm plate under the XY plane (its top in the plane), a sketch on XY of the
 /// rectangle from `a` to `c`, and a living hinge of `extra` fields over it: (document, hinge id).
-fn plate_and_hinge(a: solidcraft_feature_cell_grid::living_hinge::route::Vec2, c: solidcraft_feature_cell_grid::living_hinge::route::Vec2, extra: Value) -> (crate::Document, u64) {
+fn plate_and_hinge(
+    a: solidcraft_feature_cell_grid::living_hinge::route::Vec2,
+    c: solidcraft_feature_cell_grid::living_hinge::route::Vec2,
+    extra: Value,
+) -> (crate::Document, u64) {
     let mut doc = plate();
     let id = hinge_over(&mut doc, a, c, extra);
     (doc, id)
@@ -91,7 +95,12 @@ fn plate() -> crate::Document {
 
 /// A sketch on XY of the rectangle from `a` to `c` and a living hinge of `extra` fields over it,
 /// added to `doc`: the hinge's id.
-fn hinge_over(doc: &mut crate::Document, a: solidcraft_feature_cell_grid::living_hinge::route::Vec2, c: solidcraft_feature_cell_grid::living_hinge::route::Vec2, extra: Value) -> u64 {
+fn hinge_over(
+    doc: &mut crate::Document,
+    a: solidcraft_feature_cell_grid::living_hinge::route::Vec2,
+    c: solidcraft_feature_cell_grid::living_hinge::route::Vec2,
+    extra: Value,
+) -> u64 {
     use solidcraft_feature_cell_grid::living_hinge::route::Vec2;
     let mut sk = solidcraft_sketch::Sketch::new();
     let p = [a, Vec2::new(c.x, a.y), c, Vec2::new(a.x, c.y)].map(|q| sk.add_point(q, None).unwrap());
@@ -228,7 +237,8 @@ fn a_living_hinge_over_one_of_two_separate_plates_cuts_that_plate_alone() {
     let (one, one_id) = plate_and_hinge(a, c, json!({}));
     let mut one_model = crate::Model::default();
     one_model.evaluate(&one);
-    let want = one_model.results.iter().find(|r| r.id == one_id).and_then(|r| r.state.living_hinge_report(one_id)).expect("the hinge's report").clone();
+    let want =
+        one_model.results.iter().find(|r| r.id == one_id).and_then(|r| r.state.living_hinge_report(one_id)).expect("the hinge's report").clone();
 
     let mut doc = plate();
     let apart = FeatureKind::Box {

@@ -167,11 +167,8 @@ pub(crate) fn plan(inputs: &HingeInputs, plate: &[Loop2], warning: &mut Option<S
         // A hinge bends only where every row is cut through to the plate's edge (#17484): Whole and
         // Shorten leave the strip uncut where Run out would cut through it.
         let through = LivingHingeSpec { clip: HingeClip::RunOut, ..inputs.spec };
-        let run_out = hinge::plan(&inputs.field, plate, &through, inputs.angle, inputs.anchor)?
-            .slots
-            .iter()
-            .filter(|s| s.kind == SlotKind::RunOut)
-            .count();
+        let run_out =
+            hinge::plan(&inputs.field, plate, &through, inputs.angle, inputs.anchor)?.slots.iter().filter(|s| s.kind == SlotKind::RunOut).count();
         if run_out > 0 {
             append_warning(
                 warning,

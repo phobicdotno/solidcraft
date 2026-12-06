@@ -423,7 +423,7 @@ fn default_cell_clip() -> solidcraft_feature_cell_grid::data::Clip {
 }
 
 /// The smallest slot length, bridge, row spacing and slot width of a living hinge, in mm.
-pub const LIVING_HINGE_MIN_SIZE: f64 = solidcraft_kernel::services::living_hinge::MIN_SIZE;
+pub const LIVING_HINGE_MIN_SIZE: f64 = solidcraft_feature_cell_grid::ops::living_hinge::MIN_SIZE;
 
 fn default_hinge_clip() -> solidcraft_feature_cell_grid::living_hinge::route::HingeClip {
     solidcraft_feature_cell_grid::living_hinge::route::HingeClip::RunOut
@@ -2535,7 +2535,7 @@ pub enum FeatureKind {
     },
     /// A living hinge (#17484): rows of staggered slots cut through a plate inside a sketch's
     /// closed profiles (an outer loop is the area, a loop inside it a keep-out), so the plate can
-    /// bend there. The slots are planned by solidcore (`solidcraft_kernel::services::living_hinge`) and cut in one
+    /// bend there. The slots are planned by the cell-grid crate (`solidcraft_feature_cell_grid::living_hinge::route`) and cut in one
     /// boolean.
     LivingHinge {
         /// Feature id of the sketch.
