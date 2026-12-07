@@ -288,11 +288,30 @@ pub(crate) fn near(a: P2, b: P2, tol: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flat::api_primitives::{create_box, create_cylinder, create_sphere, create_torus};
-    use solidcore::curve::curve::CurveKind;
+    use solidcraft_kernel::BoolOp;
+    use solidcraft_math::{Loop2, Vec2};
     use std::f64::consts::PI;
 
     const CHORD: f64 = 0.01;
+
+    /// The box between the corners `lo` and `hi`.
+    fn cube(lo: [f64; 3], hi: [f64; 3]) -> Body {
+        solidcraft_kernel::box_solid(Vec3::from(lo), Vec3::from(hi)).unwrap()
+    }
+
+    /// The cylinder of radius `r` up the Z axis from the origin, `h` tall.
+    fn cylinder(r: f64, h: f64) -> Body {
+        solidcraft_kernel::cylinder(Vec3::ZERO, Vec3::Z, r, h).unwrap()
+    }
+
+    fn sphere(c: [f64; 3], r: f64) -> Body {
+        solidcraft_kernel::sphere(Vec3::from(c), r).unwrap()
+    }
+
+    /// The torus about the Z axis through `c`.
+    fn torus(c: [f64; 3], major: f64, minor: f64) -> Body {
+        solidcraft_kernel::torus(Vec3::from(c), major, minor).unwrap()
+    }
 
     fn close(a: f64, b: f64, tol: f64) -> bool {
         (a - b).abs() <= tol
@@ -313,9 +332,8 @@ mod tests {
 
     #[test]
     fn a_box_section_is_its_rectangle_with_exact_corners() {
-        let mut k = Kernel::default();
-        let mut b = create_box(&mut k, Point3::ZERO, 100.0, 60.0, 40.0).unwrap();
-        let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
+        let b = cube([0.0; 3], [100.0, 60.0, 40.0]);
+        let mut s = BrepSection::new(&b, CHORD).unwrap();
         let bb = s.bounds();
         for (got, want) in bb.iter().zip([0.0, 0.0, 0.0, 100.0, 60.0, 40.0]) {
             assert!(close(*got, want, 1e-6), "{bb:?}");
@@ -334,9 +352,8 @@ mod tests {
     #[test]
     fn a_box_far_from_the_origin_is_cut_where_it_is() {
         // a part placed a metre away, as parts of an assembly are: every layer is its rectangle
-        let mut k = Kernel::default();
-        let mut b = create_box(&mut k, Point3::new(13.0, -1069.0, 864.0), 10.0, 100.0, 7.0).unwrap();
-        let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
+        let b = cube([13.0, -1069.0, 864.0], [23.0, -969.0, 871.0]);
+        let mut s = BrepSection::new(&b, CHORD).unwrap();
         for z in [865.5, 867.5, 870.5] {
             let r = s.section(Axis::Z, z).unwrap();
             assert!(close(region::area(&r), 1000.0, 1e-6), "{z}: {}", region::area(&r));
@@ -347,9 +364,8 @@ mod tests {
 
     #[test]
     fn box_sections_across_x_and_y_use_the_slice_directions() {
-        let mut k = Kernel::default();
-        let mut b = create_box(&mut k, Point3::ZERO, 100.0, 60.0, 40.0).unwrap();
-        let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
+        let b = cube([0.0; 3], [100.0, 60.0, 40.0]);
+        let mut s = BrepSection::new(&b, CHORD).unwrap();
         // X slices are (y, z); Y slices are (x, z)
         bounds_near(&s.section(Axis::X, 30.0).unwrap(), [0.0, 0.0, 60.0, 40.0], 1e-6);
         bounds_near(&s.section(Axis::Y, 30.0).unwrap(), [0.0, 0.0, 100.0, 40.0], 1e-6);
@@ -357,9 +373,8 @@ mod tests {
 
     #[test]
     fn a_sphere_section_is_a_disc_within_the_chord() {
-        let mut k = Kernel::default();
-        let mut b = create_sphere(&mut k, Point3::new(0.0, 0.0, 50.0), 50.0).unwrap();
-        let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
+        let b = sphere([0.0, 0.0, 50.0], 50.0);
+        let mut s = BrepSection::new(&b, CHORD).unwrap();
         for z in [0.0, 10.0, 30.0, 45.0] {
             let rho2 = 50.0 * 50.0 - z * z;
             let r = s.section(Axis::Z, 50.0 + z).unwrap();
@@ -377,9 +392,8 @@ mod tests {
 
     #[test]
     fn a_plane_through_the_sphere_pole_is_nudged_off_it() {
-        let mut k = Kernel::default();
-        let mut b = create_sphere(&mut k, Point3::ZERO, 10.0).unwrap();
-        let s = BrepSection::new(&k, &mut b, CHORD).unwrap();
+        let b = sphere([0.0; 3], 10.0);
+        let s = BrepSection::new(&b, CHORD).unwrap();
         assert!(close(s.nudged(Axis::Z, 10.0), 10.01, 1e-12));
         assert!(close(s.nudged(Axis::Z, -10.0), -9.99, 1e-12));
         assert!(close(s.nudged(Axis::Z, 3.0), 3.0, 0.0));
@@ -398,25 +412,45 @@ mod tests {
 
     #[test]
     fn a_cylinder_across_and_along_its_axis() {
-        let mut k = Kernel::default();
-        let mut b = create_cylinder(&mut k, Point3::ZERO, 10.0, 30.0).unwrap();
-        let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
+        let b = cylinder(10.0, 30.0);
+        let mut s = BrepSection::new(&b, CHORD).unwrap();
         let disc = s.section(Axis::Z, 15.0).unwrap();
+        assert!(disc.len() == 1 && disc[0].holes.is_empty(), "{disc:?}");
         assert!(close(region::area(&disc), PI * 100.0, disc_slack(10.0)));
-        // along the axis, away from the seam: the exact 20 x 30 rectangle
+        // along the axis, away from the seam: the exact 20 x 30 rectangle, across X and Y
         let side = s.section(Axis::X, 0.0).unwrap();
         assert!(close(region::area(&side), 600.0, 1e-6), "{}", region::area(&side));
         bounds_near(&side, [-10.0, 0.0, 10.0, 30.0], 1e-6);
-        // through the seam line at y = 0: nudged by 0.01, so a hair narrower
-        let seam = s.section(Axis::Y, 0.0).unwrap();
-        assert!(close(region::area(&seam), 600.0, 1e-3), "{}", region::area(&seam));
+        let side = s.section(Axis::Y, 0.0).unwrap();
+        assert!(close(region::area(&side), 600.0, 1e-6), "{}", region::area(&side));
+    }
+
+    #[test]
+    fn a_cylinder_cut_through_its_seam_is_still_one_loop() {
+        // the plane holding the seam line, where the side face meets itself: the section of the
+        // side face has the seam on both of its sides, and the kernel gives it once, so the
+        // section is one rectangle, not a rectangle and a stray copy of its edge
+        let b = cylinder(10.0, 30.0);
+        let seam = (0..b.vertex_count()).filter_map(|i| b.vertex_point(i)).find(|p| p.z.abs() < 1e-9).unwrap();
+        assert!(close(det::hypot(seam.x, seam.y), 10.0, 1e-9), "{seam:?}");
+        assert!(seam.x.abs() > 1.0, "{seam:?}");
+        // exactly on the seam (no nudge); Y slices are (x, z)
+        let r = section_at(&b, Axis::Y, seam.y, CHORD, [0.0, 0.0, 15.0]).unwrap();
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].holes.is_empty(), "{r:?}");
+        let want = 2.0 * seam.x.abs() * 30.0;
+        assert!(close(region::area(&r), want, 1e-6), "{} vs {want}", region::area(&r));
+        bounds_near(&r, [-seam.x.abs(), 0.0, seam.x.abs(), 30.0], 1e-6);
+        // across the axis the circle closes over the seam: one disc
+        let mut s = BrepSection::new(&b, CHORD).unwrap();
+        let disc = s.section(Axis::Z, 15.0).unwrap();
+        assert!(disc.len() == 1 && disc[0].holes.is_empty(), "{disc:?}");
     }
 
     #[test]
     fn a_torus_through_its_axis_gives_two_discs() {
-        let mut k = Kernel::default();
-        let mut b = create_torus(&mut k, Point3::new(0.0, 0.0, 20.0), 40.0, 15.0).unwrap();
-        let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
+        let b = torus([0.0, 0.0, 20.0], 40.0, 15.0);
+        let mut s = BrepSection::new(&b, CHORD).unwrap();
         let r = s.section(Axis::X, 0.0).unwrap();
         assert_eq!(r.len(), 2, "{r:?}");
         for shape in &r {
@@ -431,9 +465,8 @@ mod tests {
 
     #[test]
     fn a_torus_from_above_is_an_annulus() {
-        let mut k = Kernel::default();
-        let mut b = create_torus(&mut k, Point3::new(0.0, 0.0, 20.0), 40.0, 15.0).unwrap();
-        let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
+        let b = torus([0.0, 0.0, 20.0], 40.0, 15.0);
+        let mut s = BrepSection::new(&b, CHORD).unwrap();
         let r = s.section(Axis::Z, 20.0).unwrap();
         assert_eq!(r.len(), 1, "{r:?}");
         assert_eq!(r[0].holes.len(), 1);
@@ -447,16 +480,13 @@ mod tests {
 
     #[test]
     fn a_hollow_box_has_a_hole() {
-        let outer = solidcore_ops::make_box([0.0; 3], [50.0; 3]).unwrap();
-        let inner = solidcore_ops::make_box([10.0; 3], [30.0; 3]).unwrap();
-        let b = solidcore_ops::boolean::boolean(outer, inner, solidcore_ops::BooleanOp::Difference).unwrap().unwrap();
-        let (r, solid) = solidcore_ops::session::with_body("test_hollow_box", &b, |k, b| {
-            let mut s = BrepSection::new(k, b, CHORD).unwrap();
-            // through the cavity, then below it
-            Ok(Some((s.section(Axis::Z, 25.0).unwrap(), s.section(Axis::Z, 5.0).unwrap())))
-        })
-        .unwrap()
-        .unwrap();
+        let outer = cube([0.0; 3], [50.0; 3]);
+        let inner = cube([10.0; 3], [40.0; 3]);
+        let b = solidcraft_kernel::boolean(&outer, &inner, BoolOp::Cut).unwrap().unwrap();
+        let mut s = BrepSection::new(&b, CHORD).unwrap();
+        // through the cavity, then below it
+        let r = s.section(Axis::Z, 25.0).unwrap();
+        let solid = s.section(Axis::Z, 5.0).unwrap();
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].holes.len(), 1);
         assert!(close(region::area(&r), 2500.0 - 900.0, 1e-6));
@@ -466,57 +496,22 @@ mod tests {
 
     #[test]
     fn a_plane_that_misses_the_body_is_empty() {
-        let mut k = Kernel::default();
-        let mut b = create_box(&mut k, Point3::ZERO, 10.0, 10.0, 10.0).unwrap();
-        let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
+        let b = cube([0.0; 3], [10.0; 3]);
+        let mut s = BrepSection::new(&b, CHORD).unwrap();
         assert!(s.section(Axis::Z, 100.0).unwrap().is_empty());
         assert!(s.section(Axis::X, -5.0).unwrap().is_empty());
     }
 
     #[test]
     fn bad_numbers_are_refused() {
-        let mut k = Kernel::default();
-        let mut b = create_box(&mut k, Point3::ZERO, 10.0, 10.0, 10.0).unwrap();
+        let b = cube([0.0; 3], [10.0; 3]);
         for c in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-9, 100.0] {
-            assert!(matches!(BrepSection::new(&k, &mut b, c), Err(FlatError::Setting { name: "chord", .. })));
+            assert!(matches!(BrepSection::new(&b, c), Err(FlatError::Setting { name: "chord", .. })));
         }
-        let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
+        let mut s = BrepSection::new(&b, CHORD).unwrap();
         for at in [f64::NAN, f64::INFINITY, -f64::INFINITY, 1e300] {
             assert!(matches!(s.section(Axis::Z, at), Err(FlatError::Setting { .. })));
         }
-    }
-
-    #[test]
-    fn pieces_chain_in_any_direction_and_copies_go() {
-        let a: Ring = vec![[0.0, 0.0], [1.0, 0.0]];
-        let b: Ring = vec![[1.0, 1.0], [1.0, 0.0]]; // reversed
-        let c: Ring = vec![[1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
-        let copy: Ring = vec![[1.0, 0.0], [0.0, 0.0]];
-        let pieces = dedupe([a, b, c, copy].into_iter().map(|r| (r, None)).collect(), 1e-3);
-        assert_eq!(pieces.len(), 3);
-        let rings = chain(pieces, 1e-3).unwrap();
-        assert_eq!(rings.len(), 1);
-        assert_eq!(rings[0].len(), 4);
-        assert!(close(region::ring_area(&rings[0]).abs(), 1.0, 1e-12));
-        // a closed chain of fewer than three points encloses nothing
-        assert_eq!(chain(vec![vec![[0.0, 0.0], [1.0, 0.0], [0.0, 0.0]]], 1e-3), Ok(Vec::new()));
-    }
-
-    #[test]
-    fn a_chain_that_does_not_close_is_refused_with_its_gap() {
-        // far open, and only a little short: both refused, whatever the gap
-        let gap = |pieces: Vec<Ring>| chain(pieces, 1e-3).unwrap_err();
-        assert!(close(gap(vec![vec![[0.0, 0.0], [5.0, 0.0], [5.0, 5.0]]]), 50f64.sqrt(), 1e-12));
-        assert!(close(gap(vec![vec![[0.0, 0.0], [5.0, 0.0], [0.0, 0.5]]]), 0.5, 1e-12));
-        // a ring and an open chain: the section is incomplete
-        let square: Ring = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
-        let open: Ring = vec![[3.0, 0.0], [4.0, 0.0], [4.0, 1.0]];
-        assert!(close(gap(vec![square, open]), 2f64.sqrt(), 1e-12));
-        // the outlines of a section carry the plane and the gap
-        let err = outlines(vec![(vec![[0.0, 0.0], [5.0, 0.0], [0.0, 0.5]], None)], Axis::Y, 12.5, CHORD);
-        assert_eq!(err, Err(FlatError::OpenSection { axis: Axis::Y, at: 12.5, gap: 0.5 }));
-        let text = err.unwrap_err().to_string();
-        assert!(text.contains("Y = 12.500 mm") && text.contains("0.500 mm"), "{text}");
     }
 
     #[test]
@@ -526,75 +521,31 @@ mod tests {
         assert!(drop_repeats(Vec::new()).is_empty());
     }
 
-    /// The distance from `p` to the segment `a`-`b`.
-    fn to_segment(p: Point3, a: Point3, b: Point3) -> f64 {
-        let ab = b - a;
-        let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
-        p.distance(a + ab * t)
-    }
-
-    /// The farthest curve `c` strays from the chords between its samples `s`: each span
-    /// between two samples measured at 64 points of the curve.
-    fn largest_chord_error(k: &Kernel, c: &Curve, s: &Tessellation) -> f64 {
-        let mut far: f64 = 0.0;
-        for (t, p) in s.parameters.windows(2).zip(s.points.windows(2)) {
-            for i in 1..64 {
-                let q = c.evaluate_point(k, t[0] + (t[1] - t[0]) * f64::from(i) / 64.0).unwrap();
-                far = far.max(to_segment(q, p[0], p[1]));
-            }
-        }
-        far
-    }
-
     #[test]
-    fn samples_of_circles_and_splines_stay_within_the_chord() {
-        let mut k = Kernel::default();
-        // across a cylinder's axis the section is a circle; a torus cut parallel to its axis,
-        // 30 mm from it, gives spiric curves, which the kernel traces as B-splines. The samples
-        // stay within their share of the outline's chord.
-        let tol = CHORD * SAMPLE_SHARE;
-        let mut cylinder = create_cylinder(&mut k, Point3::ZERO, 10.0, 30.0).unwrap();
-        let mut torus = create_torus(&mut k, Point3::ZERO, 40.0, 15.0).unwrap();
-        for (b, axis, at, spline) in [(&mut cylinder, Axis::Z, 15.0, false), (&mut torus, Axis::X, 30.0, true)] {
-            let (curves, _) = section_curves(&k, b, axis, at, CHORD, [0.0; 3]).unwrap();
-            assert!(!curves.is_empty(), "{axis:?} = {at}");
-            if spline {
-                assert!(curves.iter().all(|c| matches!(c.kind(), CurveKind::BSpline(_))), "{axis:?} = {at}");
-            }
-            for c in &curves {
-                let s = sample_curve(&k, c, tol).unwrap();
-                assert!(s.points.len() > 8, "{axis:?} = {at}: {}", s.points.len());
-                let far = largest_chord_error(&k, c, &s);
-                assert!(far <= tol, "{axis:?} = {at}: {far} over the share {tol}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_chord_shares_add_up_to_at_most_the_chord() {
-        // tracing, sampling and simplifying each add their error to the outline's, so the
-        // outline stays within the chord only while the three shares together stay within it
-        let shares = [TRACE_SHARE, SAMPLE_SHARE, SIMPLIFY_SHARE];
+    fn the_chord_shares_leave_the_kernel_a_tenth_of_the_chord() {
+        // sampling and simplifying each add their error to the kernel's tracing, so the
+        // outline stays within the chord only while their shares leave the tracing its tenth
+        let shares = [SAMPLE_SHARE, SIMPLIFY_SHARE];
         assert!(shares.iter().all(|s| *s > 0.0), "{shares:?}");
         let sum: f64 = shares.iter().sum();
-        assert!(sum <= 1.0, "{shares:?} add up to {sum}");
+        assert!(sum <= 0.9 + 1e-12, "{shares:?} add up to {sum}");
     }
 
     #[test]
     fn simplifying_drops_a_bump_within_its_share_of_the_chord_and_keeps_a_larger_one() {
-        // a 10 mm square whose bottom side is sampled every 1 mm, with a bump at x = 5: at a
+        // a 10 mm square whose bottom side has a point every 1 mm, with a bump at x = 5: at a
         // 1 mm chord the simplify share lies between 0.02 and 0.2 mm, so the small bump goes
         // and the large one stays
-        let square = |bump: f64| -> Ring {
-            let mut r: Ring = (0..=10).map(|i| [f64::from(i), if i == 5 { bump } else { 0.0 }]).collect();
-            r.extend([[10.0, 10.0], [0.0, 10.0], [0.0, 0.0]]);
-            r
+        let square = |bump: f64| -> Region2 {
+            let mut pts: Vec<Vec2> = (0..=10).map(|i| Vec2::new(f64::from(i), if i == 5 { bump } else { 0.0 })).collect();
+            pts.extend([Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)]);
+            Region2 { outer: Loop2::polygon(&pts), holes: vec![] }
         };
         for (bump, kept) in [(0.02, false), (0.2, true)] {
-            let rings = outlines(vec![(square(bump), None)], Axis::Z, 0.0, 1.0).unwrap();
+            let rings = flatten(&[square(bump)], [0.0, 0.0], 1.0).unwrap();
             assert_eq!(rings.len(), 1, "{rings:?}");
             let r = rings.first().unwrap();
-            assert_eq!(r.contains(&[5.0, bump]), kept, "bump {bump}: {r:?}");
+            assert_eq!(r.iter().any(|p| near(*p, [5.0, bump], 1e-9)), kept, "bump {bump}: {r:?}");
         }
     }
 
@@ -607,42 +558,35 @@ mod tests {
 
     #[test]
     fn a_finished_outline_stays_within_the_chord_of_the_exact_circle() {
-        // traced, sampled, chained and simplified: two cylinders across their axes and a sphere
-        // across two axes, at a fine chord and a coarse one; then a third cylinder that pins
-        // the sampling share
-        let mut k = Kernel::default();
+        // traced, sampled and simplified: two cylinders across their axes and a sphere across
+        // two axes, at a fine chord and a coarse one; then a third cylinder that pins the
+        // sampling share
         for chord in [CHORD, 0.5] {
-            let mut cylinder = create_cylinder(&mut k, Point3::ZERO, 10.0, 30.0).unwrap();
-            let mut wide = create_cylinder(&mut k, Point3::ZERO, 24.5, 30.0).unwrap();
-            let mut sphere = create_sphere(&mut k, Point3::new(0.0, 0.0, 50.0), 50.0).unwrap();
+            let narrow = cylinder(10.0, 30.0);
+            let wide = cylinder(24.5, 30.0);
+            let ball = sphere([0.0, 0.0, 50.0], 50.0);
             for (b, cuts) in [
-                (&mut cylinder, vec![(Axis::Z, 15.0, [0.0, 0.0], 10.0)]),
-                (&mut wide, vec![(Axis::Z, 15.0, [0.0, 0.0], 24.5)]),
-                (&mut sphere, vec![(Axis::Z, 80.0, [0.0, 0.0], 40.0), (Axis::X, 30.0, [0.0, 50.0], 40.0)]),
+                (&narrow, vec![(Axis::Z, 15.0, [0.0, 0.0], 10.0)]),
+                (&wide, vec![(Axis::Z, 15.0, [0.0, 0.0], 24.5)]),
+                (&ball, vec![(Axis::Z, 80.0, [0.0, 0.0], 40.0), (Axis::X, 30.0, [0.0, 50.0], 40.0)]),
             ] {
-                let mut s = BrepSection::new(&k, b, chord).unwrap();
+                let mut s = BrepSection::new(b, chord).unwrap();
                 for (axis, at, centre, radius) in cuts {
                     let r = s.section(axis, at).unwrap();
                     assert!(r.len() == 1 && r[0].holes.is_empty(), "{axis:?} = {at}: {r:?}");
-                    // the kernel traces a circle exactly: only sampling (0.85 of the chord)
-                    // and simplifying (0.05) add their error, which leaves a tenth of the
-                    // chord for tracing. Measured: the 10 mm circle's outline is 0.42 of the
-                    // chord off it at chord 0.5 and 0.34 at chord 0.01, the 24.5 mm circle's
-                    // 0.26 and 0.63. The sampler's spans keep well inside its share: with the
-                    // whole chord for sampling they were at most 0.74 of the chord off, over
-                    // radii 5 to 50 mm at chords 0.01 to 1, so this bound does not notice a
-                    // larger share; the pin below does
+                    // sampling (0.85 of the chord) and simplifying (0.05) add their error to
+                    // the kernel's tracing (a tenth)
                     let off = off_circle(&r[0].outer, centre, radius);
                     assert!(off <= 0.9 * chord, "{axis:?} = {at}, radius {radius}, chord {chord}: {off} off");
                 }
             }
         }
-        // the pin: at chord 0.5 the sampler cuts a 20 mm circle into 32 spans with
-        // SAMPLE_SHARE, 0.21 of the chord off it, and into 24 spans with the whole chord
-        // for sampling, 0.71 off (measured). Half the chord lies between the two
+        // the pin: at chord 0.5 the sampler cuts a 20 mm circle into spans about 0.21 of the
+        // chord off it with SAMPLE_SHARE, and 0.71 off with the whole chord for sampling
+        // (measured before the kernel took the section). Half the chord lies between the two
         let chord = 0.5;
-        let mut pin = create_cylinder(&mut k, Point3::ZERO, 20.0, 30.0).unwrap();
-        let mut s = BrepSection::new(&k, &mut pin, chord).unwrap();
+        let pin = cylinder(20.0, 30.0);
+        let mut s = BrepSection::new(&pin, chord).unwrap();
         let r = s.section(Axis::Z, 15.0).unwrap();
         assert!(r.len() == 1 && r[0].holes.is_empty(), "{r:?}");
         let off = off_circle(&r[0].outer, [0.0, 0.0], 20.0);
@@ -674,12 +618,11 @@ mod tests {
 
     #[test]
     fn a_traced_torus_section_stays_within_the_chord_of_the_exact_curve() {
-        // traced (not an exact circle), sampled, chained and simplified: every step's share
-        // counts, at a coarse chord and a fine one
-        let mut k = Kernel::default();
+        // traced (not an exact circle), sampled and simplified: every step's share counts, at a
+        // coarse chord and a fine one
         for chord in [0.5, 0.1] {
-            let mut b = create_torus(&mut k, Point3::new(0.0, 0.0, 20.0), 40.0, 15.0).unwrap();
-            let mut s = BrepSection::new(&k, &mut b, chord).unwrap();
+            let b = torus([0.0, 0.0, 20.0], 40.0, 15.0);
+            let mut s = BrepSection::new(&b, chord).unwrap();
             // Y slices have x and z as their coordinates
             let r = s.section(Axis::Y, 30.0).unwrap();
             assert!(r.len() == 1 && r[0].holes.is_empty(), "{r:?}");
@@ -711,79 +654,9 @@ mod tests {
     }
 
     #[test]
-    fn the_kernel_traces_a_torus_section_within_its_share_of_the_chord() {
-        // the spiric curve of the plane Y = 30 through the torus, as the kernel traces it,
-        // sampled far finer than the chord: every sample lies within the trace share (a tenth)
-        // of the chord of the exact curve. Measured: 0.030 and 0.033 of the chord at chords
-        // 0.5 and 0.1; with half the chord for tracing, 0.092 and 0.15
-        let mut k = Kernel::default();
-        for chord in [0.5, 0.1] {
-            let mut b = create_torus(&mut k, Point3::new(0.0, 0.0, 20.0), 40.0, 15.0).unwrap();
-            let (curves, _) = section_curves(&k, &mut b, Axis::Y, 30.0, chord, [0.0; 3]).unwrap();
-            assert!(!curves.is_empty());
-            let mut worst: f64 = 0.0;
-            for c in &curves {
-                let fine = sample_curve(&k, c, 1e-5).unwrap();
-                for q in &fine.points {
-                    let (x, z) = onto_spiric(q.x, q.z);
-                    worst = worst.max(det::hypot(q.x - x, q.z - z));
-                }
-            }
-            assert!(worst <= 0.1 * chord, "chord {chord}: traced {worst} off the curve");
-        }
-    }
-
-    #[test]
-    fn near_copies_of_one_face_are_both_kept() {
-        // two arcs 1e-4 apart: copies from two faces, both outlines from one face
-        let arc = |r: f64| -> Ring {
-            (0..=8)
-                .map(|i| {
-                    let t = f64::from(i) * PI / 8.0;
-                    [r * det::cos(t), r * det::sin(t)]
-                })
-                .collect()
-        };
-        let mut k = Kernel::default();
-        let b = create_box(&mut k, Point3::ZERO, 1.0, 1.0, 1.0).unwrap();
-        let fs = brep1::faces(&b, None).unwrap();
-        let (f0, f1) = (fs.first().copied().unwrap(), fs.get(1).copied().unwrap());
-        let two = |x, y| dedupe(vec![(arc(40.0), x), (arc(40.0001), y)], 0.01).len();
-        assert_eq!(two(Some(f0), Some(f1)), 1);
-        assert_eq!(two(None, Some(f0)), 1);
-        assert_eq!(two(Some(f0), Some(f0)), 2);
-        // a seam traced from both of its sides by one face is still one curve
-        let same = dedupe(vec![(arc(40.0), Some(f0)), (arc(40.0), Some(f0))], 0.01);
-        assert_eq!(same.len(), 1);
-    }
-
-    #[test]
-    fn the_kernel_gives_one_face_per_section_curve() {
-        let mut k = Kernel::default();
-        let mut b = create_torus(&mut k, Point3::new(0.0, 0.0, 20.0), 40.0, 15.0).unwrap();
-        for (axis, at) in [(Axis::Z, 20.0), (Axis::X, 0.0), (Axis::Z, 34.0)] {
-            let (curves, faces) = section_curves(&k, &mut b, axis, at, CHORD, [0.0; 3]).unwrap();
-            assert!(!curves.is_empty());
-            assert_eq!(faces.len(), curves.len(), "{axis:?} {at}: {faces:?}");
-        }
-    }
-
-    #[test]
-    fn a_face_list_that_is_not_one_per_curve_is_refused() {
-        let mut k = Kernel::default();
-        let b = create_box(&mut k, Point3::ZERO, 1.0, 1.0, 1.0).unwrap();
-        let f = brep1::faces(&b, None).unwrap();
-        assert_eq!(face_per_curve(Some(f[..2].to_vec()), 2), Ok(f[..2].to_vec()));
-        for (faces, curves) in [(None, 2), (Some(f[..1].to_vec()), 2), (Some(f[..3].to_vec()), 2)] {
-            assert!(matches!(face_per_curve(faces, curves), Err(SolidError::PortInvariant { .. })), "{curves}");
-        }
-    }
-
-    #[test]
     fn a_blocked_plane_inside_the_bounds_stays_inside() {
-        let mut k = Kernel::default();
-        let mut b = create_sphere(&mut k, Point3::ZERO, 10.0).unwrap();
-        let mut s = BrepSection::new(&k, &mut b, CHORD).unwrap();
+        let b = sphere([0.0; 3], 10.0);
+        let mut s = BrepSection::new(&b, CHORD).unwrap();
         // vertices on every nudge of -9.99 that stays inside: none is clear, and the one
         // farthest from a vertex among those inside is taken, not the last nudge (-10.013)
         s.vertices = [-9.99, -9.98, -9.967].map(|z| [0.0, 0.0, z]).to_vec();
@@ -798,9 +671,8 @@ mod tests {
     fn a_little_under_the_top_of_a_torus_is_a_thin_ring() {
         // the two circles of radius 40 +- sqrt(2 * 15 * 1e-5) are 0.035 mm apart: a ring of
         // about 8.7 mm^2 (closer to the top, see the ignored test below)
-        let mut k = Kernel::default();
-        let mut b = create_torus(&mut k, Point3::new(0.0, 0.0, 20.0), 40.0, 15.0).unwrap();
-        let r = section_at(&k, &mut b, Axis::Z, 35.0 - 1e-5, CHORD, [0.0; 3]).unwrap();
+        let b = torus([0.0, 0.0, 20.0], 40.0, 15.0);
+        let r = section_at(&b, Axis::Z, 35.0 - 1e-5, CHORD, [0.0; 3]).unwrap();
         let want = 160.0 * PI * (30.0 * 1e-5f64).sqrt();
         assert!(close(region::area(&r), want, 1.0), "{}", region::area(&r));
     }
@@ -829,26 +701,24 @@ mod tests {
 
     #[test]
     fn a_plane_that_only_touches_gives_nothing_and_no_error() {
-        let mut k = Kernel::default();
         // tangent to a sphere at its pole, exactly and nudged
-        let mut sphere = create_sphere(&mut k, Point3::ZERO, 10.0).unwrap();
-        let r = section_at(&k, &mut sphere, Axis::Z, 10.0, CHORD, [0.0; 3]).unwrap();
+        let ball = sphere([0.0; 3], 10.0);
+        let r = section_at(&ball, Axis::Z, 10.0, CHORD, [0.0; 3]).unwrap();
         assert!(region::area(&r) < 1e-6, "{r:?}");
-        let mut s = BrepSection::new(&k, &mut sphere, CHORD).unwrap();
+        let mut s = BrepSection::new(&ball, CHORD).unwrap();
         assert!(region::area(&s.section(Axis::Z, 10.0).unwrap()) < 1e-6);
         // on the flat end of a cylinder (coplanar with a face): the exact plane gives the face
         // itself (the material on the plane), the slicer's nudged plane (30.01) gives nothing
-        let mut cylinder = create_cylinder(&mut k, Point3::ZERO, 10.0, 30.0).unwrap();
-        let r = section_at(&k, &mut cylinder, Axis::Z, 30.0, CHORD, [0.0; 3]).unwrap();
+        let can = cylinder(10.0, 30.0);
+        let r = section_at(&can, Axis::Z, 30.0, CHORD, [0.0; 3]).unwrap();
         assert!(close(region::area(&r), PI * 100.0, disc_slack(10.0)), "{r:?}");
-        let mut s = BrepSection::new(&k, &mut cylinder, CHORD).unwrap();
+        let mut s = BrepSection::new(&can, CHORD).unwrap();
         assert!(region::area(&s.section(Axis::Z, 30.0).unwrap()) < 1e-6);
     }
 
     #[test]
     fn whole_numbers_of_sheets_stack_on_layer_middles() {
         use super::super::slice::{make, positions};
-        let mut k = Kernel::default();
         // planes sit at the middles of the layers: 1.5, 4.5 .. 28.5 for 30 mm at 3
         let at = positions(0.0, 30.0, &stacked(Axis::Z, 3.0), true).unwrap();
         assert_eq!(at.len(), 10, "{at:?}");
@@ -857,13 +727,13 @@ mod tests {
             assert!(close(*z, want, 1e-9), "{at:?}");
             want += 3.0;
         }
-        let mut bx = create_box(&mut k, Point3::ZERO, 40.0, 30.0, 30.0).unwrap();
-        let mut s = BrepSection::new(&k, &mut bx, CHORD).unwrap();
+        let bx = cube([0.0; 3], [40.0, 30.0, 30.0]);
+        let mut s = BrepSection::new(&bx, CHORD).unwrap();
         let res = make(&mut s, &stacked(Axis::Z, 3.0)).unwrap();
         assert_eq!(res.parts.len(), 10);
         assert!(res.parts.iter().all(|p| close(region::shape_area(&p.shape), 1200.0, 1e-6)));
-        let mut sphere = create_sphere(&mut k, Point3::new(0.0, 0.0, 15.0), 15.0).unwrap();
-        let mut s = BrepSection::new(&k, &mut sphere, CHORD).unwrap();
+        let ball = sphere([0.0, 0.0, 15.0], 15.0);
+        let mut s = BrepSection::new(&ball, CHORD).unwrap();
         let res = make(&mut s, &stacked(Axis::Z, 3.0)).unwrap();
         assert_eq!(res.parts.len(), 10, "{:?}", res.warnings);
         // the layer at height h is the disc of radius sqrt(15^2 - (h - 15)^2)
@@ -882,10 +752,9 @@ mod tests {
         // on the top circle: nothing; just under it, the two circles of radius
         // 40 +- sqrt(2 * 15 * e) (3.5e-3 mm apart at e = 1e-7): a ring under 1 mm^2 or nothing,
         // never the disc of the outer circle (about 5026 mm^2)
-        let mut k = Kernel::default();
-        let mut b = create_torus(&mut k, Point3::new(0.0, 0.0, 20.0), 40.0, 15.0).unwrap();
+        let b = torus([0.0, 0.0, 20.0], 40.0, 15.0);
         for z in [35.0, 5.0, 35.0 - 1e-7, 35.0 - 1e-9] {
-            let r = section_at(&k, &mut b, Axis::Z, z, CHORD, [0.0; 3]).unwrap();
+            let r = section_at(&b, Axis::Z, z, CHORD, [0.0; 3]).unwrap();
             assert!(region::area(&r) < 10.0, "z = {z}: {}", region::area(&r));
             assert!(!region::contains(&r, [0.0, 0.0]), "z = {z}");
         }
@@ -895,32 +764,9 @@ mod tests {
     #[ignore = "kernel: a plane tangent to a cylinder along a side line returns that line as \
                 an open section curve, so the section is refused as open"]
     fn a_plane_along_the_side_of_a_cylinder_gives_nothing() {
-        let mut k = Kernel::default();
-        let mut b = create_cylinder(&mut k, Point3::ZERO, 10.0, 30.0).unwrap();
-        let r = section_at(&k, &mut b, Axis::Y, 10.0, CHORD, [0.0; 3]).unwrap();
+        let b = cylinder(10.0, 30.0);
+        let r = section_at(&b, Axis::Y, 10.0, CHORD, [0.0; 3]).unwrap();
         assert!(region::area(&r) < 1e-6, "{r:?}");
-    }
-
-    #[test]
-    fn the_kernel_gives_a_tangent_side_line_once() {
-        // what the kernel returns today for the two ignored cases above: the contact curve
-        // itself, once (when this fails, the kernel changed: try the ignored tests)
-        let mut k = Kernel::default();
-        let mut b = create_cylinder(&mut k, Point3::ZERO, 10.0, 30.0).unwrap();
-        let (curves, _) = section_curves(&k, &mut b, Axis::Y, 10.0, CHORD, [0.0; 3]).unwrap();
-        assert_eq!(curves.len(), 1);
-        match section_at(&k, &mut b, Axis::Y, 10.0, CHORD, [0.0; 3]) {
-            Err(FlatError::OpenSection { gap, .. }) => assert!(close(gap, 30.0, 1e-6), "{gap}"),
-            other => panic!("{other:?}"),
-        }
-        let mut t = create_torus(&mut k, Point3::new(0.0, 0.0, 20.0), 40.0, 15.0).unwrap();
-        // on the top circle and just under it (where the exact section is two circles): one
-        // curve of one face
-        for z in [35.0, 35.0 - 1e-7, 35.0 - 1e-9] {
-            let (curves, faces) = section_curves(&k, &mut t, Axis::Z, z, CHORD, [0.0; 3]).unwrap();
-            assert_eq!(curves.len(), 1, "z = {z}");
-            assert_eq!(faces.len(), 1, "z = {z}: {faces:?}");
-        }
     }
 
     /// The nudge rule as it was before [`nudge`]: a linear scan over every vertex.
