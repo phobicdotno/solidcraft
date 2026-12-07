@@ -1544,7 +1544,7 @@ impl std::fmt::Display for Error {
             Error::SectionOpen { at: [x, y, z], .. } => write!(
                 f,
                 "not supported yet: {} near ({x:.2}, {y:.2}, {z:.2})",
-                solidcore::error::OPEN_SECTION
+                OPEN_SECTION
             ),
             Error::EdgeNotBlendable { edge, reason } => {
                 write!(f, "edge {edge} has no blend ({reason:?})")
@@ -1630,7 +1630,7 @@ pub use solidcore::error::OPEN_SECTION;
 fn open_section_at(e: &SolidError) -> Option<[f64; 3]> {
     let f = e.failure()?;
     match f.reason {
-        solidcore::error::Reason::Failed(what) if what == solidcore::error::OPEN_SECTION => {
+        solidcore::error::Reason::Failed(what) if what == OPEN_SECTION => {
             f.site.at.map(|p| [p.x, p.y, p.z])
         }
         _ => None,
