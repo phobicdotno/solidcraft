@@ -150,14 +150,10 @@ pub fn joints(plates: &[&Body], joints: &[(usize, usize, Plane)], spec: TabSlotS
 /// `names[i]` names `plates[i]` in its refusals (a section that does not close names the
 /// joint's two plates and where); a plate past `names` goes unnamed.
 ///
-/// `names[i]` names `plates[i]` in its refusals (a section that does not close names the
-/// joint's two plates and where); a plate past `names` goes unnamed.
-///
 /// # Errors
 /// Those of [`joints`], and [`KernelError::Invalid`] when `specs` and `joints` differ in length.
 pub fn joints_each(
     plates: &[&Body],
-    names: &[String],
     names: &[String],
     joints: &[(usize, usize, Plane)],
     specs: &[TabSlotSpec],
