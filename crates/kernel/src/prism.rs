@@ -808,4 +808,18 @@ mod planar_tests {
         let many = vec![plate; MAX_PLANAR_SEGMENTS / 4 + 1];
         assert!(planar_regions_boolean(&many, &[], BoolOp::Union, 1e-7).is_err());
     }
+    #[test]
+    fn parallel_faces_reads_a_box_as_two_faces_and_four_walls() {
+        // A 40 x 20 x 3 box on XY: its bottom at level 0 faces down, its top at level 3 faces up,
+        // the four sides are walls, and nothing is left over.
+        let plate = crate::box_solid(solidcore_record::Vec3::new(0.0, 0.0, 0.0), solidcore_record::Vec3::new(40.0, 20.0, 3.0)).unwrap();
+        let read = parallel_faces(&plate, &Plane::XY).unwrap();
+        assert_eq!((read.faces.len(), read.walls, read.other), (2, 4, 0), "{read:?}");
+        let top = read.faces.iter().find(|f| f.up).unwrap();
+        let bottom = read.faces.iter().find(|f| !f.up).unwrap();
+        assert!((top.level - 3.0).abs() < 1e-9 && bottom.level.abs() < 1e-9, "{read:?}");
+        for f in [top, bottom] {
+            assert!(f.regions.len() == 1 && (f.regions[0].area() - 800.0).abs() < 1e-6, "{f:?}");
+        }
+    }
 }
