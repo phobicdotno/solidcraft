@@ -24,7 +24,6 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 use cad_values::Vec2;
 use cad_values::{Loop2, Seg2};
-use solidcraft_math::prelude::*;
 
 use super::{CellGridError, CellGridSpec, CellKind, CellShape, GridCell, MAX_COORD, MIN_SIZE, cell_center, plan};
 

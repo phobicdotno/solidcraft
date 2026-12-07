@@ -102,7 +102,7 @@ pub(crate) fn wall_tools(
         return Err(DocError::Invalid("not supported yet: a cell grid cannot cut sheet metal; use sheet.perforate".into()));
     }
     let wall = cell_grid::cylinder_wall(&mb.body, face_index).map_err(refused)?;
-    let defaults = kernel::default_cell_grid();
+    let defaults = cell_grid::default_cell_grid();
     let sides = match sides {
         Some(e) => {
             let n = val(vals, e, Kind::Unitless)?;
