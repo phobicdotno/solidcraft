@@ -590,11 +590,11 @@ fn far_apart_edges_do_not_change_whether_an_area_meets_a_plate() {
         frame_polygon((140.0, 40.0), 20.0, 48),
     ];
     for field in fields {
-        let alone = meets(&[field.clone()], &plate);
+        let alone = meets(std::slice::from_ref(&field), &plate);
         assert_eq!(meets(&with_island(field.clone()), &plate), alone, "{field:?}");
         // The island in the plate's outline instead (a second, far plate loop): same answer.
         let far_plate = vec![plate[0].clone(), island.clone()];
-        assert_eq!(meets(&[field.clone()], &far_plate), alone, "{field:?}");
+        assert_eq!(meets(std::slice::from_ref(&field), &far_plate), alone, "{field:?}");
     }
     assert!(meets(&with_island(frame_polygon((60.0, 40.0), 20.0, 48)), &plate));
     assert!(!meets(&with_island(frame_polygon((140.0, 40.0), 20.0, 48)), &plate));
