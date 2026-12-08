@@ -614,11 +614,11 @@ fn take_unused(nodes: &[Joint], cursor: &mut [usize], used: &mut [bool], at: usi
     let c = cursor.get_mut(at)?;
     while let Some(&s) = segs.get(*c) {
         *c += 1;
-        if let Some(u) = used.get_mut(s) {
-            if !*u {
-                *u = true;
-                return Some(s);
-            }
+        if let Some(u) = used.get_mut(s)
+            && !*u
+        {
+            *u = true;
+            return Some(s);
         }
     }
     None

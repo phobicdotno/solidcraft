@@ -358,10 +358,10 @@ fn line_band(lines: &[Ring], m: f64) -> Region {
 /// The refusals of [`relieve_corners`] and [`kerf`].
 pub fn finish(part: &super::slice::FabPart, ss: &SheetSettings) -> FlatResult<Finished> {
     let mut shape = part.shape.clone();
-    if let Machine::Router { tool_diameter } = ss.machine {
-        if tool_diameter > 0.0 {
-            shape = relieve_corners(&shape, tool_diameter)?;
-        }
+    if let Machine::Router { tool_diameter } = ss.machine
+        && tool_diameter > 0.0
+    {
+        shape = relieve_corners(&shape, tool_diameter)?;
     }
     let mut engrave = part.engrave.clone();
     // what the name keeps clear of: the band along each guide line already on the part (not
@@ -391,10 +391,10 @@ pub fn finish(part: &super::slice::FabPart, ss: &SheetSettings) -> FlatResult<Fi
             engrave.extend(name);
         }
     }
-    if let Machine::Laser { kerf: k } = ss.machine {
-        if k > 0.0 {
-            shape = kerf(&shape, k)?;
-        }
+    if let Machine::Laser { kerf: k } = ss.machine
+        && k > 0.0
+    {
+        shape = kerf(&shape, k)?;
     }
     Ok(Finished { name: part.name.clone(), kind: part.kind, shape, engrave })
 }

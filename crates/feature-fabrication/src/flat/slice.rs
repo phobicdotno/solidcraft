@@ -743,10 +743,10 @@ fn stacked(model: &mut dyn Sectioner, s: &FabSettings, b: [f64; 6], out: &mut Ou
             let here = areas.get(i).copied().unwrap_or(0.0);
             let inside = region::offset(&cut, -GUIDE_INSET, round_join(s));
             for j in [i.wrapping_sub(1), i + 1] {
-                if let (Some(n), Some(&a)) = (layers.get(j), areas.get(j)) {
-                    if a < here {
-                        guide.extend(region::clip_lines(&closed_lines(&n.region), &inside));
-                    }
+                if let (Some(n), Some(&a)) = (layers.get(j), areas.get(j))
+                    && a < here
+                {
+                    guide.extend(region::clip_lines(&closed_lines(&n.region), &inside));
                 }
             }
         }

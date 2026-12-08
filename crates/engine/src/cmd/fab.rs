@@ -198,6 +198,8 @@ fn refusal(cmd: &str, e: &FlatError, res: Option<&FabResult>, ss: &SheetSettings
         }
         // the kernel's words name the plane, the gap and `mesh_gap`, the setting that closes it
         FlatError::MeshOpen { .. } => bad(cmd, e.to_string()),
+        // a corner relief refuses only its input: the bit's diameter or the part's outline
+        FlatError::Relief(_) => bad(cmd, e.to_string()),
         FlatError::Kernel(_) | FlatError::Section { .. } | FlatError::OpenSection { .. } => {
             EngineError::Other(format!("{cmd}: slicing the body failed: {e}"))
         }

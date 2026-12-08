@@ -9,7 +9,7 @@ pub use crate::ops::fab::{
 };
 
 use crate::ops::fab as ops_fab;
-use solidcraft_kernel::{Body, KernelError, Result, guard};
+use solidcraft_kernel::{Body, Result, guard};
 
 /// `body` cut into flat parts as `settings` say: the outer error when the kernel fails, the inner
 /// one when the slicing refuses (callers report the [`FlatError`] itself). A mesh body is
@@ -17,8 +17,8 @@ use solidcraft_kernel::{Body, KernelError, Result, guard};
 /// gaps); a solid body through its B-rep. `body` is unchanged.
 ///
 /// # Errors
-/// [`KernelError::Failed`] for a body the kernel cannot take as it stands (its record converted
-/// once, as every face query converts it) or a slicing it fails; [`KernelError::Internal`] for a
+/// [`solidcraft_kernel::KernelError::Failed`] for a body the kernel cannot take as it stands (its record converted
+/// once, as every face query converts it) or a slicing it fails; [`solidcraft_kernel::KernelError::Internal`] for a
 /// panic in the kernel.
 pub fn slice_body(body: &Body, settings: &FabSettings) -> Result<std::result::Result<FabResult, FlatError>> {
     if let Some((points, triangles)) = body.packed_triangle_mesh() {
@@ -75,7 +75,7 @@ mod tests {
                 assert!((am - ab).abs() < 1e-6 * ab, "{}: {am} vs {ab}", mp.name);
             }
         }
-        assert!(matches!(mesh.require_brep("fillet"), Err(KernelError::Invalid(_))));
+        assert!(matches!(mesh.require_brep("fillet"), Err(solidcraft_kernel::KernelError::Invalid(_))));
         assert!(solid.require_brep("fillet").is_ok());
     }
 }

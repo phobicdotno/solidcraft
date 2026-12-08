@@ -387,7 +387,8 @@ mod tests {
         let r = s.section(Axis::X, 30.0).unwrap();
         let want = PI * (2500.0 - 900.0);
         assert!(close(region::area(&r), want, disc_slack(40.0)));
-        bounds_near(&r, [-40.0, 10.0, 40.0, 90.0], 1e-3);
+        // the outline's corners need not sit on the axes: its bounds are within the chord
+        bounds_near(&r, [-40.0, 10.0, 40.0, 90.0], CHORD);
     }
 
     #[test]
@@ -581,16 +582,16 @@ mod tests {
                 }
             }
         }
-        // the pin: at chord 0.5 the sampler cuts a 20 mm circle into spans about 0.21 of the
-        // chord off it with SAMPLE_SHARE, and 0.71 off with the whole chord for sampling
-        // (measured before the kernel took the section). Half the chord lies between the two
+        // the pin: at chord 0.5 the kernel's polyline cuts a 20 mm circle into 16 spans with
+        // SAMPLE_SHARE, 0.384 mm (0.77 of the chord) off it, and into 15 with the whole chord
+        // for sampling, 0.437 mm (0.87) off. Eight tenths of the chord lie between the two
         let chord = 0.5;
         let pin = cylinder(20.0, 30.0);
         let mut s = BrepSection::new(&pin, chord).unwrap();
         let r = s.section(Axis::Z, 15.0).unwrap();
         assert!(r.len() == 1 && r[0].holes.is_empty(), "{r:?}");
         let off = off_circle(&r[0].outer, [0.0, 0.0], 20.0);
-        assert!(off <= 0.5 * chord, "radius 20, chord {chord}: {off} off");
+        assert!(off <= 0.8 * chord, "radius 20, chord {chord}: {off} off");
     }
 
     /// The plane Y = 30 cuts the torus `(rho - 40)^2 + (z - 20)^2 = 15^2` around Z in one closed
@@ -701,10 +702,14 @@ mod tests {
 
     #[test]
     fn a_plane_that_only_touches_gives_nothing_and_no_error() {
-        // tangent to a sphere at its pole, exactly and nudged
+        // tangent to a sphere at its pole: the slicer's plane is nudged off the pole (10.01) and
+        // gives nothing. The exact plane touches in one point, a section curve the kernel does
+        // not read: nothing or a refused section, never material
         let ball = sphere([0.0; 3], 10.0);
-        let r = section_at(&ball, Axis::Z, 10.0, CHORD, [0.0; 3]).unwrap();
-        assert!(region::area(&r) < 1e-6, "{r:?}");
+        match section_at(&ball, Axis::Z, 10.0, CHORD, [0.0; 3]) {
+            Ok(r) => assert!(region::area(&r) < 1e-6, "{r:?}"),
+            Err(e) => assert!(matches!(e, FlatError::Section { .. }), "{e:?}"),
+        }
         let mut s = BrepSection::new(&ball, CHORD).unwrap();
         assert!(region::area(&s.section(Axis::Z, 10.0).unwrap()) < 1e-6);
         // on the flat end of a cylinder (coplanar with a face): the exact plane gives the face

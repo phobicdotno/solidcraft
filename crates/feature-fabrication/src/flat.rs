@@ -61,6 +61,7 @@ pub(crate) mod det {
     pub(crate) fn powi(x: f64, n: i32) -> f64 {
         x.powi(n)
     }
+    #[cfg(test)]
     pub(crate) fn log2(x: f64) -> f64 {
         x.log2()
     }

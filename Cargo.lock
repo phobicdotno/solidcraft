@@ -6995,6 +6995,7 @@ dependencies = [
  "solidcraft-engine",
  "solidcraft-feature-cell-grid",
  "solidcraft-feature-drawing",
+ "solidcraft-feature-fabrication",
  "solidcraft-feature-frames",
  "solidcraft-feature-weld",
  "solidcraft-gpu",

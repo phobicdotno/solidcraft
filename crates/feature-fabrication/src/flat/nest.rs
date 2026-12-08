@@ -112,7 +112,7 @@ struct Bits {
 
 /// The 64-cell words that hold `cells` cells.
 fn words_for(cells: usize) -> usize {
-    cells / 64 + usize::from(cells % 64 != 0)
+    cells / 64 + usize::from(!cells.is_multiple_of(64))
 }
 
 impl Bits {
@@ -272,10 +272,10 @@ fn stamp(bits: &mut Bits, ring: &[P2], x0: f64, y0: f64, cell: f64, delta: f64) 
             for pair in v.windows(2) {
                 if let [p, q] = pair {
                     wind += p.1;
-                    if wind != 0 {
-                        if let Some((c0, c1)) = centres_in(p.0, q.0, x0, cell, nx) {
-                            bits.set_span(r0 + k, c0, c1);
-                        }
+                    if wind != 0
+                        && let Some((c0, c1)) = centres_in(p.0, q.0, x0, cell, nx)
+                    {
+                        bits.set_span(r0 + k, c0, c1);
                     }
                 }
             }
@@ -290,10 +290,10 @@ fn stamp(bits: &mut Bits, ring: &[P2], x0: f64, y0: f64, cell: f64, delta: f64) 
             continue;
         };
         for r in ra..=rb {
-            if let Some((xa, xb)) = capsule_span(a, b, yc(r), delta) {
-                if let Some((c0, c1)) = centres_in(xa, xb, x0, cell, nx) {
-                    bits.set_span(r, c0, c1);
-                }
+            if let Some((xa, xb)) = capsule_span(a, b, yc(r), delta)
+                && let Some((c0, c1)) = centres_in(xa, xb, x0, cell, nx)
+            {
+                bits.set_span(r, c0, c1);
             }
         }
     }

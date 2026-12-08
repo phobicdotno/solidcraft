@@ -45,9 +45,9 @@ const DROP_BELOW: usize = 1;
 /// How long the settings stay still before they are sliced again (seconds).
 pub(crate) const DEBOUNCE_S: f64 = 0.3;
 /// Most dowel holes the form offers: the recipe's.
-const MAX_DOWELS: i64 = solidcraft_engine::kernel::fab::MAX_DOWELS as i64;
+const MAX_DOWELS: i64 = solidcraft_feature_fabrication::slice_body::MAX_DOWELS as i64;
 /// Most upright or rod slices the form offers: the recipe's.
-const MAX_SLICES: i64 = solidcraft_engine::kernel::fab::MAX_SLICES as i64;
+const MAX_SLICES: i64 = solidcraft_feature_fabrication::slice_body::MAX_SLICES as i64;
 /// Most warnings listed; the rest are counted.
 const MAX_WARNINGS: usize = 6;
 /// Most triangles the 3D preview draws, all plates together (3 million): half the viewport's
@@ -102,7 +102,7 @@ impl Fab {
     /// The commands' defaults (the recipe's, `solidcraft_kernel::fab`), in the design's length
     /// unit.
     pub fn new(doc: &solidcraft_engine::doc::Document) -> Fab {
-        use solidcraft_engine::kernel::fab::{DEFAULT_KERF, DEFAULT_SETTINGS as D, DEFAULT_SHEETS as S, DEFAULT_TOOL_DIAMETER};
+        use solidcraft_feature_fabrication::slice_body::{DEFAULT_KERF, DEFAULT_SETTINGS as D, DEFAULT_SHEETS as S, DEFAULT_TOOL_DIAMETER};
         let len = |mm: f64| crate::length_input::model(doc, mm);
         Fab {
             style: STACKED,
@@ -928,6 +928,7 @@ pub(crate) fn built(app: &SolveApp) -> crate::preview::Built {
         tapered: Vec::new(),
         stopped: None,
         mirror_meets: None,
+        grown: None,
         points: Vec::new(),
         placed: None,
         layer: None,
