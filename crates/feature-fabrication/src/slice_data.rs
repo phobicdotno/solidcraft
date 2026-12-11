@@ -474,3 +474,7 @@ mod tests {
         assert_eq!((sheet.cuts.len(), sheet.parts), (1, vec!["S1".to_owned()]));
     }
 }
+
+#[cfg(test)]
+#[path = "slice_measure_tests.rs"]
+mod slice_measure;
