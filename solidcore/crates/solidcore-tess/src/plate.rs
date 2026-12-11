@@ -301,11 +301,11 @@ mod tests {
         let lo = mesh
             .positions
             .iter()
-            .fold(Vec3::new(f64::MAX, f64::MAX, f64::MAX), |m, p| m.min(*p));
+            .fold(Vec3::new(f64::MAX, f64::MAX, f64::MAX), |m, p| cad_geom::vec_geom::Vec3Geom::min(m, *p));
         let hi = mesh
             .positions
             .iter()
-            .fold(Vec3::new(f64::MIN, f64::MIN, f64::MIN), |m, p| m.max(*p));
+            .fold(Vec3::new(f64::MIN, f64::MIN, f64::MIN), |m, p| cad_geom::vec_geom::Vec3Geom::max(m, *p));
         assert!(
             (lo.y + 10.0).abs() < 1e-9 && (hi.y + 4.0).abs() < 1e-9,
             "{lo:?} {hi:?}"
