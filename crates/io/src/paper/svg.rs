@@ -27,9 +27,9 @@
 
 use std::fmt::Write;
 
+use cad_values::Vec2;
 use solidcraft_geom::Aabb2;
 use solidcraft_geom::paper::{Clip, FillRule, GridDashes, GridItem, GridPath, GridPoint, GridReport, Picture, Pictures, Piece, Prepared};
-use solidcraft_kernel::api::record::Vec2;
 
 use super::png::{PICTURE_DPI, picture_png};
 use super::{NANOMETRES, PaperColour};
@@ -100,22 +100,13 @@ fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02X}{g:02X}{b:02X}")
 }
 
-/// The largest number `nano` takes, in millimetres either way: far past any scene's 2e5.
-const MAX_NUMBER_MM: f64 = 9e9;
-
-/// A value in millimetres as whole nanometres (for the sheets of `fab_out`).
-pub(crate) fn nano(v: f64) -> Result<i64> {
-    let n = (v * 1e6).round();
-    if n.abs() <= MAX_NUMBER_MM * 1e6 { Ok(n as i64) } else { Err(IoError::Invalid("a number too large (or not a number) for the SVG".into())) }
-}
-
 /// Nanometres written as millimetres onto `out`, with up to six decimals.
-pub(crate) fn push_number(out: &mut String, n: i64) {
+fn push_number(out: &mut String, n: i64) {
     NANOMETRES.push(out, n);
 }
 
 /// [`push_number`] as its own text, for the numbers written once per document.
-pub(crate) fn number(n: i64) -> String {
+fn number(n: i64) -> String {
     let mut text = String::new();
     push_number(&mut text, n);
     text
