@@ -6668,6 +6668,7 @@ dependencies = [
  "cad-geom",
  "cad-values",
  "serde",
+ "serde_json",
  "solidcraft-feature-holes",
  "solidcraft-kernel",
  "solidcraft-kernel-api",
