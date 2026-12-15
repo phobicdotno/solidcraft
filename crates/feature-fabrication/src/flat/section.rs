@@ -214,8 +214,7 @@ fn section_at(b: &Body, axis: Axis, at: f64, chord: f64, centre: [f64; 3]) -> Fl
     }
     // u x v is the axis' normal: the plane's x and y are the slice's u and v
     let plane = Plane { origin: Vec3::from(point), x: Vec3::from(u), y: Vec3::from(v) };
-    let regions =
-        solidcraft_kernel::plane_section_regions(b, &plane, JOIN).map_err(|error| FlatError::Section { axis, at, error })?;
+    let regions = solidcraft_kernel::plane_section_regions(b, &plane, JOIN).map_err(|error| FlatError::Section { axis, at, error })?;
     let loops = regions.iter().map(|r| 1 + r.holes.len()).sum::<usize>();
     if loops > MAX_SECTION_CURVES {
         return Err(FlatError::TooBig("section curves"));
