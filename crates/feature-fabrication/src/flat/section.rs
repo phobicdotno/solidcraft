@@ -2,8 +2,8 @@
 //!
 //! The kernel's facade sections the body ([`solidcraft_kernel::plane_section_regions`]): its
 //! exact section curves, read as lines, arcs and free-form segments in the plane, joined end to
-//! end into closed loops within the join tolerance (the chord held to 1e-3..=0.05 mm) and its
-//! holes placed. Each loop is sampled within a share of the caller's chord tolerance
+//! end into closed loops within the join tolerance ([`JOIN`], 1e-3 mm) and its holes placed.
+//! Each loop is sampled within a share of the caller's chord tolerance
 //! ([`Loop2Geom::polyline`]), taken to the slice's `(u, v)` of [`Axis::directions`],
 //! simplified and filled even-odd, so a loop inside another is a hole. Sampling and simplifying
 //! each take a share of the chord, leaving the rest for the kernel's own tracing of the section
@@ -37,13 +37,20 @@ pub const MAX_SECTION_CURVES: usize = 20_000;
 /// The most sample points one section may have, all loops together.
 pub const MAX_SECTION_SAMPLES: usize = 2_000_000;
 
-/// The least and the most (mm) [`join_tolerance`] allows curve ends to be apart.
-const JOIN_RANGE: (f64, f64) = (1e-3, 0.05);
+/// How far apart (mm) two curve ends may be and still join. A join drops one of the two ends, so
+/// where curves meet the outline may be off by this much on top of the chord. It is not a share
+/// of the chord: the kernel's section curves of neighbouring faces meet far closer (about 1e-13
+/// mm in the flat and app `fab` tests), and a tolerance as tight as a share of the smallest
+/// chord would refuse sections whose curves meet only within the kernel's tolerances. Nor does
+/// it grow with the chord: the kernel takes a planar face whose vertices are all within this of
+/// the plane as the section there, whole, so it stays at half of [`VERTEX_CLEARANCE`] and a
+/// plane [`BrepSection`] has moved clear of the vertices holds no face of the body.
+const JOIN: f64 = 1e-3;
 
 /// How far (mm) a section plane keeps from every vertex of the body when it can: twice the
-/// least join tolerance, so the section curves of the faces about a vertex, which pass within
+/// join tolerance, so the section curves of the faces about a vertex, which pass within
 /// the plane's distance of it, do not come within a join of each other there.
-pub const VERTEX_CLEARANCE: f64 = 2.0 * JOIN_RANGE.0;
+pub const VERTEX_CLEARANCE: f64 = 2.0 * JOIN;
 
 /// The first nudge (mm), 0.01: five clearances, so a plane on a vertex clears it with room to
 /// spare, and the clearance about each nudge stays apart from the plane's own.
@@ -71,7 +78,7 @@ pub(crate) const CHORD_RANGE: (f64, f64) = (1e-4, 10.0);
 // `SAMPLE_SHARE` of the traced curves, and simplifying keeps the outline within
 // `SIMPLIFY_SHARE` of the samples. Their errors add up, so the shares add up to at most 1 and
 // the outline stays within the chord of the exact section, except where curve ends are joined
-// (see `join_tolerance`, which is not a share).
+// (see `JOIN`, which is not a share).
 const SAMPLE_SHARE: f64 = 0.85;
 const SIMPLIFY_SHARE: f64 = 0.05;
 
@@ -184,7 +191,7 @@ impl Sectioner for BrepSection<'_> {
 
 /// The material of body `b` on the plane `axis = at` exactly (no nudging), in the slice
 /// coordinates of [`Axis::directions`], its outlines within `chord` mm of the exact section
-/// (plus [`join_tolerance`] where curves meet). The plane's point is `centre` moved onto the
+/// (plus [`JOIN`] where curves meet). The plane's point is `centre` moved onto the
 /// plane (the body's middle, so the section's plane coordinates stay small however far the body
 /// is from the origin).
 ///
@@ -208,7 +215,7 @@ fn section_at(b: &Body, axis: Axis, at: f64, chord: f64, centre: [f64; 3]) -> Fl
     // u x v is the axis' normal: the plane's x and y are the slice's u and v
     let plane = Plane { origin: Vec3::from(point), x: Vec3::from(u), y: Vec3::from(v) };
     let regions =
-        solidcraft_kernel::plane_section_regions(b, &plane, join_tolerance(chord)).map_err(|error| FlatError::Section { axis, at, error })?;
+        solidcraft_kernel::plane_section_regions(b, &plane, JOIN).map_err(|error| FlatError::Section { axis, at, error })?;
     let loops = regions.iter().map(|r| 1 + r.holes.len()).sum::<usize>();
     if loops > MAX_SECTION_CURVES {
         return Err(FlatError::TooBig("section curves"));
@@ -247,17 +254,6 @@ fn flatten(regions: &[Region2], offset: P2, chord: f64) -> FlatResult<Vec<Ring>>
 
 fn dot(p: [f64; 3], d: [f64; 3]) -> f64 {
     p[0] * d[0] + p[1] * d[1] + p[2] * d[2]
-}
-
-/// How far apart (mm) two curve ends may be and still join: the chord, held to `1e-3..=0.05`
-/// mm. A join drops one of the two ends, so where curves meet the outline may be off by this
-/// much on top of the chord: up to ten chords at the smallest chord (1e-4 mm), less than the
-/// chord above 0.05 mm. It is not a share of the chord: the kernel's section curves of
-/// neighbouring faces meet far closer (about 1e-13 mm in the flat and app `fab` tests), and a
-/// tolerance as tight as a share would refuse sections whose curves meet only within the
-/// kernel's tolerances.
-fn join_tolerance(chord: f64) -> f64 {
-    chord.clamp(JOIN_RANGE.0, JOIN_RANGE.1)
 }
 
 /// Takes `n` samples from the budget.
