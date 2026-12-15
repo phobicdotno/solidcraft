@@ -208,7 +208,7 @@ fn push_facing(mesh: &mut Mesh, [a, b, c]: [Vec3; 3], out: Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cad_geom::vec_geom::Vec3Geom as _;
+    use cad_geom::vec_geom as vg;
 
     fn square(x0: f64, y0: f64, side: f64) -> Vec<[f64; 2]> {
         vec![
@@ -302,11 +302,11 @@ mod tests {
         let lo = mesh
             .positions
             .iter()
-            .fold(Vec3::new(f64::MAX, f64::MAX, f64::MAX), |m, p| m.min(*p));
+            .fold(Vec3::new(f64::MAX, f64::MAX, f64::MAX), |m, p| vg::Vec3Geom::min(m, *p));
         let hi = mesh
             .positions
             .iter()
-            .fold(Vec3::new(f64::MIN, f64::MIN, f64::MIN), |m, p| m.max(*p));
+            .fold(Vec3::new(f64::MIN, f64::MIN, f64::MIN), |m, p| vg::Vec3Geom::max(m, *p));
         assert!(
             (lo.y + 10.0).abs() < 1e-9 && (hi.y + 4.0).abs() < 1e-9,
             "{lo:?} {hi:?}"
