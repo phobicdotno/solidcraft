@@ -40,31 +40,12 @@ use serde::{Deserialize, Serialize};
 use solidcraft_kernel::KernelError;
 use solidcraft_math::Vec3;
 
-/// The transcendental functions the flat module calls, through one module (as the kernel's own
-/// `det`): each calls the `std` method of the same name, so pinning one libm later is one place.
+/// The transcendental functions the flat module calls: the kernel's `cad_geom::det`, which gives
+/// every platform the same bits.
 pub(crate) mod det {
-    pub(crate) fn sin(x: f64) -> f64 {
-        x.sin()
-    }
-    pub(crate) fn cos(x: f64) -> f64 {
-        x.cos()
-    }
-    pub(crate) fn sin_cos(x: f64) -> (f64, f64) {
-        x.sin_cos()
-    }
-    pub(crate) fn acos(x: f64) -> f64 {
-        x.acos()
-    }
-    pub(crate) fn hypot(x: f64, y: f64) -> f64 {
-        x.hypot(y)
-    }
-    pub(crate) fn powi(x: f64, n: i32) -> f64 {
-        x.powi(n)
-    }
     #[cfg(test)]
-    pub(crate) fn log2(x: f64) -> f64 {
-        x.log2()
-    }
+    pub(crate) use cad_geom::det::log2;
+    pub(crate) use cad_geom::det::{acos, cos, hypot, powi, sin, sin_cos};
 }
 
 /// A point in a flat part's own 2D frame (mm).
