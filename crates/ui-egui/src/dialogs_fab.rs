@@ -939,7 +939,12 @@ pub(crate) fn built(app: &SolveApp) -> crate::preview::Built {
         report: None,
         joints: Vec::new(),
         plugin_view: None,
+        align_motion: None,
         centrelines: Vec::new(),
+        plates: Vec::new(),
+        members: Vec::new(),
+        routes: None,
+        evaluated: None,
     }
 }
 
