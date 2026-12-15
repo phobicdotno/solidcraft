@@ -12,6 +12,8 @@ pub mod bead;
 pub mod body;
 /// The stub build's exact face and edge reads, each refused.
 pub mod eval_geometry;
+/// The stub build's Slice for Laser / CNC meshes, under the solidcore build's names, each empty.
+pub mod fab;
 /// The stub build's Forms maths, each call refused or unanswered.
 pub mod form_services;
 /// The stub build's hidden lines: kernel-api's values, every drawing refused.

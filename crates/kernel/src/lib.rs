@@ -58,6 +58,9 @@ pub use stub::body::*;
 /// its adapter, each refused.
 #[cfg(not(feature = "solidcore"))]
 pub use stub::eval_geometry::{CurveGeometry, FaceGeometry, edge_geometry, face_geometry};
+/// The stub build's Slice for Laser / CNC meshes, as `solidcraft_kernel::fab` as in the solidcore build.
+#[cfg(not(feature = "solidcore"))]
+pub use stub::fab;
 /// The stub build's hidden lines, as `solidcraft_kernel::hlr` as in the solidcore build.
 #[cfg(not(feature = "solidcore"))]
 pub use stub::hlr;
