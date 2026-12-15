@@ -302,11 +302,15 @@ mod tests {
         let lo = mesh
             .positions
             .iter()
-            .fold(Vec3::new(f64::MAX, f64::MAX, f64::MAX), |m, p| vg::Vec3Geom::min(m, *p));
+            .fold(Vec3::new(f64::MAX, f64::MAX, f64::MAX), |m, p| {
+                vg::Vec3Geom::min(m, *p)
+            });
         let hi = mesh
             .positions
             .iter()
-            .fold(Vec3::new(f64::MIN, f64::MIN, f64::MIN), |m, p| vg::Vec3Geom::max(m, *p));
+            .fold(Vec3::new(f64::MIN, f64::MIN, f64::MIN), |m, p| {
+                vg::Vec3Geom::max(m, *p)
+            });
         assert!(
             (lo.y + 10.0).abs() < 1e-9 && (hi.y + 4.0).abs() < 1e-9,
             "{lo:?} {hi:?}"
