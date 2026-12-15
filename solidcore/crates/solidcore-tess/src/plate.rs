@@ -121,7 +121,7 @@ fn polygons(rings: &[Vec<[f64; 2]>]) -> Option<Vec<Ring<[f64; 2]>>> {
     if rings.is_empty() || rings.iter().map(Vec::len).sum::<usize>() > MAX_PLATE_CORNERS {
         return None;
     }
-    let apart = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) > SAME;
+    let apart = |p: [f64; 2], q: [f64; 2]| cad_geom::det::hypot(p[0] - q[0], p[1] - q[1]) > SAME;
     let mut loops = Vec::new();
     for (i, ring) in rings.iter().enumerate() {
         let mut pts: Vec<[f64; 2]> = Vec::new();
@@ -208,6 +208,7 @@ fn push_facing(mesh: &mut Mesh, [a, b, c]: [Vec3; 3], out: Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cad_geom::vec_geom::Vec3Geom as _;
 
     fn square(x0: f64, y0: f64, side: f64) -> Vec<[f64; 2]> {
         vec![
