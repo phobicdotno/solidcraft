@@ -989,14 +989,16 @@ fn a_rule_gap_a_hair_off_the_bodys_own_at_a_corner_is_recognized() {
     }
 }
 
-/// The same tube with a straight seam and its top cut by a plane tilted 0.00005 rad from square
-/// (review of #32848): the cut rim is an ellipse's arc that rises and falls 150 · 0.00005 =
-/// 0.0075 mm round the tube, inside the band a coil's seam is taken for a straight line in. A
-/// plane cuts it, no swept wall, so it keeps the curve through its points: the flat pattern's
-/// top side is not one straight line.
+/// The same tube with a straight seam and its top cut by a plane tilted 0.00003 rad from square
+/// (review of #32848): the cut rim is an ellipse's arc that rises and falls 150 · 0.00003 =
+/// 0.0045 mm round the tube, well inside the band a coil's seam is taken for a straight line in
+/// on both of the wall's sides (at 0.00005 rad the outer side lay 0.0102 mm off its chord, just
+/// outside the band, and kept its curve whether or not the swept wall was asked for). A plane
+/// cuts it, no swept wall, so it keeps the curve through its points: the flat pattern's top side
+/// is not one straight line, which would hold its points level.
 #[test]
 fn a_rim_a_slightly_tilted_plane_cuts_in_a_rolled_tube_keeps_its_curve() {
-    let tilt = 0.000_05_f64;
+    let tilt = 0.000_03_f64;
     let mut s = Session::default();
     run(&mut s, "solid.cylinder", json!({"radius": 150, "height": 200}));
     run(&mut s, "solid.cylinder", json!({"radius": 147, "height": 200, "operation": "cut", "targets": ["Body1"]}));
@@ -1015,7 +1017,7 @@ fn a_rim_a_slightly_tilted_plane_cuts_in_a_rolled_tube_keeps_its_curve() {
     let segments: Vec<&Value> =
         flat["outline_shapes"].as_array().into_iter().flatten().flat_map(|o| o["segments"].as_array().into_iter().flatten()).collect();
     // The top side's points: along the tube they rise and fall with the rim, about twice
-    // 0.0075 mm at the neutral radius, where one straight line would hold them to nothing.
+    // 0.0045 mm, where one straight line would hold them to nothing.
     let top: Vec<f64> = segments
         .iter()
         .flat_map(|x| x["line"].as_array().into_iter().flatten())
@@ -1023,7 +1025,7 @@ fn a_rim_a_slightly_tilted_plane_cuts_in_a_rolled_tube_keeps_its_curve() {
         .filter(|along| *along > 100.0)
         .collect();
     let (low, high) = top.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| (l.min(*x), h.max(*x)));
-    assert!(segments.len() > 6 && high - low > 0.01 && high - low < 0.02, "{} segments, {low} to {high}", segments.len());
+    assert!(segments.len() > 6 && high - low > 0.006 && high - low < 0.012, "{} segments, {low} to {high}", segments.len());
 }
 
 /// A rolled tube (R 150 outside, 3 thick, 200 long) with a slanted seam a coil cuts in it
