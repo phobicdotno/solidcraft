@@ -10,7 +10,7 @@
 
 use std::f64::consts::TAU;
 
-use solidcore_record::Vec3;
+use cad_values::Vec3;
 use solidcraft_kernel::profiles::{self, ProfileCurve as Curve};
 use solidcraft_kernel::{Body, BoolOp, Contour, FillOptions, affine, box_solid, transform};
 
@@ -23,7 +23,7 @@ use crate::weld_groove_revolved::revolved_groove_weld;
 use crate::weld_passes::weld_passes;
 use crate::weld_plug::{PlugFace, PlugStyle, plug_weld};
 use crate::weld_projection::{Projection, ProjectionShape, ProjectionWeld, projection_site, projection_weld};
-use crate::weld_seam::{SeamLook, SeamPiece, SeamWeld, Turn, seam_site, seam_weld};
+use crate::weld_seam::{SeamLook, SeamPiece, SeamShows, SeamWeld, Turn, seam_site, seam_weld};
 use crate::weld_spot::{SpotLook, SpotSide, SpotWeld, spot_site, spot_weld};
 use crate::weld_stake::{StakeTolerances, StakeWeld, stake_site, stake_weld};
 use crate::weld_stud::{StudProcess, stud_site_from_side};
@@ -32,7 +32,7 @@ use crate::weld_tolerance::Level;
 
 const AXIS: [f64; 3] = [1.0, 2.0, 3.0];
 const SHIFT: [f64; 3] = [10.0, -20.0, 5.0];
-const UP: [f64; 3] = [0.0, 0.0, 1.0];
+pub(crate) const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 fn angle() -> f64 {
     37f64.to_radians()
@@ -54,40 +54,40 @@ fn moved_body(b: &Body) -> Body {
     transform(b, SHIFT.into(), Vec3::ZERO, AXIS.into(), angle()).unwrap()
 }
 
-fn block(lo: [f64; 3], hi: [f64; 3]) -> Body {
+pub(crate) fn block(lo: [f64; 3], hi: [f64; 3]) -> Body {
     box_solid(Vec3::from(lo), Vec3::from(hi)).unwrap()
 }
 
 /// A 40 × 40 sheet from `z` up `t`, centred on the z axis.
-fn sheet(z: f64, t: f64) -> Body {
+pub(crate) fn sheet(z: f64, t: f64) -> Body {
     block([-20.0, -20.0, z], [20.0, 20.0, z + t])
 }
 
 /// The record face of `b` that is a plane square to `n` through `p`.
-fn face_at(b: &Body, n: [f64; 3], p: [f64; 3]) -> usize {
+pub(crate) fn face_at(b: &Body, n: [f64; 3], p: [f64; 3]) -> usize {
     (0..b.face_count())
         .find(|&f| b.face_square_level(f, n.into(), p.into()).unwrap().is_some_and(|l| l.level.abs() < 1e-9))
         .unwrap_or_else(|| panic!("no face square to {n:?} through {p:?}"))
 }
 
 /// The lower (1.5) and upper (1.0) sheet, here or moved.
-fn sheets(there: bool) -> [Body; 2] {
+pub(crate) fn sheets(there: bool) -> [Body; 2] {
     let [lower, upper] = [sheet(0.0, 1.5), sheet(1.5, 1.0)];
     if there { [moved_body(&lower), moved_body(&upper)] } else { [lower, upper] }
 }
 
 /// A point here, or moved.
-fn at(p: [f64; 3], there: bool) -> [f64; 3] {
+pub(crate) fn at(p: [f64; 3], there: bool) -> [f64; 3] {
     if there { moved(p) } else { p }
 }
 
 /// A direction here, or turned.
-fn dir(v: [f64; 3], there: bool) -> [f64; 3] {
+pub(crate) fn dir(v: [f64; 3], there: bool) -> [f64; 3] {
     if there { turned(v) } else { v }
 }
 
 /// The weld built here, moved, against the weld built there.
-fn same_moved(here: &[Body], there: &[Body], what: &str) {
+pub(crate) fn same_moved(here: &[Body], there: &[Body], what: &str) {
     assert_eq!(here.len(), there.len(), "{what}: body count");
     assert!(!here.is_empty(), "{what}: no body");
     for (i, (h, t)) in here.iter().zip(there).enumerate() {
@@ -102,7 +102,7 @@ fn same_moved(here: &[Body], there: &[Body], what: &str) {
 
 /// [`same_moved`] to a relative volume `volume` and a box `mm`: for a bead whose section face is
 /// fitted (a curved joint), whose fit on parts turned is not the same surface to the last digits.
-fn same_moved_within(here: &[Body], there: &[Body], what: &str, volume: f64, mm: f64) {
+pub(crate) fn same_moved_within(here: &[Body], there: &[Body], what: &str, volume: f64, mm: f64) {
     assert_eq!(here.len(), there.len(), "{what}: body count");
     assert!(!here.is_empty(), "{what}: no body");
     for (i, (h, t)) in here.iter().zip(there).enumerate() {
@@ -156,6 +156,7 @@ fn a_resistance_seam_follows_its_sheets() {
             thicknesses: s.sheets.iter().map(|x| x.thickness).collect(),
             width: 5.0,
             look: SeamLook::Band,
+            shows: SeamShows::Marks,
             room: s.room,
         };
         seam_weld(&weld).unwrap().pieces.into_iter().map(|p| p.body).collect()
@@ -277,7 +278,8 @@ fn a_slot_weld_follows_its_plates() {
 fn a_fillet_weld_between_two_parts_follows_them_read_back() {
     let build = |there: bool| -> Vec<Body> {
         let [web, base] = [block([-4.0, -20.0, 8.0], [4.0, 20.0, 40.0]), block([-30.0, -20.0, 0.0], [30.0, 20.0, 8.0])];
-        let [web, base] = if there { [&web, &base].map(|b| Body::from_record(moved_body(b).record().clone()).unwrap()) } else { [web, base] };
+        let [web, base] =
+            if there { [&web, &base].map(|b| Body::from_record(moved_body(b).try_record().unwrap().clone()).unwrap()) } else { [web, base] };
         let weld = FilletWeld {
             part: &web,
             others: vec![&base],
@@ -289,9 +291,13 @@ fn a_fillet_weld_between_two_parts_follows_them_read_back() {
             face: FilletFace::Convex { height: 1.0 },
             other_side: false,
             spans: Vec::new(),
+            row: None,
+            start: None,
             ends: [crate::weld_fillet::End::Square; 2],
             family: crate::weld_tolerance::Family::Iso,
             level: crate::weld_tolerance::Level::C,
+            concavity: None,
+            second: None,
         };
         vec![fillet_weld(&weld).unwrap().body]
     };
@@ -305,7 +311,8 @@ fn a_fillet_weld_round_a_rod_on_a_plate_follows_them_read_back() {
     let build = |there: bool| -> Vec<Body> {
         let rod = solidcraft_kernel::cylinder(Vec3::new(0.0, 0.0, 8.0), Vec3::new(0.0, 0.0, 1.0), 10.0, 30.0).unwrap();
         let plate = block([-30.0, -30.0, 0.0], [30.0, 30.0, 8.0]);
-        let [rod, plate] = if there { [&rod, &plate].map(|b| Body::from_record(moved_body(b).record().clone()).unwrap()) } else { [rod, plate] };
+        let [rod, plate] =
+            if there { [&rod, &plate].map(|b| Body::from_record(moved_body(b).try_record().unwrap().clone()).unwrap()) } else { [rod, plate] };
         let weld = FilletWeld {
             part: &rod,
             others: vec![&plate],
@@ -314,9 +321,13 @@ fn a_fillet_weld_round_a_rod_on_a_plate_follows_them_read_back() {
             face: FilletFace::Flat,
             other_side: false,
             spans: Vec::new(),
+            row: None,
+            start: None,
             ends: [crate::weld_fillet::End::Square; 2],
             family: crate::weld_tolerance::Family::Iso,
             level: crate::weld_tolerance::Level::C,
+            concavity: None,
+            second: None,
         };
         vec![fillet_weld(&weld).unwrap().body]
     };
@@ -341,9 +352,13 @@ fn a_fillet_weld_follows_its_part() {
             face: FilletFace::Convex { height: 1.0 },
             other_side: false,
             spans: Vec::new(),
+            row: None,
+            start: None,
             ends: [crate::weld_fillet::End::Square; 2],
             family: crate::weld_tolerance::Family::Iso,
             level: crate::weld_tolerance::Level::C,
+            concavity: None,
+            second: None,
         };
         vec![fillet_weld(&weld).unwrap().body]
     };
@@ -352,8 +367,8 @@ fn a_fillet_weld_follows_its_part() {
 
 /// `b` moved as [`moved_body`] moves it, then read back from its record as a saved document holds
 /// it.
-fn moved_read_back(b: &Body) -> Body {
-    Body::from_record(moved_body(b).record().clone()).unwrap()
+pub(crate) fn moved_read_back(b: &Body) -> Body {
+    Body::from_record(moved_body(b).try_record().unwrap().clone()).unwrap()
 }
 
 /// tacks along the joint of a stem standing on a plate (two parts), both moved and read back.
@@ -410,7 +425,7 @@ const BEVEL: f64 = 4.618_802_153_517_006;
 
 /// The two 8 mm plates of a V groove 2 apart, 120 long along z, their tops at y = 0, with a 30°
 /// bevel each and no land; here, or moved and read back.
-fn vee_plates(there: bool) -> (Body, Body) {
+pub(crate) fn vee_plates(there: bool) -> (Body, Body) {
     let o = BEVEL;
     let l = |a: [f64; 2], b: [f64; 2]| Curve::Line { start: [a[0], a[1], 0.0], end: [b[0], b[1], 0.0] };
     let plate = |s: f64| {
