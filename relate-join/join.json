@@ -1,0 +1,73 @@
+{
+ "commands": [
+  {
+   "command": "file.insert_step",
+   "params": {
+    "path": "knee-plate.step"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": {
+     "origin": [
+      0,
+      0,
+      945.956
+     ],
+     "x_dir": [
+      1,
+      0,
+      0
+     ],
+     "y_dir": [
+      0,
+      1,
+      0
+     ]
+    },
+    "name": "Outline"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "sketch": "Outline",
+    "points": [
+     [
+      154.5,
+      -1620
+     ],
+     [
+      244.5,
+      -1620
+     ],
+     [
+      244.5,
+      -1410.414
+     ],
+     [
+      102.161,
+      -1268.075
+     ],
+     [
+      -25.118,
+      -1268.075
+     ]
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "Outline",
+    "distance": "5",
+    "operation": "join",
+    "targets": [
+     "Gusset Side Upper"
+    ]
+   }
+  }
+ ]
+}
