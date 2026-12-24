@@ -22565,6 +22565,102 @@ fn a_part_turns_spline_top_moves_as_its_share_of_the_full_turn() {
     }
 }
 
+/// #36371: how tightly a face curves on the side it is to move to, by closed forms: a cylinder's and
+/// a ball's radius; a cone's radius over the cosine of its slope, least at the narrow end of the face
+/// and not of the surface; a ring's tube one way and its hole the other; a parabola's
+/// `15^2 / (2 * 18)` at its top. A move that stays under it, or goes the other way, names nothing,
+/// whatever else stops it.
+#[test]
+fn a_moved_face_names_the_radius_its_move_must_stay_under() {
+    all_fixes();
+    let subtract = |a: Body, b: Body| {
+        let made = crate::boolean::boolean(a, b, crate::BooleanOp::Subtract);
+        made.unwrap().unwrap()
+    };
+    let drilled = || {
+        subtract(
+            block(),
+            make_cylinder([15.0, 10.0, -1.0], 3.0, 12.0).unwrap(),
+        )
+    };
+    let cone = || crate::make_cone([0.0; 3], 20.0, 5.0, 15.0).unwrap();
+    // cut off above 7.5, where its radius is 12.5
+    let cut = || {
+        let above = make_box([-30.0, -30.0, 7.5], [60.0, 60.0, 20.0]).unwrap();
+        subtract(cone(), above)
+    };
+    let ring = || crate::make_torus([0.0; 3], 10.0, 3.0).unwrap();
+    // from (40, 20) up to a crest at 38 over 25 and down to (10, 20)
+    let crest = || {
+        let top = crate::sweep::Curve::Nurbs {
+            degree: 2,
+            points: [[40.0, 20.0], [25.0, 56.0], [10.0, 20.0]]
+                .map(|[x, z]| [x, 0.0, z, 1.0])
+                .to_vec(),
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        };
+        revolved_under(top, 2.0 * PI)
+    };
+    let slope = 2.0_f64.sqrt();
+    // each body, which face of it, the way it moves and the radius
+    type Case<'a> = (&'a str, Body, fn(&Extent3d) -> bool, f64, f64);
+    let round: fn(&Extent3d) -> bool = |x| x.max().z - x.min().z > 1.0;
+    let hole: fn(&Extent3d) -> bool =
+        |x| (x.max().x - x.min().x - 6.0).abs() < 1e-3 && x.max().z - x.min().z > 1.0;
+    let cases: [Case; 8] = [
+        (
+            "cylinder",
+            make_cylinder([0.0; 3], 4.0, 10.0).unwrap(),
+            round,
+            -1.0,
+            4.0,
+        ),
+        ("hole", drilled(), hole, 1.0, 3.0),
+        (
+            "ball",
+            make_sphere([1.0, 2.0, 3.0], 5.0).unwrap(),
+            round,
+            -1.0,
+            5.0,
+        ),
+        ("cone", cone(), round, -1.0, 5.0 * slope),
+        ("cut cone", cut(), round, -1.0, 12.5 * slope),
+        ("ring's tube", ring(), round, -1.0, 3.0),
+        ("ring's hole", ring(), round, 1.0, 7.0),
+        ("crest", crest(), |x| x.min().z > 15.0, -1.0, 6.25),
+    ];
+    for (name, body, pick, side, radius) in cases {
+        let o = order(&body);
+        let picked = face(&body, &o, pick);
+        let fold = |by: f64| super::faces_fold(&body, &o, &[picked], side * by).unwrap();
+        for by in [radius * 1.001, radius + 0.5, radius * 3.0] {
+            let found = fold(by).unwrap_or_else(|| panic!("{name} by {by}: no fold named"));
+            assert_eq!(found.face, picked, "{name} by {by}");
+            assert!(
+                (found.radius - radius).abs() < 1e-6,
+                "{name} by {by}: {found:?}"
+            );
+        }
+        for by in [radius * 0.999, 0.5 * radius] {
+            assert_eq!(fold(by), None, "{name} by {by}");
+        }
+    }
+    // the other way: nothing curves there
+    let pin = make_cylinder([0.0; 3], 4.0, 10.0).unwrap();
+    let o = order(&pin);
+    let wall = face(&pin, &o, round);
+    let ends = (0..3).find(|&i| i != wall).unwrap();
+    assert_eq!(super::faces_fold(&pin, &o, &[wall], 9.0).unwrap(), None);
+    assert_eq!(super::faces_fold(&pin, &o, &[ends], -90.0).unwrap(), None);
+    // of several faces, the tightest
+    let both = super::faces_fold(&pin, &o, &[ends, wall], -9.0).unwrap();
+    assert_eq!(both.map(|f| f.face), Some(wall));
+    assert_eq!(
+        super::faces_fold(&pin, &o, &[7], -9.0),
+        Err(Error::Argument)
+    );
+}
+
 /// solidcraft#37378: a skin of the body moved over another whole, so no face crosses any other.
 /// A 20 cube's side moved 15 over a separate 5 cube 5 beside it left that cube a hollow of the
 /// 35 x 20 x 20 block (13 875). A piece in another's hollow, grown past the hollow's walls or past

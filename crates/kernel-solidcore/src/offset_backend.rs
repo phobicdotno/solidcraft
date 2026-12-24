@@ -17,6 +17,7 @@ use solidcraft_geom::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use solidcore_record::Vec3;
+use solidcraft_kernel_api::error::moved_fold_words;
 use solidcraft_smlib::history::Order;
 use solidcraft_smlib::{Brep, CheckLevel, Error as SmError};
 
@@ -560,13 +561,49 @@ pub(crate) fn offset_faces(b: &Body, at: &[Vec3], distance: f64) -> Result<(Body
     let (sb, order) = smlib_operand_ordered(b)?;
     let picked = picked_faces(NAME, b, &sb, order.as_ref(), at, true)?;
     let tagged = sb.tagged(0).map_err(|e| failed(NAME, "tag", e))?;
-    let r = tagged.offset_faces_by_index(&picked.smlib, distance).map_err(|e| refused(NAME, None, e))?;
+    let r = tagged.offset_faces_by_index(&picked.smlib, distance).map_err(|e| move_refused(NAME, &tagged, &picked.smlib, distance, e))?;
     let (r, h) = finish_run(NAME, b, &sb, order, r)?;
     let mut moved = moved_faces(r, h, b, &picked.input);
     if let Some(settled) = crate::swept_face::settled(NAME, b, &picked.input, Some(distance), &moved)? {
         moved = settled;
     }
     Ok((moved, picked.input))
+}
+
+/// The refusal `e` of the move of `faces` of `tagged` by `distance`, naming how far the move can go
+/// where one of the faces would fold over itself (#36371): that is so whatever the kernel's move
+/// met first, so it says more than a neighbour that could not be extended, a body that failed its
+/// check or room that could not be shown. A refusal that names a limit of its own at or under the
+/// fold's keeps its words, and so does one where no face is proved to fold. No smaller move is
+/// tried, as for a shell's fold ([`shell_with_walls`]): each is a whole move, and the bound is known.
+/// Limits that read the same in the words (to 1e-6 mm) count as the same.
+fn move_refused(op: &str, tagged: &Brep, faces: &[usize], distance: f64, e: SmError) -> KernelError {
+    let limit = own_limit(&e);
+    let error = refused(op, None, e);
+    let code = crate::failure::code_for(&error);
+    let fold = match crate::smlib_boolean::stopped(&error) {
+        true => None,
+        false => tagged.faces_fold_by_index(faces, distance).ok().flatten(),
+    };
+    let error = match fold.filter(|f| limit.is_none_or(|own| own - f.radius > 1e-6)).and_then(|f| moved_fold_words(f.radius, f.at)) {
+        Some(words) => KernelError::Invalid(format!("{op}: {words}")),
+        None => error,
+    };
+    crate::failure::remember(error, code)
+}
+
+/// The largest move a refusal names itself: a round's radius, a curved neighbour's side, a face
+/// that closes between its neighbours.
+fn own_limit(e: &SmError) -> Option<f64> {
+    use solidcore_ops::{Error as Ops, OffsetRefusal as Why};
+    let (SmError::Refused(Ops::OffsetRefused { why, .. }) | SmError::RefusedWithDiagnostic { refusal: Ops::OffsetRefused { why, .. }, .. }) = e
+    else {
+        return None;
+    };
+    match why {
+        Why::Collapses { radius: limit, .. } | Why::PastSide { largest: limit } | Why::FaceCloses { largest: limit } => Some(limit.abs()),
+        _ => None,
+    }
 }
 
 /// `r` with `history`, the picked faces recorded as moved (Modified).

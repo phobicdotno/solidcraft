@@ -370,6 +370,8 @@ use crate::topology::{
 const OP_OFFSET: &str = "offset::offset_executive::p2::offset_brep";
 const OP_SHELL: &str = "offset::offset_executive::p2::shell_brep";
 const OP_SOLID: &str = "offset::offset_executive::p2::do_solid_offset";
+/// The operation of [`moved_faces_fold`].
+const OP_MOVED_FOLD: &str = "offset::offset_executive::p2::moved_faces_fold";
 const OP_EXTENDED: &str = "offset::offset_executive::p2::do_extended_offset";
 const OP_API_SHELL: &str = "offset::offset_executive::p2::api_shell_brep_full";
 const OP_API_OFFSET: &str = "offset::offset_executive::p2::api_offset_brep_full";
@@ -820,6 +822,115 @@ fn face_fold(
             Regularity::Regular | Regularity::NotCertified => None,
         },
     )
+}
+
+/// The radius a moved face curves at, too tight for its move, and where ([`moved_faces_fold`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MovedFaceFold {
+    /// The face, of the body before the move.
+    pub face: FaceId,
+    /// The face's least radius of curvature on the side it was to move to: a radius it attains,
+    /// found by the search a wall's fold refusal names its largest wall by
+    /// ([`crate::offset::construction::sheets::least_wall_at`]). Moved that far or farther the
+    /// face has no regular surface there.
+    pub radius: f64,
+    /// The point of the face where it curves so.
+    pub at: [f64; 3],
+}
+
+/// Not upstream (solidcraft#36371): of the faces `faces` of the solid `original`, the one that
+/// curves tightest on the side a move of `distance` along the outward normals (negative: into the
+/// body) takes it to, where such a move reaches or passes that radius: the face's offset is proved
+/// to collapse or to fold over itself at a point of the face
+/// ([`crate::offset::construction::sheets::singular_at`], [`face_regularity`]). `None` where no
+/// face is proved to, which says nothing more: a neighbour may still stop the move, and a fold may
+/// go unproved.
+///
+/// It is for a move that was refused: the local operation makes no fold test of its own
+/// (`offset_face_prefix`), so its refusal of a folded face tells of whatever failed after.
+///
+/// # Errors
+///
+/// A cancel or an empty fuel tank. A face that cannot be tested is passed over.
+pub fn moved_faces_fold(
+    kernel: &Kernel,
+    original: &Brep,
+    faces: &[FaceId],
+    distance: f64,
+) -> Result<Option<MovedFaceFold>> {
+    let mut tightest: Option<MovedFaceFold> = None;
+    for &face in faces {
+        kernel.check_cancelled(OP_MOVED_FOLD)?;
+        match moved_face_fold(kernel, original, face, distance) {
+            Err(e) if e.is_cancelled() || e.is_out_of_fuel() => return Err(e),
+            Ok(Some(fold)) if tightest.is_none_or(|t| fold.radius < t.radius) => {
+                tightest = Some(fold);
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(tightest)
+}
+
+/// [`moved_faces_fold`] of the one face `face`.
+fn moved_face_fold(
+    kernel: &Kernel,
+    original: &Brep,
+    face: FaceId,
+    distance: f64,
+) -> Result<Option<MovedFaceFold>> {
+    use crate::offset::construction::sheets::{least_wall_at, singular_at, FaceRegion, Regularity};
+    let Some(surface) = original.face(face)?.surface.as_ref() else {
+        return Ok(None);
+    };
+    if matches!(
+        surface.kind(),
+        crate::surface::surface::SurfaceKind::Plane(_)
+    ) {
+        return Ok(None);
+    }
+    let Some(nurb) = crate::topology::brep::p3::with_nurb(kernel, surface)? else {
+        return Ok(None);
+    };
+    let Some(base) = nurb.gw_nurb() else {
+        return Ok(None);
+    };
+    // the surface's normal is the face's outward one on the face use it runs with
+    let Some(outer) = crate::topology::face::p2::outer_faceuse(original, face)? else {
+        return Ok(None);
+    };
+    let along = if original.faceuse(outer)?.orientation == OrientType::Same {
+        distance
+    } else {
+        -distance
+    };
+    let domain = crate::topology::face::p2::uv_domain(original, face)?;
+    let uv_box = [domain.min.x, domain.max.x, domain.min.y, domain.max.y];
+    // the box's least radius: beyond the move, nothing on the face folds
+    let Some(least) = least_wall_at(kernel, base, along, Some(uv_box))?
+        .filter(|least| singular_at(least.radius, along, original.tolerance()).is_some())
+    else {
+        return Ok(None);
+    };
+    let trimmed = TrimmedFace::of(kernel, original, face, uv_box)?;
+    let [u, v] = least.at;
+    let (radius, at) = if trimmed.as_ref().is_some_and(|t| t.contains(u, v)) {
+        let p = surface.evaluate_point(kernel, crate::math::Point2::new(u, v))?;
+        (least.radius, [p.x, p.y, p.z])
+    } else {
+        // tightest off the face, or trims that cannot be bounded: the search over the face itself
+        match face_regularity(kernel, original, face, base, along, uv_box, Some(least))? {
+            Regularity::Folds {
+                largest,
+                at: Some(at),
+            } => (largest, at),
+            Regularity::Folds { at: None, .. } | Regularity::Regular | Regularity::NotCertified => {
+                return Ok(None)
+            }
+        }
+    };
+    let finite = radius.is_finite() && at.iter().all(|c| c.is_finite());
+    Ok(finite.then_some(MovedFaceFold { face, radius, at }))
 }
 
 /// Not upstream (#18239): refuses an inset of `wall` of the closed solid `original` (its

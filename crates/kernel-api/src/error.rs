@@ -147,6 +147,52 @@ pub fn fold_words(op: &str, largest: &Option<f64>, at: &Option<[f64; 3]>) -> Str
     }
 }
 
+/// The words of an Offset Face's refusal for a moved face that would fold over itself (#36371), the
+/// catalogs' English for `diagnostic.offset_face_folds`: the words between its values, in order.
+const MOVED_FOLD: [&str; 4] = [
+    "the moved face would fold over itself at (",
+    "), where its radius of curvature is ",
+    " mm; in this direction the distance must be less than ",
+    " mm, and the faces around it may allow less",
+];
+
+/// The refusal of a move that takes a face to its least radius of curvature `radius` on that side or
+/// past it, at the point `at`. The bound is a shell's ([`fold_wall_bound`]): a move must stay under it,
+/// and one that does may still be refused for the faces beside it, so no distance is said to build.
+/// `None` for a radius that shows as 0 mm (a crease or a point), which bounds no move.
+pub fn moved_fold_words(radius: f64, at: [f64; 3]) -> Option<String> {
+    let mm = trimmed_mm;
+    // no "-0": the point is only shown
+    let [x, y, z] = at.map(|v| mm(if v.abs() < 5e-7 { 0.0 } else { v }));
+    let [head, curves, under, end] = MOVED_FOLD;
+    // the bound of the radius as shown: the last digits of a cylinder's sampled 5 make no 5.01
+    let (radius, bound) = (mm(radius), mm(fold_wall_bound((radius * 1e6).round() / 1e6)));
+    (radius != "0").then(|| format!("{head}{x}, {y}, {z}{curves}{radius}{under}{bound}{end}"))
+}
+
+/// A refusal that holds [`moved_fold_words`], in its parts, so that the interface can say it in its
+/// own language: what comes before, the point, the radius and the bound in mm as written, what
+/// comes after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MovedFoldParts<'a> {
+    pub before: &'a str,
+    pub at: &'a str,
+    pub radius: &'a str,
+    pub bound: &'a str,
+    pub after: &'a str,
+}
+
+/// The parts of a refusal in [`moved_fold_words`]' words; `None` for any other text.
+pub fn moved_fold_parts(text: &str) -> Option<MovedFoldParts<'_>> {
+    let [head, curves, under, end] = MOVED_FOLD;
+    let (before, rest) = text.split_once(head)?;
+    let (at, rest) = rest.split_once(curves)?;
+    let (radius, rest) = rest.split_once(under)?;
+    let (bound, after) = rest.split_once(end)?;
+    let numbers = at.split(", ").chain([radius, bound]).all(|n| n.parse::<f64>().is_ok());
+    numbers.then_some(MovedFoldParts { before, at, radius, bound, after })
+}
+
 /// The bound a fold refusal names for a face whose least radius of curvature on the wall's side
 /// is `radius` (the kernel's largest wall): a wall must be thinner than the radius, since a wall
 /// of the radius or more folds or collapses the face's offset there (#20781). It is a bound, not
@@ -329,6 +375,17 @@ mod tests {
             fold(Some(1e-9), None),
             "invalid input: shell: the face comes to a sharp crease or point, where it curves with a radius under 0.000001 mm on that side, so the face's offset would fold there at any wall on that side (control points that coincide make such a crease); make the face smooth there by moving those control points apart"
         );
+        let moved = moved_fold_words(6.126_370_7, [18.0, -1e-9, 23.5]).unwrap();
+        assert_eq!(
+            moved,
+            "the moved face would fold over itself at (18, 0, 23.5), where its radius of curvature is 6.126371 mm; in this direction the distance must be less than 6.13 mm, and the faces around it may allow less"
+        );
+        let text = format!("offset faces: {moved} (as it is)");
+        let parts = MovedFoldParts { before: "offset faces: ", at: "18, 0, 23.5", radius: "6.126371", bound: "6.13", after: " (as it is)" };
+        assert_eq!(moved_fold_parts(&text), Some(parts));
+        assert_eq!(moved_fold_parts(&text.replace("6.13", "enough")), None);
+        assert!(moved_fold_words(5.0 + 1e-12, [0.0; 3]).unwrap().contains("less than 5 mm"));
+        assert_eq!(moved_fold_words(1e-9, [0.0; 3]), None);
         assert_eq!(fold(None, None), "invalid input: shell: the wall is thicker than a face curves, so the face's offset would fold there");
         assert_eq!(
             words(KernelError::Refused { op: "fillet".into(), kernel: "probe".into(), why: "does not take it".into() }),

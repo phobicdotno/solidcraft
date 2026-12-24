@@ -2434,3 +2434,84 @@ fn offset_face_moves_the_torus_like_top_of_every_part_turn() {
         }
     }
 }
+
+/// A profile of #36371's kind in the XZ plane, closed by `top`, turned full about Z. It hangs below
+/// the XY plane.
+fn turned_profile(lines: Value, top: (&str, Value)) -> Session {
+    let mut s = Session::default();
+    run(&mut s, "sketch.create", json!({"plane": "XZ"}));
+    run(&mut s, "sketch.line", json!({"points": lines}));
+    if !top.0.is_empty() {
+        run(&mut s, top.0, top.1);
+    }
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.revolve", json!({"axis": "Z", "angle": "360 deg"}));
+    s
+}
+
+/// [`turned_profile`] under a spline through `points`.
+fn turned_under_a_spline(points: Value) -> Session {
+    turned_profile(json!([[10, 20], [10, 0], [40, 0], [40, 20]]), ("sketch.spline.fit_point", json!({"points": points})))
+}
+
+/// What Offset Face says of a move of the face at `pick` by `d`: `None` where it builds.
+fn offset_face_says(s: &Session, pick: [f64; 3], d: f64) -> Option<String> {
+    let mut s = Session::opened((*s.doc).clone(), None);
+    s.execute("solid.offset_face", &json!({"body": "Body1", "faces": [pick], "distance": d})).err().map(|e| e.to_string())
+}
+
+/// The move of the face at `pick` builds at `under`, and past the radius it is refused with the bound.
+#[track_caller]
+fn names_the_bound(what: &str, s: &Session, pick: [f64; 3], under: f64, past: &[f64], radius: &str, bound: &str) {
+    assert_eq!(offset_face_says(s, pick, under), None, "{what} by {under}");
+    for &d in past {
+        let said = offset_face_says(s, pick, d).unwrap_or_else(|| panic!("{what} by {d} built"));
+        let fold = solidcraft_kernel::api::error::moved_fold_parts(&said).unwrap_or_else(|| panic!("{what} by {d}: {said}"));
+        assert!(fold.radius.starts_with(radius) && fold.bound == bound, "{what} by {d}: {said}");
+    }
+}
+
+/// #36371: where a moved spline top would fold over itself, the refusal says how far it can go. The
+/// radii are the profile's own, sampled 60,000 times from its Bezier spans outside the kernel:
+/// 6.986264 out and 6.126371 in for the wavy top, 6.345846 out and 0.547725 in for the tight one. The
+/// largest distance under each bound, to 0.01 mm, builds and the next does not.
+#[test]
+fn offset_face_says_how_far_a_spline_top_can_move() {
+    let wavy = turned_under_a_spline(json!([[40, 20], [32, 23], [25, 22], [18, 23.5], [10, 20]]));
+    let at = [0.0, 25.0, -22.0];
+    names_the_bound("wavy", &wavy, at, 6.98, &[6.99, 8.0], "6.98626", "6.99");
+    names_the_bound("wavy", &wavy, at, -6.12, &[-6.13, -8.0], "6.12637", "6.13");
+    let tight = turned_under_a_spline(json!([[40, 20], [27, 21], [25, 23], [23, 21], [10, 20]]));
+    let at = [0.0, 25.0, -23.0];
+    names_the_bound("tight", &tight, at, 6.34, &[6.35, 8.0], "6.34584", "6.35");
+    names_the_bound("tight", &tight, at, -0.54, &[-0.55, -2.0], "0.54772", "0.55");
+}
+
+/// #36371: the same of a cylinder and a torus, both of radius 5, which the kernel said "collapse onto
+/// a spine", or had no room, without a number.
+#[test]
+fn offset_face_says_how_far_a_cylinder_and_a_torus_can_move() {
+    let shaft = turned_profile(json!([[0, 0], [5, 0], [5, 20], [0, 20], [0, 0]]), ("", json!({})));
+    names_the_bound("shaft", &shaft, [5.0, 0.0, -10.0], -4.99, &[-5.0, -5.01, -9.0], "5", "5");
+    let neck = turned_profile(
+        json!([[10, 15], [10, 20], [0, 20], [0, 0], [10, 0], [10, 5]]),
+        ("sketch.arc.three_point", json!({"start": [10, 15], "through": [5, 10], "end": [10, 5]})),
+    );
+    names_the_bound("neck", &neck, [5.0, 0.0, -10.0], 4.9, &[5.0, 5.01, 9.0], "5", "5");
+}
+
+/// #36371: a cone from radius 20 to 5 over 15 closes its small end when moved in by `5 / sqrt 2` =
+/// 3.54, long before it folds, at `5 sqrt 2` = 7.071: between the two, the refusal does not blame how
+/// the face curves.
+#[test]
+fn offset_face_blames_no_fold_where_a_neighbour_is_the_limit() {
+    let cone = turned_profile(json!([[0, 0], [20, 0], [5, 15], [0, 15], [0, 0]]), ("", json!({})));
+    let at = [12.5, 0.0, -7.5];
+    assert_eq!(offset_face_says(&cone, at, -3.5), None);
+    for d in [-3.6, -5.0, -7.0] {
+        let said = offset_face_says(&cone, at, d).unwrap_or_else(|| panic!("{d} built"));
+        assert!(!said.contains("fold") && !said.contains("radius of curvature"), "{d}: {said}");
+    }
+    let said = offset_face_says(&cone, at, -7.1).unwrap();
+    assert!(said.contains("less than 7.08 mm, and the faces around it may allow less"), "{said}");
+}

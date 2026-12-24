@@ -255,7 +255,11 @@ but nothing outside its tests calls it yet.
 
 **A fold that is not refused.** The local operation runs neither test: a folding B-spline face is
 built there, its offset face comes out inside out and the executive's lamina-edge test takes it
-away, as upstream does (`offset_face_prefix`, `p2.rs`).
+away, as upstream does (`offset_face_prefix`, `p2.rs`). What such a move is then refused for tells of
+the stage that failed, not of the fold. `moved_faces_fold` (`p2.rs`; `faces_fold` in ops) answers
+afterwards, for a move that was refused: the least radius of curvature on the moved side over the
+picked faces, analytic ones too, where the distance is proved to reach or pass it. It is a bound the
+distance must stay under; a neighbour can stop the move sooner.
 
 **In ops**, `Folds` becomes `Error::WallFolds { largest }` (`solidcore-ops/src/offset.rs`,
 `offset_refused`), the touching walls and the vanishing edge their own errors, and every other

@@ -39,8 +39,8 @@ use solidcore::offset::offset_executive::closed_thicken::{
 };
 use solidcore::offset::offset_executive::p1::certified_offset_surface_with_joints;
 use solidcore::offset::offset_executive::p2::{
-    inset_cutting_necks, local_operation_simple, offset_brep_simple, shell_brep_simple,
-    OffsetOptions, ShellOptions,
+    inset_cutting_necks, local_operation_simple, moved_faces_fold, offset_brep_simple,
+    shell_brep_simple, OffsetOptions, ShellOptions,
 };
 use solidcore::offset::offset_executive::past_axis::torus_grown_past_its_hole;
 use solidcore::offset::offset_executive::tube_pinch::offset_with_pinched_rims;
@@ -969,6 +969,51 @@ pub fn offset_faces_with(
             Contract::Proved => replace_keeping(k, b, moved, expect, kept),
             Contract::Closed => replace_closed(k, b, moved, expect),
         }
+    })?
+}
+
+/// Where a face to move curves too tightly for the move ([`faces_fold`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceFold {
+    /// The face, a record face of the body as [`offset_faces`] takes it.
+    pub face: usize,
+    /// Its least radius of curvature on the side it was to move to: a move must stay under it.
+    pub radius: f64,
+    /// The point of the face where it curves so.
+    pub at: [f64; 3],
+}
+
+/// Whether the move of `faces` by `distance` that [`offset_faces`] refused could never build, as
+/// one of the faces would collapse or fold over itself: the tightest of them, with the radius the
+/// move must stay under (solidcraft#36371). `None` where no face is proved to fold: the move then
+/// stopped for another reason. `body` is only read.
+///
+/// # Errors
+/// [`Error::Argument`] for a face the body does not have or a distance [`offset_faces`] refuses;
+/// a cancellation or spent fuel.
+pub fn faces_fold(
+    body: &Body,
+    order: &Order,
+    faces: &[usize],
+    distance: f64,
+) -> Result<Option<FaceFold>> {
+    if !distance_ok(distance) {
+        return Err(Error::Argument);
+    }
+    read_body("OffsetFacesFold", body, |k, b| {
+        let picked = match faces_of(b, order, faces) {
+            Ok(f) => f,
+            Err(e) => return Ok(Err(e)),
+        };
+        let fold = moved_faces_fold(k, b, &picked, distance)?;
+        Ok(Ok(fold.and_then(|fold| {
+            let nth = picked.iter().position(|&f| f == fold.face)?;
+            Some(FaceFold {
+                face: *faces.get(nth)?,
+                radius: fold.radius,
+                at: fold.at,
+            })
+        })))
     })?
 }
 

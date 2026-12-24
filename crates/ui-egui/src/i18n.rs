@@ -149,8 +149,8 @@ pub trait LocaleNames {
     fn given_name(self, text: &str) -> String;
     /// Evaluation errors stay English for scripts; the empty Cut/Intersect hint that names
     /// another component, a feature's request to reselect a reference it lost, an open Stitch
-    /// result, a revolve axis hint, a profile pick with too many curves and a pattern's coordinate
-    /// range refusal are translated where they are shown. Other text is returned unchanged.
+    /// result, a revolve axis hint, a profile pick with too many curves, an Offset Face that would
+    /// fold over itself and a pattern's coordinate range refusal are translated where they are shown. Other text is returned unchanged.
     fn diagnostic(self, text: &str) -> String;
     /// Translate generated browser names and labels, preserving custom names otherwise.
     fn dynamic(self, text: &str) -> String;
@@ -619,6 +619,10 @@ impl LocaleNames for Locale {
         }
         if let Some(message) = curve_pick_error(self, text) {
             return message;
+        }
+        if let Some(fold) = solidcraft_engine::kernel::api::error::moved_fold_parts(text) {
+            let message = tr!(self, "diagnostic.offset_face_folds", point = fold.at, radius = fold.radius, bound = fold.bound);
+            return format!("{}{message}{}", fold.before, fold.after);
         }
         for id in [
             "diagnostic.pattern_circular_coordinate_range",
@@ -1735,6 +1739,21 @@ mod tests {
             format!("2 profiles of Bowl are bounded by exactly the curves {curves}"),
         ] {
             assert_eq!(Locale::for_language("zh").diagnostic(&lookalike), lookalike);
+        }
+    }
+
+    /// #36371: the kernel's words for a moved face that would fold are the catalog's English, and are
+    /// translated with their numbers kept.
+    #[test]
+    fn an_offset_face_that_would_fold_reads_in_the_interface_language() {
+        install();
+        let words = solidcraft_engine::kernel::api::error::moved_fold_words(6.126371, [18.0, 0.0, 23.5]).unwrap();
+        let message = format!("invalid input: offset faces: {words}");
+        assert_eq!(Locale::for_language("en").diagnostic(&message), message);
+        for language in ["ar", "de", "he", "ja", "ko", "vi", "zh"] {
+            let said = Locale::for_language(language).diagnostic(&message);
+            assert!(!said.contains("fold over itself"), "{language}: {said}");
+            assert!(["18, 0, 23.5", "6.126371", "6.13"].iter().all(|n| said.contains(n)), "{language}: {said}");
         }
     }
 
