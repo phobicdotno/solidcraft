@@ -11774,6 +11774,11 @@ fn a_cylinder_whose_circles_start_a_hair_apart_gets_a_seam_that_passes_the_check
 /// placement at the origin) between the circles `rims[i]` and `rims[i + 1]`, each `(z, radius,
 /// angle its one vertex is at)`, and a flat at either end. No wall has a seam in the file.
 fn stacked_walls(walls: &[(&str, &str)], rims: &[(f64, f64, f64)]) -> String {
+    stacked_walls_listed(walls, rims, &(0..walls.len()).collect::<Vec<_>>())
+}
+
+/// [`stacked_walls`] with its walls listed in the file in the order `listed`.
+fn stacked_walls_listed(walls: &[(&str, &str)], rims: &[(f64, f64, f64)], listed: &[usize]) -> String {
     let (up, down, x) = ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
     let mut w = Entities::default();
     let mut edges = Vec::new();
@@ -11785,7 +11790,8 @@ fn stacked_walls(walls: &[(&str, &str)], rims: &[(f64, f64, f64)]) -> String {
         edges.push(w.add(format!("EDGE_CURVE('',#{v},#{v},#{circle},.T.)")));
     }
     let mut faces = Vec::new();
-    for (&(kind, radii), pair) in walls.iter().zip(edges.windows(2)) {
+    for &i in listed {
+        let ((kind, radii), pair) = (walls[i], &edges[i..i + 2]);
         let a = w.axis([0.0; 3], up, x);
         let surface = w.add(format!("{kind}('',#{a},{radii})"));
         let bounds: Vec<String> = pair
@@ -11839,6 +11845,43 @@ fn a_ring_or_ball_whose_circles_start_a_hair_apart_gets_a_seam_that_passes_the_c
             assert_eq!(crate::validation::failing_check(body).unwrap(), crate::validation::Checked::Passed, "{what}, {hair}");
             let m = measure(body).unwrap_or_else(|e| panic!("{what}, {hair}: {e}"));
             assert!(rel(m.volume, volume) < 1e-6, "{what}, {hair}: volume {} for {volume}", m.volume);
+        }
+    }
+}
+
+/// The ring's band of the test above between two cylinders or two zones of a ball, its four circles
+/// each `hair` radians on from the one below, in every order the file can list the three walls in.
+/// Listed last, the ring came after both walls beside it had their seams: neither of its start
+/// vertices could move, one stayed beside its seam, and the part came in as "needs repair". The
+/// three seams are now on one line whatever the order.
+///
+/// By hand: a cylinder of radius 14 and height 3 holds 588 pi. The ball through the ring's circles
+/// has radius sqrt(3^2 + 14^2), and its zone from z = 3 to 5 holds pi (205 x 2 - (5^3 - 3^3) / 3),
+/// which is 1132 pi / 3. The ring's band is as above.
+#[test]
+fn a_ring_between_two_walls_passes_the_check_in_any_order_of_the_faces() {
+    use std::f64::consts::PI;
+    // asin 0.6
+    let ring = PI * (732.0 + 20.0 * (12.0 + 25.0 * 0.643_501_108_793_284_4));
+    let (ball, end) = (format!("{:?}", 205.0_f64.sqrt()), 180.0_f64.sqrt());
+    let torus = ("TOROIDAL_SURFACE", "10.,5.");
+    for (what, beside, (z, r), each) in [
+        ("cylinders", ("CYLINDRICAL_SURFACE", "14."), (6.0, 14.0), 588.0 * PI),
+        ("balls", ("SPHERICAL_SURFACE", ball.as_str()), (5.0, end), 1132.0 * PI / 3.0),
+    ] {
+        for hair in [0.0, 1e-8, 1e-7] {
+            let rims = [(-z, r, 0.0), (-3.0, 14.0, hair), (3.0, 14.0, 2.0 * hair), (z, r, 3.0 * hair)];
+            for listed in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+                let case = format!("{what}, {hair}, {listed:?}");
+                let imp = step_import(&stacked_walls_listed(&[beside, torus, beside], &rims, &listed)).unwrap_or_else(|e| panic!("{case}: {e}"));
+                assert_eq!(imp.bodies.len(), 1, "{case}: {:?}", imp.warnings);
+                assert!(imp.bodies[0].closed, "{case}: {:?}", imp.warnings);
+                assert!(!imp.warnings.iter().any(|w| w.contains("needs repair")), "{case}: {:?}", imp.warnings);
+                let body = &imp.bodies[0].body;
+                assert_eq!(crate::validation::failing_check(body).unwrap(), crate::validation::Checked::Passed, "{case}");
+                let (got, whole) = (measure(body).unwrap_or_else(|e| panic!("{case}: {e}")).volume, ring + 2.0 * each);
+                assert!(rel(got, whole) < 1e-6, "{case}: volume {got} for {whole}");
+            }
         }
     }
 }
@@ -13631,6 +13674,103 @@ fn a_store_gives_back_a_checked_import_only_for_the_same_bytes() {
     let changed = super::with_import_store(store.clone(), || step_import_shared(&other)).unwrap();
     assert_eq!(store.hits.load(Ordering::SeqCst), 1, "changed bytes are read again");
     assert_ne!(import_fingerprint(&changed), checked);
+}
+
+/// A 10 mm cube of six faces with edges of their own, the lid's four edges `lift` above its plane.
+fn cube_with_its_lids_edges_lifted(lift: f64) -> String {
+    // Each face: its corner, its two sides (counter-clockwise from outside) and its normal.
+    let faces: [[[f64; 3]; 4]; 6] = [
+        [[0.0, 0.0, 0.0], [0.0, 10.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+        [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0], [0.0, -1.0, 0.0]],
+        [[10.0, 10.0, 0.0], [-10.0, 0.0, 0.0], [0.0, 0.0, 10.0], [0.0, 1.0, 0.0]],
+        [[0.0, 10.0, 0.0], [0.0, -10.0, 0.0], [0.0, 0.0, 10.0], [-1.0, 0.0, 0.0]],
+        [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0], [1.0, 0.0, 0.0]],
+        [[0.0, 0.0, 10.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 1.0]],
+    ];
+    let mut lines: Vec<String> = Vec::new();
+    let mut add = |entity: String| {
+        let id = lines.len() + 1;
+        lines.push(format!("#{id}={entity};\n"));
+        id
+    };
+    let triple = |p: [f64; 3]| format!("({:?},{:?},{:?})", p[0], p[1], p[2]);
+    let mut made = Vec::new();
+    for (k, [o, u, v, n]) in faces.into_iter().enumerate() {
+        let up = if k == 5 { lift } else { 0.0 };
+        let corner = |a: f64, b: f64| [o[0] + a * u[0] + b * v[0], o[1] + a * u[1] + b * v[1], o[2] + a * u[2] + b * v[2] + up];
+        let corners = [corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)];
+        let sides = [u, v, u.map(|x| -x), v.map(|x| -x)];
+        let points = corners.map(|p| add(format!("CARTESIAN_POINT('',{})", triple(p))));
+        let vertices = points.map(|p| add(format!("VERTEX_POINT('',#{p})")));
+        let mut uses = Vec::new();
+        for (i, side) in sides.into_iter().enumerate() {
+            let along = add(format!("DIRECTION('',{})", triple(side.map(|x| x / 10.0))));
+            let vector = add(format!("VECTOR('',#{along},1.)"));
+            let line = add(format!("LINE('',#{},#{vector})", points[i]));
+            let edge = add(format!("EDGE_CURVE('',#{},#{},#{line},.T.)", vertices[i], vertices[(i + 1) % 4]));
+            uses.push(format!("#{}", add(format!("ORIENTED_EDGE('',*,*,#{edge},.T.)"))));
+        }
+        let bound = add(format!("EDGE_LOOP('',({}))", uses.join(",")));
+        let bound = add(format!("FACE_OUTER_BOUND('',#{bound},.T.)"));
+        let at = add(format!("CARTESIAN_POINT('',{})", triple(o)));
+        let normal = add(format!("DIRECTION('',{})", triple(n)));
+        let across = add(format!("DIRECTION('',{})", triple(u.map(|x| x / 10.0))));
+        let frame = add(format!("AXIS2_PLACEMENT_3D('',#{at},#{normal},#{across})"));
+        let plane = add(format!("PLANE('',#{frame})"));
+        made.push(format!("#{}", add(format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)"))));
+    }
+    let shell = add(format!("CLOSED_SHELL('',({}))", made.join(",")));
+    let solid = add(format!("MANIFOLD_SOLID_BREP('Cube',#{shell})"));
+    let length = add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".into());
+    let angle = add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))".into());
+    let sphere = add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())".into());
+    let accuracy = add(format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),#{length},'','')"));
+    let context = add(format!(
+        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{accuracy}))\
+         GLOBAL_UNIT_ASSIGNED_CONTEXT((#{length},#{angle},#{sphere}))REPRESENTATION_CONTEXT('',''))"
+    ));
+    add(format!("ADVANCED_BREP_SHAPE_REPRESENTATION('Cube',(#{solid}),#{context})"));
+    format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('cube','2026-01-01T00:00:00',(''),(''),'','','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
+        lines.concat()
+    )
+}
+
+/// A cube whose lid has its edges 0.17 or 0.28 mm off its plane: sewing the lid on gives the corners
+/// a tolerance over the 1 mm a body may have. The first import was refused by every operation, and
+/// the same file taken from the kept import was a sound solid. Both are the solid now: 10³ mm³, and
+/// 10³ − 1·1·10 with a square hole through it.
+#[test]
+fn a_cube_with_its_lids_edges_off_its_plane_imports_the_same_again() {
+    use std::sync::atomic::Ordering;
+    for lift in [0.17, 0.28] {
+        let text = cube_with_its_lids_edges_lifted(lift);
+        let store = Arc::new(MemoryStore::default());
+        super::forget_recent_step_imports();
+        let read = || {
+            let imp = super::with_import_store(store.clone(), || step_import_shared(&text)).unwrap();
+            imp.report.checks.wait();
+            imp
+        };
+        let first = read();
+        store.wait_for(1);
+        super::forget_recent_step_imports();
+        let again = read();
+        assert_eq!(store.hits.load(Ordering::SeqCst), 1, "{lift}: the second import is the kept one");
+        for (which, imp) in [("first", &first), ("again", &again)] {
+            let [cube] = imp.bodies.as_slice() else { panic!("{lift} {which}: {:?}", imp.warnings) };
+            assert!(cube.closed, "{lift} {which}");
+            let volume = measure(&cube.body).unwrap_or_else(|e| panic!("{lift} {which}: {e}")).volume;
+            assert!((volume - 1000.0).abs() < 1e-6, "{lift} {which}: {volume}");
+            let pin = box_solid(Vec3::new(4.0, 4.0, -5.0), Vec3::new(5.0, 5.0, 15.0)).unwrap();
+            let cut = boolean(&cube.body, &pin, BoolOp::Cut).unwrap().unwrap();
+            let volume = measure(&cut).unwrap().volume;
+            assert!((volume - 990.0).abs() < 1e-6, "{lift} {which}: {volume} with the hole");
+        }
+        assert_eq!(first.bodies[0].body.record(), again.bodies[0].body.record(), "{lift}");
+        assert_eq!(first.report.checks.issues(), again.report.checks.issues(), "{lift}");
+    }
 }
 
 /// Rewrite only the FILE_NAME time stamp of an exported STEP text, as a re-export from
