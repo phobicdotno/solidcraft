@@ -32489,7 +32489,167 @@ fn replay(
     sources: Option<&SourceStates>,
 ) -> Result<()> {
     let plan = copy_plan(doc, vals, st, f.component, features, mats, pattern, false, None, doc.feature_index(f.id))?;
-    replay_planned(doc, vals, f, st, features, plan, None, history, warning, sources)
+    replay_planned(doc, vals, f, st, features, plan, None, history, warning, sources)?;
+    keep_stored_copy_names(st, f);
+    Ok(())
+}
+
+/// Gives the bodies a pattern or mirror of features made the names stored for them, in the order
+/// the model lists them, which is the order the session stores them in. The copies of a new body
+/// are made, and take their names, before a copied cut splits them, and the model lists a piece
+/// right after the body it was cut from. So with two or more copies the names were stored as
+/// "copy 1, its piece, copy 2, its piece" and handed out as "copy 1, copy 2, then the pieces":
+/// the second copy took the name of the first one's piece (#38529). Nothing changes where every
+/// body has its stored name already, where no cut split anything, or where the stored names are
+/// older than the split ([`names_stored_after_split`]).
+fn keep_stored_copy_names(st: &mut ModelState, f: &Feature) {
+    // A Join's stored names are those of the pieces it leaves (`join_pattern_copies`).
+    if f.body_names.is_empty() || matches!(f.kind, FeatureKind::Pattern { join: true, .. }) {
+        return;
+    }
+    let mut made: Vec<(String, Option<String>)> = Vec::new();
+    let mut outside: Vec<&str> = Vec::new();
+    for b in &st.bodies {
+        if b.feature != f.id || b.kept_removed {
+            outside.push(b.name.as_str());
+        } else if b.separated_from.as_ref().is_some_and(|(_, join)| *join == f.id) {
+            // A piece a copied join kept apart takes its name from `split_names`.
+            return;
+        } else {
+            made.push((b.name.clone(), b.split_from.clone()));
+        }
+    }
+    let stored = |k: usize| f.body_names.get(k).map(|n| n.trim()).filter(|n| !n.is_empty());
+    let as_stored = made.iter().enumerate().all(|(k, (name, _))| stored(k).is_none_or(|n| n == name));
+    if as_stored || made.iter().all(|(_, from)| from.is_none()) || !names_stored_after_split(&f.body_names, &made, &outside) {
+        return;
+    }
+    let mut names = BodyNames { taken: outside.iter().map(|n| n.to_string()).collect(), next: std::collections::HashMap::new() };
+    let given: Vec<Option<String>> = (0..made.len()).map(|k| stored(k).filter(|n| names.taken.insert(n.to_string())).map(str::to_string)).collect();
+    // A body with no stored name, or whose stored name another feature's body has, keeps the name
+    // it has. One that lost it to the body it is stored for is numbered as a new one is.
+    let mut renamed: BTreeMap<String, String> = BTreeMap::new();
+    let mut counter = st.body_counter;
+    let mut piece_numbers: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (name, from) in &made {
+        if let Some(from) = from {
+            piece_numbers.entry(from).or_default().extend(piece_number(name, from));
+        }
+    }
+    for ((name, from), given) in made.iter().zip(given) {
+        let new = given.unwrap_or_else(|| {
+            let parent = from.as_ref().map(|from| (from, renamed.get(from).unwrap_or(from)));
+            let parent_renamed = parent.is_some_and(|(was, now)| was != now);
+            if !parent_renamed && names.taken.insert(name.clone()) {
+                return name.clone();
+            }
+            match parent {
+                // The pieces are numbered in the order they were cut off, as when they are made: the
+                // model lists the piece of a later cut first (#38720).
+                Some((was, parent)) => {
+                    let own = piece_number(name, was);
+                    let earlier = piece_numbers.get(was.as_str()).map_or(0, |all| all.iter().filter(|n| Some(**n) < own).count());
+                    names.first_free(parent, earlier as u64 + 1)
+                }
+                None => {
+                    let is_copy_of = |b: &&ModelBody| {
+                        replayed_face_owners(st, f.id, b).iter().any(|(_, i)| st.bodies.get(*i).is_some_and(|copy| copy.name == *name))
+                    };
+                    let source = st.bodies.iter().filter(|b| b.feature != f.id && b.split_from.is_none()).find(is_copy_of);
+                    match source.map(|b| b.name.as_str()).filter(|n| !crate::is_counted_body_name(n)) {
+                        Some(source) => pattern_copy_name(&mut names, f, None, source),
+                        // A copy of a body with a counted name is counted too, as when it is made.
+                        None => loop {
+                            counter += 1;
+                            let n = format!("Body{counter}");
+                            if !st.reserved_body_names.contains(&n) && names.taken.insert(n.clone()) {
+                                break n;
+                            }
+                        },
+                    }
+                }
+            }
+        });
+        renamed.insert(name.clone(), new);
+    }
+    st.body_counter = counter;
+    rename_made_bodies(st, &renamed);
+}
+
+/// The number `n` of a body named `base (n)`.
+fn piece_number(name: &str, base: &str) -> Option<usize> {
+    name.strip_prefix(base)?.strip_prefix(" (")?.strip_suffix(')')?.parse().ok()
+}
+
+/// Whether the names `body_names` were stored when copied cuts had already split the bodies `made`
+/// (each with the body it was split off), so that each piece has a place among them. Names stored
+/// before the cut split anything hold the copies alone: `Plate (2)`, `Plate (3)`. The pieces split
+/// off a body are numbered from 1 on, in the order they were cut off, which need not be the order
+/// the model lists them in (#38720), while a body's copies are numbered from 2 on. So a 1 is a
+/// piece's number, and so are numbers no higher than there are names stored for the body's pieces
+/// (the 1 may have been renamed): as many copies would reach one more. A renamed copy among them
+/// would not: `Post`, `Post (2)`, `Chip` are three copies, or one with its two pieces. With one name
+/// stored for each copy they are the copies', unless the body they are numbered after is itself
+/// numbered as a copy (`Plate (3)`, `Plate (3) (2)`), as no copies are.
+/// `outside`: the names of the bodies the feature did not make.
+fn names_stored_after_split(body_names: &[String], made: &[(String, Option<String>)], outside: &[&str]) -> bool {
+    let stored = |k: usize| body_names.get(k).map(|n| n.trim()).filter(|n| !n.is_empty());
+    let places: BTreeMap<&str, usize> = made.iter().enumerate().map(|(k, (name, _))| (name.as_str(), k)).collect();
+    // For each body split: how many of its pieces have a stored name, and the highest number after
+    // its own name among those (0: none is numbered so, `usize::MAX`: one is a copy's name).
+    let mut pieces: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
+    for (k, (_, from)) in made.iter().enumerate() {
+        // Only the pieces of the feature's own copies: a piece of another body is numbered as a copy is.
+        let Some(parent) = from.as_deref().and_then(|from| places.get(from)) else { continue };
+        let Some(name) = stored(k) else { continue };
+        let number = match stored(*parent).and_then(|parent| piece_number(name, parent)) {
+            Some(1) => return true,
+            Some(number) => number,
+            None if crate::is_counted_body_name(name) || outside.iter().any(|source| piece_number(name, source).is_some()) => usize::MAX,
+            None => 0,
+        };
+        let (named, highest) = pieces.entry(*parent).or_default();
+        *named += 1;
+        *highest = number.max(*highest);
+    }
+    let one_name_a_copy = body_names.len() == made.iter().filter(|(_, from)| from.is_none()).count();
+    let is_copy = |k: usize| stored(k).is_some_and(|name| outside.iter().any(|source| piece_number(name, source).is_some()));
+    pieces.iter().any(|(parent, (named, highest))| (1..=*named).contains(highest) && (!one_name_a_copy || is_copy(*parent)))
+        || body_names.len() == made.len() && pieces.values().all(|(_, highest)| *highest == 0)
+}
+
+/// Renames bodies a feature has just made, each key of `renamed` to its value, all at once: a new
+/// name that is another body's old one never cascades. What the state keeps by body name follows.
+fn rename_made_bodies(st: &mut ModelState, renamed: &BTreeMap<String, String>) {
+    if renamed.iter().all(|(old, new)| old == new) {
+        return;
+    }
+    for body in &mut st.bodies {
+        if let Some(name) = renamed.get(&body.name) {
+            // The body's worked-out face names follow it, as `Model::rename_body` keeps them.
+            body.names = body.names.renamed(&body.name, name);
+            body.name.clone_from(name);
+        }
+        for from in body.split_from.iter_mut().chain(body.separated_from.as_mut().map(|(from, _)| from)) {
+            if let Some(name) = renamed.get(from.as_str()) {
+                from.clone_from(name);
+            }
+        }
+    }
+    // Cosmetic and modelled threads were attached under the names the bodies had until now.
+    for thread in st.threads.iter_mut().chain(st.modelled_threads.values_mut().flatten()) {
+        if let Some(name) = renamed.get(&thread.body) {
+            thread.body.clone_from(name);
+        }
+    }
+    for i in 0..st.surface_sheets.len() {
+        if let Some(name) = st.surface_sheets.get(i).and_then(|sheet| renamed.get(&sheet.body))
+            && let Some(sheet) = st.surface_sheets.get_mut(i)
+        {
+            sheet.body.clone_from(name);
+        }
+    }
+    st.grown = std::mem::take(&mut st.grown).into_iter().map(|(name, grown)| (renamed.get(&name).cloned().unwrap_or(name), grown)).collect();
 }
 
 /// The motion the in-place Moves recorded in `st` after `src`, and before timeline index
@@ -38917,7 +39077,7 @@ fn eval_feature_kind(
                     replay_planned(doc, vals, f, st, features, plan, Some((&mut produced, mats.len())), history, warning, sources)?;
                     let mut counts = BTreeMap::<usize, usize>::new();
                     let mut renamed = BTreeMap::new();
-                    for body in &mut st.bodies {
+                    for body in &st.bodies {
                         let Some(&(instance, member)) = produced.get(&body.name) else { continue };
                         let i = u64::try_from(instance)
                             .ok()
@@ -38933,25 +39093,9 @@ fn eval_feature_kind(
                         if !taken.insert(name.clone()) {
                             return Err(DocError::Invalid(format!("Body name `{name}` is already in use")));
                         }
-                        renamed.insert(body.name.clone(), name.clone());
-                        // The body's worked-out face names follow it, as `Model::rename_body` keeps them.
-                        body.names = body.names.renamed(&body.name, &name);
-                        body.name = name;
+                        renamed.insert(body.name.clone(), name);
                     }
-                    // Cosmetic and modelled threads were attached during replay under the temporary names.
-                    // Remap once, so a final name matching another temporary name cannot cascade.
-                    for thread in st.threads.iter_mut().chain(st.modelled_threads.values_mut().flatten()) {
-                        if let Some(name) = renamed.get(&thread.body) {
-                            thread.body.clone_from(name);
-                        }
-                    }
-                    for i in 0..st.surface_sheets.len() {
-                        if let Some(name) = st.surface_sheets.get(i).and_then(|sheet| renamed.get(&sheet.body))
-                            && let Some(sheet) = st.surface_sheets.get_mut(i)
-                        {
-                            sheet.body.clone_from(name);
-                        }
-                    }
+                    rename_made_bodies(st, &renamed);
                 } else {
                     replay(doc, vals, f, st, features, &mats, Some(pattern), history, warning, sources)?;
                 }
@@ -43288,6 +43432,34 @@ mod body_name_tests {
         for name in ["Nut", "Nut (1)", "Nut (0)", "Nut (02)", "Nut (+2)", "Nut ( 2)", " Nut (2)", "Nut (2) ", " (2)"] {
             assert_eq!(disambiguated_body_name_base(name), None, "{name}");
         }
+    }
+
+    /// Which stored names are those of a pattern's copies and their pieces, and which are older than
+    /// the cuts that split the copies: `X`, `Y` and `Z` are copies of `Plate`, each split by two cuts, and
+    /// the model lists the piece of the second cut first (#38720).
+    #[test]
+    fn stored_names_of_split_copies_are_told_from_those_of_copies_alone() {
+        let made: Vec<(String, Option<String>)> = ["X", "Y", "Z"]
+            .into_iter()
+            .flat_map(|copy| {
+                [(copy.to_string(), None), (format!("{copy} (2)"), Some(copy.to_string())), (format!("{copy} (1)"), Some(copy.to_string()))]
+            })
+            .collect();
+        let after_split = |stored: &[&str]| {
+            let stored: Vec<String> = stored.iter().map(|n| (*n).to_string()).collect();
+            names_stored_after_split(&stored, &made, &["Plate"])
+        };
+        assert!(after_split(&["Plate (3)", "Plate (3) (2)", "Plate (3) (1)", "Plate (4)", "Plate (4) (2)", "Plate (4) (1)"]));
+        // The first piece of the one copy there was is renamed.
+        assert!(after_split(&["Plate (3)", "Plate (3) (2)", "Chip"]));
+        // Copies alone, numbered after `Plate`, or after the first of them.
+        assert!(!after_split(&["Plate (2)", "Plate (3)", "Plate (4)"]));
+        assert!(!after_split(&["Post", "Post (2)"]));
+        assert!(!after_split(&["Post", "Post (2)", "Post (3)"]));
+        // The third of them is renamed.
+        assert!(!after_split(&["Post", "Post (2)", "Chip"]));
+        // A copy of the second body it copies, `Plate`, among the names.
+        assert!(!after_split(&["Post", "Post (2)", "Plate (2)"]));
     }
 
     /// Imported bodies get the names one-at-a-time naming gives them, in time linear in the
