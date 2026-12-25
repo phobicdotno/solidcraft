@@ -572,8 +572,8 @@ pub struct Raised {
     pub open: Vec<Region2>,
 }
 
-/// How far below the face, as a share of the round's reach, a bore must run to count as one of the
-/// part's holes there and not as a pocket in what stands on the face.
+/// How far below the face, as a share of the round's reach, the holes in it are looked for. A bore
+/// that ends higher is looked for above its end ([`first_end`]).
 const BORE_BELOW: f64 = 1e-3;
 
 /// How far aside, as a share of that depth, a hole's middle may move over the lower half of it and
@@ -601,11 +601,13 @@ const FOOT_SAMPLES: usize = 32;
 /// boss's foot, sharp or rounded; a hole's rim falls away), but not a loop that holds `picked`,
 /// the edge the round is of. The part has material over the face inside such a foot, so a round
 /// that covers a pin fills the space above it too: the material kept over the face's outline is
-/// kept over the pin's foot as well. Not over a bore that runs down through the pin past the face
-/// ([`BORE_BELOW`]): that is a hole in the face as any other, and stays open. One that ends higher
-/// is a pocket in the pin, covered where the round covers its mouth. Nothing where a hole in the face
-/// runs at an angle to it ([`BORE_ASIDE`]): the opening straight over it would leave out some of
-/// the round. And the bores that open on the face itself, those at an angle left out.
+/// kept over the pin's foot as well. Not over a bore that runs down through the pin past the face,
+/// however little: that is a hole in the face as any other, and stays open (covered, what of it lies
+/// below the face would be a closed space in the part). One that ends in the pin, or on the face, is
+/// a pocket in the pin, covered where the round covers its mouth. Nothing where a hole in the face
+/// runs at an angle to it ([`BORE_ASIDE`]) down to [`BORE_BELOW`]: the opening straight over it would
+/// leave out some of the round. A bore at an angle that ends higher is covered, and its end below the
+/// face stays as a closed space. And the bores that open on the face itself, those at an angle left out.
 ///
 /// # Errors
 /// Those of [`face_get_boundary_loops`], [`is_concave_edge`] and [`plane_section_regions`].
@@ -650,8 +652,24 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
             .flat_map(|region| region.holes)
             .collect())
     };
+    // A hole at an angle to the face, in a foot or beside it, moves aside on its way down: each hole
+    // `depth` below the face, and whether it runs square to the face over the lower half of that.
+    let holes_down_to = |depth: f64| -> Result<Vec<(Loop2, bool)>> {
+        let (deep, half) = (holes_at(depth)?, holes_at(0.5 * depth)?);
+        let still = |a: &Loop2, b: &Loop2| {
+            let (a, b) = (middle(a), middle(b));
+            crate::math::det::hypot(a.x - b.x, a.y - b.y) <= BORE_ASIDE * depth
+        };
+        Ok(deep
+            .into_iter()
+            .map(|hole| {
+                let square = half.iter().any(|o| still(&hole, o));
+                (hole, square)
+            })
+            .collect())
+    };
     let depth = c.reach * BORE_BELOW;
-    let (deep, half) = (holes_at(depth)?, holes_at(0.5 * depth)?);
+    let deep = holes_down_to(depth)?;
     // most of its corners: one may lie within a sampled outline's own error of the foot
     let in_a_foot = |hole: &Loop2| {
         feet.iter().any(|foot| {
@@ -663,26 +681,31 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
             2 * held > hole.segs.len()
         })
     };
-    // A hole at an angle to the face, in a foot or beside it, moves aside on its way down. The
-    // opening straight over it is not the hole's, so nothing here is taken as standing on the face.
-    let still = |a: &Loop2, b: &Loop2| {
-        let (a, b) = (middle(a), middle(b));
-        crate::math::det::hypot(a.x - b.x, a.y - b.y) <= BORE_ASIDE * depth
-    };
-    let square = |hole: &Loop2| half.iter().any(|o| still(hole, o));
-    if !feet.is_empty() && !deep.iter().all(square) {
+    // A bore may end, or change its width or its middle, before that depth: the bores are the holes
+    // halfway down to the first such end, where each is as it leaves the face.
+    let near = first_end(k, b, c, &feet, [4.0 * tol, depth])?
+        .map(|end| holes_down_to(0.5 * end))
+        .transpose()?;
+    // The opening straight over a hole at an angle is not the hole's, so nothing here is taken as
+    // standing on the face. A hole that only steps aside further down runs square at the face.
+    let all_square = |holes: &[(Loop2, bool)]| holes.iter().all(|&(_, square)| square);
+    if !feet.is_empty() && !all_square(&deep) && !near.as_deref().is_some_and(all_square) {
         return Ok(Raised::default());
     }
-    for hole in deep {
-        if in_a_foot(&hole) {
+    for (hole, square) in near.as_ref().unwrap_or(&deep) {
+        if *square && in_a_foot(hole) {
             out.bores.push(Region2 {
                 outer: hole.reversed(),
                 holes: Vec::new(),
             });
+        }
+    }
+    for (hole, square) in deep {
+        if in_a_foot(&hole) {
             continue;
         }
         let at = middle(&hole);
-        if square(&hole) && mouths.iter().any(|m| m.holds(at) == Some(true)) {
+        if square && mouths.iter().any(|m| m.holds(at) == Some(true)) {
             out.open.push(Region2 {
                 outer: hole.reversed(),
                 holes: Vec::new(),
@@ -701,6 +724,74 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
         });
     }
     Ok(out)
+}
+
+/// How far below the face of `c`, under one of its `feet`, the first place lies where a bore in
+/// what stands on the face ends, changes its width or meets another hole: the highest of the body's
+/// vertices there and of its edges that lie wholly below the face, each read at [`FOOT_SAMPLES`]
+/// steps (the edge where a bore meets a hole across it has its vertex anywhere along it). Only one
+/// deeper than `within[0]` and no deeper than `within[1]`; `None` without one. Sections at half and
+/// at a quarter of that depth cross each bore as it leaves the face; they lie clear of the face
+/// itself where `within[0]` is four times the tolerance they are taken with.
+///
+/// # Errors
+/// A vertex or an edge the body does not have.
+fn first_end(
+    k: &Kernel,
+    b: &Brep,
+    c: &CarriedFace,
+    feet: &[Loop2],
+    within: [f64; 2],
+) -> Result<Option<f64>> {
+    if feet.is_empty() {
+        return Ok(None);
+    }
+    let up = c.along.cross(c.across);
+    let below = |p: Point3| -(p - c.origin).dot(up);
+    // the nearer to the face of `first` and `p`, where `p` counts
+    let nearer = |first: Option<f64>, p: Point3| -> Option<f64> {
+        let deep = below(p);
+        let looked_for = deep > within[0] && deep <= within[1];
+        if !looked_for || first.is_some_and(|f| f <= deep) {
+            return first;
+        }
+        let d = p - c.origin;
+        let at = Point2::new(d.dot(c.along), d.dot(c.across));
+        if feet.iter().any(|foot| foot.holds(at) == Some(true)) {
+            Some(deep)
+        } else {
+            first
+        }
+    };
+    let mut first: Option<f64> = None;
+    for &v in b.vertex_list() {
+        first = nearer(first, vertex::point(b, v)?);
+    }
+    for &e in b.edge_list() {
+        let Some(curve) = edge::curve(b, e)? else {
+            continue;
+        };
+        let span = edge::interval(b, e)?;
+        let mut on_edge = first;
+        let mut wholly_below = true;
+        for i in 0..=FOOT_SAMPLES {
+            #[allow(clippy::cast_precision_loss)]
+            let t = i as f64 / FOOT_SAMPLES as f64;
+            // A bore's own seam runs down through the face and ends nowhere on the way. An edge
+            // that cannot be evaluated is left out.
+            match curve.evaluate_point(k, span.evaluate(t)) {
+                Ok(p) if below(p) > within[0] => on_edge = nearer(on_edge, p),
+                _ => {
+                    wholly_below = false;
+                    break;
+                }
+            }
+        }
+        if wholly_below {
+            first = on_edge;
+        }
+    }
+    Ok(first)
 }
 
 /// The least tolerance a section's pieces are joined within.
