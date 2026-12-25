@@ -696,6 +696,109 @@ fn a_line_end_held_on_a_spline_conic_or_ellipse_is_tangent_there() {
     }
 }
 
+/// The point and the derivative at `t` of the cubic Bézier over four points with weights
+/// `w`, from its definition.
+fn weighted_cubic([p0, p1, p2, p3]: [Vec2; 4], w: [f64; 4], t: f64) -> (Vec2, Vec2) {
+    let u = 1.0 - t;
+    let b = [u * u * u * w[0], 3.0 * t * u * u * w[1], 3.0 * t * t * u * w[2], t * t * t * w[3]];
+    let d = [-3.0 * u * u * w[0], 3.0 * u * (u - 2.0 * t) * w[1], 3.0 * t * (2.0 * u - t) * w[2], 3.0 * t * t * w[3]];
+    let sum = |k: [f64; 4]| p0 * k[0] + p1 * k[1] + p2 * k[2] + p3 * k[3];
+    let (den, dden) = (b.iter().sum::<f64>(), d.iter().sum::<f64>());
+    let at = sum(b) / den;
+    (at, (sum(d) - at * dden) / den)
+}
+
+/// A fixed control spline over four points, weighted unless every weight is 1.
+fn fixed_cubic(ctrl: [Vec2; 4], w: [f64; 4]) -> (Sketch, usize) {
+    let mut sk = Sketch::new();
+    let pts = ctrl.map(|p| sk.add_point(p, None).unwrap()).to_vec();
+    for p in &mut sk.points {
+        p.fixed = true;
+    }
+    let nurbs = (w != [1.0; 4]).then(|| Nurbs { knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], weights: w.to_vec() });
+    let c = sk.add_curve(CurveKind::Spline { pts, control: true, degree: 3, periodic: false, nurbs, handles: Vec::new() }, None).unwrap();
+    (sk, c)
+}
+
+/// #39671: a circle tangent to a spline has the spline's nearest point on it, however small it is.
+/// The solver measured the gap at samples a few millimetres apart and guessed the nearest point by
+/// a parabola, so a circle of radius 3 ended 0.505 mm too deep, reported as solved. The nearest
+/// point is looked for here over 20,000 points of the curve, at most 0.0065 mm apart: the least
+/// gap found is over the true one by at most 0.00325² / 2 · (1/r + 1/r of the spline), under 1e-5.
+#[test]
+fn a_circle_tangent_to_a_spline_touches_it_whatever_its_radius() {
+    use ConstraintKind::*;
+    let arch = [v(0.0, 0.0), v(20.0, 40.0), v(60.0, 40.0), v(80.0, 0.0)];
+    let low = [v(0.0, 0.0), v(15.0, 30.0), v(45.0, 35.0), v(70.0, 5.0)];
+    let even = [1.0; 4];
+    let mut cases = vec![(low, even, v(-20.0, 18.0), 1.0), (low, even, v(-20.0, 18.0), 4.0), (arch, [1.0, 2.0, 1.0, 1.0], v(-30.0, 20.0), 3.0)];
+    // The last radius is #39670's: that circle ran through the spline's end and cut into it.
+    for r in [3.0, 6.0, 10.0, 20.0, 50.0] {
+        cases.extend([v(-30.0, 20.0), v(100.0, 30.0), v(-10.0, 40.0)].map(|at| (arch, even, at, r)));
+    }
+    for (ctrl, w, at, r) in cases {
+        let (mut sk, s) = fixed_cubic(ctrl, w);
+        let c = sk.add_circle(at, r, None, None).unwrap();
+        sk.add_constraint(Radius { c, value: r }, None).unwrap();
+        sk.add_constraint(Tangent { a: c, b: s }, None).unwrap();
+        let rep = solve(&mut sk);
+        assert!(rep.ok(), "radius {r} from {at:?}: {rep:?}");
+        assert_eq!(rep.dof, 1, "radius {r} from {at:?}: the circle rolls along the spline");
+        let centre = sk.center(c).unwrap();
+        let near = (0..=20_000).map(|i| weighted_cubic(ctrl, w, f64::from(i) / 20_000.0).0.dist(centre)).fold(f64::INFINITY, f64::min);
+        assert!((near - r).abs() < 1e-5, "radius {r} from {at:?}: the spline is {near} from the centre");
+    }
+}
+
+/// #39670: a line tangent to a spline runs along it at a point they share. Passing through the
+/// spline's end at any angle counted, so the first line stayed 4.9 mm off the spline, reported as
+/// solved. Over 20,000 points of the curve, some point lies on the line (within 1e-4 mm)
+/// where the directions differ by less than 1e-3: the curve turns by less than that
+/// between two points here.
+#[test]
+fn a_line_tangent_to_a_spline_runs_along_it_where_they_touch() {
+    use ConstraintKind::*;
+    let hump = [v(0.0, 0.0), v(10.0, 60.0), v(50.0, -40.0), v(100.0, 30.0)];
+    let arch = [v(0.0, 0.0), v(20.0, 40.0), v(60.0, 40.0), v(80.0, 0.0)];
+    for (ctrl, w, a, b) in [
+        (hump, [1.0; 4], v(0.0, 25.0), v(60.0, 26.0)),
+        (hump, [1.0; 4], v(0.0, 30.0), v(60.0, 60.0)),
+        (hump, [1.0; 4], v(0.0, -20.0), v(60.0, -22.0)),
+        (hump, [1.0, 2.0, 1.0, 1.0], v(0.0, 25.0), v(60.0, 26.0)),
+        // Steeper than the arch anywhere: it has to turn before it can touch.
+        (arch, [1.0; 4], v(20.0, -10.0), v(20.0, 40.0)),
+    ] {
+        let (mut sk, s) = fixed_cubic(ctrl, w);
+        let l = sk.add_line(a, b, None, None, None).unwrap();
+        sk.add_constraint(Tangent { a: l, b: s }, None).unwrap();
+        let rep = solve(&mut sk);
+        assert!(rep.ok(), "{a:?} to {b:?}: {rep:?}");
+        let (p, q) = line_pts(&sk, l);
+        let along = (q - p).normalized().unwrap();
+        let touches = (0..=20_000).any(|i| {
+            let (at, dir) = weighted_cubic(ctrl, w, f64::from(i) / 20_000.0);
+            along.cross(at - p).abs() < 1e-4 && along.cross(dir.normalized().unwrap()).abs() < 1e-3
+        });
+        assert!(touches, "{a:?} to {b:?}: the line from {p:?} to {q:?} touches the spline nowhere");
+    }
+}
+
+/// The arch leaves its ends at a slope of 2 (from (0, 0) towards (20, 40)) and is flatter all
+/// between, so no upright line runs along it anywhere: a Tangent that may not turn the line is
+/// refused. It moved the line through the spline's end and was reported as solved (#39670).
+#[test]
+fn a_tangent_no_place_on_the_spline_allows_is_not_solved() {
+    use ConstraintKind::*;
+    let (mut sk, s) = fixed_cubic([v(0.0, 0.0), v(20.0, 40.0), v(60.0, 40.0), v(80.0, 0.0)], [1.0; 4]);
+    let l = sk.add_line(v(-5.0, -10.0), v(-5.0, 40.0), None, None, None).unwrap();
+    sk.add_constraint(Vertical { l }, None).unwrap();
+    // Its length is held, so that shrinking it to a point is no way out.
+    sk.add_constraint(Length { l, value: 50.0 }, None).unwrap();
+    sk.add_constraint(Tangent { a: l, b: s }, None).unwrap();
+    let rep = solve(&mut sk);
+    assert!(!rep.ok(), "{rep:?}");
+}
+
 /// Two fit splines whose ends are joined by Coincident (not one shared point), the second drawn
 /// from its far end: a Tangent lines them up at the joint. It compared the first spline's end
 /// with the second's start, a whole spline away.

@@ -2,6 +2,7 @@
 //! sketch projects, whose knots need not be evenly spaced and whose weights need not be 1. A
 //! control spline without them is the clamped uniform B-spline over its points.
 
+use cad_geom::bezier::SpaceBezier;
 use cad_values::{Seg2, Vec2};
 use serde::{Deserialize, Serialize};
 use solidcraft_geom::bspline::{self, HPoint};
@@ -204,6 +205,12 @@ impl Nurbs {
         let d = usize::from(degree);
         let (lo, hi) = self.domain(p.len(), d)?;
         bezier_spans(&self.knots, &self.homogeneous(p), d, (lo, hi))
+    }
+
+    /// The spline over `p` as its exact rational Bézier pieces, one a knot span, whatever its
+    /// weights ([`Nurbs::segs`] has the ones with a `Seg2` form).
+    pub(crate) fn rational_pieces(&self, p: &[Vec2], degree: u8) -> Option<Vec<SpaceBezier>> {
+        self.spans(p, degree)?.iter().map(|span| SpaceBezier::new(span)).collect()
     }
 
     /// A point or the complete line interval when every control lies on one line

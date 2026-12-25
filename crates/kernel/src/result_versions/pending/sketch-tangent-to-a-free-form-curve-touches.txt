@@ -1,0 +1,1 @@
+sketch: a line or circle tangent to a spline, conic or ellipse touches it exactly, and passing through its end at an angle no longer counts (#39670, #39671)

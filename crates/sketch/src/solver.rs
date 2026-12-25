@@ -13,6 +13,7 @@
 //! the dense matrices: values the constructive seed placed stay constants for LM, and the rank
 //! analysis runs only on what remains.
 
+use cad_geom::bezier::SpaceBezier;
 use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
 use serde::{Deserialize, Serialize};
@@ -313,6 +314,7 @@ mod spline_memo {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
+    use cad_geom::bezier::SpaceBezier;
     use cad_values::{Seg2, Vec2};
 
     /// The sketch (its address), the curve, and the bits of its points' values.
@@ -327,6 +329,7 @@ mod spline_memo {
         pub(super) segs: HashMap<Key, Vec<Seg2>>,
         pub(super) poly: HashMap<Key, Vec<Vec2>>,
         pub(super) records: HashMap<Key, Option<Record>>,
+        pub(super) rational: HashMap<Key, Vec<SpaceBezier>>,
         held: usize,
     }
 
@@ -696,6 +699,37 @@ impl State<'_> {
             None => Vec::new(),
         }
     }
+    /// The rational pieces of a weighted spline that has no `Seg2` form, with trial values; none
+    /// for any other curve.
+    fn rational_segs(&self, c: usize) -> Vec<SpaceBezier> {
+        let Some(CurveKind::Spline { pts, control, periodic, degree, nurbs: Some(nurbs), .. }) = self.sk.curves.get(c).map(|c| &c.kind) else {
+            return Vec::new();
+        };
+        let build = || nurbs.rational_pieces(&self.spline_points(pts, *periodic && !*control), *degree).unwrap_or_default();
+        // A piece holds ten homogeneous points at most.
+        self.memoized(c, |m| &mut m.rational, |pieces| pieces.len().saturating_mul(40), build)
+    }
+    /// What free-form curve `f` tangent to the line, circle or arc `o` has to bring to zero where
+    /// they share no point ([`cad_geom::touch::touch_rows`]).
+    fn touch(&self, f: usize, o: usize) -> [f64; 2] {
+        use cad_geom::touch::{Touched, touch_rows};
+        let other = if self.is_line(o) {
+            let (a, b) = self.line(o);
+            Touched::Line { a, b }
+        } else {
+            let (center, radius) = self.round(o);
+            Touched::Circle { center, radius }
+        };
+        // The size as drawn, not the trial one: else shrinking the line would close the angle.
+        let drawn = match self.sk.curves.get(o).map(|c| &c.kind) {
+            Some(CurveKind::Line { a, b }) => self.sk.point(*a).zip(self.sk.point(*b)).map(|(a, b)| a.dist(b)),
+            _ => self.sk.radius(o),
+        };
+        let reach = drawn.filter(|r| r.is_finite()).unwrap_or(1.0).max(1.0);
+        let segs = self.segs(f);
+        let rows = if segs.is_empty() { touch_rows(&self.rational_segs(f), &other, reach) } else { touch_rows(&segs, &other, reach) };
+        rows.filter(|rows| rows.iter().all(|v| v.is_finite())).unwrap_or([0.0; 2])
+    }
     /// Where a point at share `at` of curve `c`'s length lies, with trial values.
     fn along(&self, c: usize, at: f64) -> Vec2 {
         crate::curves::point_along(&self.segs(c), at).unwrap_or_default()
@@ -886,7 +920,7 @@ fn place_pierced_points(sk: &mut Sketch) {
 }
 
 /// Distance from `p` to the infinite line through `a`, `b` (signed by side).
-/// What a tangent to a free-form curve has to bring to zero, from the signed gaps of the curve's
+/// What a tangent of two free-form curves has to bring to zero, from the signed gaps of the curve's
 /// samples to the other curve (`closed`: the samples run round): the extremum of the gap nearest
 /// zero, refined between the samples by the parabola through its neighbours. Curves that cross
 /// have a zero gap too, but no extremum there, so a crossing is not taken for a touch (#11535).
@@ -1017,6 +1051,10 @@ fn residuals(s: &State, k: &ConstraintKind, out: &mut Vec<f64>) {
             if s.is_freeform(a) || s.is_freeform(b) {
                 // Without a shared end point: the curves touch (an extremum of the gap is zero).
                 let (f, o) = if s.is_freeform(a) { (a, b) } else { (b, a) };
+                if !s.is_freeform(o) {
+                    out.extend(s.touch(f, o));
+                    return;
+                }
                 let mut poly = s.poly(f);
                 // A closed curve's polyline ends where it starts: its samples run round.
                 let closed = poly.len() > 2 && poly.first().zip(poly.last()).is_some_and(|(p, q)| p.dist(*q) < 1e-9);
@@ -1024,15 +1062,7 @@ fn residuals(s: &State, k: &ConstraintKind, out: &mut Vec<f64>) {
                     poly.pop();
                 }
                 // Signed gaps (smooth through zero, unlike their sizes).
-                let gaps: Vec<f64> = if s.is_line(o) {
-                    let (p0, p1) = s.line(o);
-                    poly.iter().map(|q| line_dist(*q, p0, p1)).collect()
-                } else if s.is_freeform(o) {
-                    crate::curves::polyline_signed_dists(&s.poly(o), &poly)
-                } else {
-                    let (cc, r) = s.round(o);
-                    poly.iter().map(|q| q.dist(cc) - r).collect()
-                };
+                let gaps = crate::curves::polyline_signed_dists(&s.poly(o), &poly);
                 let d = touch_gap(&gaps, closed);
                 out.push(if d.is_finite() { d } else { 0.0 });
             } else if la || lb {
@@ -6729,7 +6759,7 @@ mod spline_memo_tests {
     fn jacobians_are_the_same_bits_building_far_fewer_spline_shapes() {
         for seed in 1..=3 {
             let mut sk = splines(seed);
-            // A line tangent to the fit spline with no point shared reads the spline's polyline;
+            // A line tangent to the fit spline with no point shared reads the spline's pieces;
             // another to a control spline on the same points reads that one's, from the same values.
             let l = sk.add_line(Vec2::new(5.0, 7.0), Vec2::new(25.0, 7.0), None, None, None).unwrap();
             sk.add_constraint(ConstraintKind::Tangent { a: l, b: 0 }, None).unwrap();
