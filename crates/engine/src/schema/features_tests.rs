@@ -1822,6 +1822,7 @@ fn pattern_schemas_and_the_key_check_agree() {
             "components",
             "count",
             "distance",
+            "even_spacing",
             "features",
             "flip",
             "name",
