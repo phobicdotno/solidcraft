@@ -19726,6 +19726,19 @@ fn named_body(st: &ModelState, name: &str, p: Vec3, names: &[&str]) -> Option<us
     }
 }
 
+/// Whether feature `id` is a pattern, whose numbered copies are all copies of one thing.
+fn is_pattern(doc: &Document, id: u64) -> bool {
+    doc.feature(id).is_some_and(|f| matches!(f.kind, FeatureKind::Pattern { .. }))
+}
+
+/// The one body (index) on which the edge named `name`, picked at `p`, is on another copy of a
+/// pattern now (see [`crate::name_lookup::edge_on_another_copy`]).
+fn body_with_edge_on_another_copy(doc: &Document, st: &ModelState, name: &str, p: Vec3, with_ref: bool) -> Option<usize> {
+    let on = |b: &ModelBody| crate::name_lookup::edge_on_another_copy(b, name, p, with_ref, &[], &|id| is_pattern(doc, id)).flatten().is_some();
+    let mut hits = st.bodies.iter().enumerate().filter(|(_, b)| on(b)).map(|(i, _)| i);
+    hits.next().filter(|_| hits.next().is_none())
+}
+
 /// The body (index) an edge picked at `p` lies on: the body with an edge through it.
 fn body_on_edge(st: &ModelState, p: Vec3) -> Option<usize> {
     st.bodies.iter().enumerate().filter_map(|(i, b)| Some((i, edge_through(b, p)?))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
@@ -19883,6 +19896,8 @@ fn blend_bodies(
                 let makers = suppressed_edge_makers(doc, f, name);
                 if !makers.is_empty() {
                     out.push(BlendPickTarget::Suppressed(makers.into_iter().map(str::to_string).collect()));
+                } else if let Some(ti) = body_with_edge_on_another_copy(doc, st, name, p, f.edge_refs.get(i).is_some()) {
+                    out.push(BlendPickTarget::Body(ti));
                 } else {
                     return Err(DocError::reselect(stored.as_str()));
                 }
@@ -20029,8 +20044,9 @@ pub(crate) fn blend_edges_on(
                         continue;
                     }
                 }
-                // Both faces are still there but no longer meet: the edge that took its place.
-                if let Some(hit) = replaced_blend_edge(mb, f, edges, idx, i, &replaced, &mut found_by_name) {
+                // The edge is on another copy of a pattern now, or both its faces are still there
+                // but no longer meet: the edge that took its place.
+                if let Some(hit) = replaced_blend_edge(doc, mb, f, edges, idx, i, &replaced, &mut found_by_name) {
                     replaced.push(hit.edge);
                     out.push((i, hit.point));
                     notes.push(format!("edge `{stored}` no longer exists; using the edge that took its place on one of its faces"));
@@ -20132,10 +20148,12 @@ fn named_blend_edges(mb: &ModelBody, f: &Feature, edges: &[crate::Position], idx
 }
 
 /// The edge that took the place of blend `f`'s edge `i` (of those in `idx`, picked at `edges`)
-/// on body `mb` when its stored name finds nothing although both its faces are still there (see
-/// [`crate::naming::successor_edge`]): never an edge another of the blend's names still finds,
-/// nor one in `replaced`, which earlier lost names took.
+/// on body `mb` when its stored name finds nothing: the same edge on another copy of a pattern, where
+/// a cut through one copy cuts another now (see [`crate::name_lookup::edge_on_another_copy`]), else,
+/// although both its faces are still there, see [`crate::naming::successor_edge`]. Never an edge
+/// another of the blend's names still finds, nor one in `replaced`, which earlier lost names took.
 fn replaced_blend_edge(
+    doc: &Document,
     mb: &ModelBody,
     f: &Feature,
     edges: &[crate::Position],
@@ -20146,21 +20164,26 @@ fn replaced_blend_edge(
 ) -> Option<crate::naming::EdgeHit> {
     let p = edges.get(i)?.0;
     let name = trusted_edge_name(f, i, p)?;
-    let dir = f.edge_refs.get(i)?.dir;
+    let saved = f.edge_refs.get(i);
     // What the names find does not change while the lost ones take their places, so it is worked
     // out once per blend, not once per lost name. Edge `i` itself finds nothing, or this is not
     // called for it.
     let found = named.get_or_insert_with(|| named_blend_edges(mb, f, edges, idx));
     let mut taken: Vec<usize> = found.iter().flatten().copied().collect();
     taken.extend_from_slice(replaced);
-    crate::naming::successor_edge(mb, name, p, dir, &taken)
+    let patterned = |id| is_pattern(doc, id);
+    if let Some(copied) = crate::name_lookup::edge_on_another_copy(mb, name, p, saved.is_some(), &taken, &patterned) {
+        return copied;
+    }
+    crate::naming::successor_edge(mb, name, p, saved?.dir, &taken, &patterned)
 }
 
 /// Where blend `f` finds its edge `i` on body `mb` by the edge's stored name, as evaluating it
-/// does: the named edge, or, when the name finds nothing although both its faces are still
-/// there, the edge that took its place. An edit dialog shows that edge rather than whatever the
-/// stale pick now lies on (a corner where three edges meet, or another edge). `None`: not by name.
-pub fn blend_edge_by_name(mb: &ModelBody, f: &Feature, edges: &[crate::Position], i: usize) -> Option<crate::naming::EdgeHit> {
+/// does: the named edge, or, when the name finds nothing, the edge that took its place (on another
+/// copy of a pattern, or on one of its faces, both still there). An edit dialog shows that edge
+/// rather than whatever the stale pick now lies on (a corner where three edges meet, or another
+/// edge). `None`: not by name.
+pub fn blend_edge_by_name(doc: &Document, mb: &ModelBody, f: &Feature, edges: &[crate::Position], i: usize) -> Option<crate::naming::EdgeHit> {
     let p = edges.get(i)?.0;
     let name = trusted_edge_name(f, i, p)?;
     if let Ok(hit) = locate_blend_edge(mb, f, edges, name, p) {
@@ -20174,11 +20197,11 @@ pub fn blend_edge_by_name(mb: &ModelBody, f: &Feature, edges: &[crate::Position]
     for j in 0..i {
         // A name that is trusted and finds nothing.
         let lost = edges.get(j).is_some_and(|q| trusted_edge_name(f, j, q.0).is_some()) && found.get(j).is_some_and(Option::is_none);
-        if lost && let Some(hit) = replaced_blend_edge(mb, f, edges, &all, j, &replaced, &mut named) {
+        if lost && let Some(hit) = replaced_blend_edge(doc, mb, f, edges, &all, j, &replaced, &mut named) {
             replaced.push(hit.edge);
         }
     }
-    replaced_blend_edge(mb, f, edges, &all, i, &replaced, &mut named)
+    replaced_blend_edge(doc, mb, f, edges, &all, i, &replaced, &mut named)
 }
 
 /// Whether an earlier step places this body's definition or one of its source bodies whole.
