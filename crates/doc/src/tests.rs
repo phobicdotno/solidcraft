@@ -10722,3 +10722,12 @@ fn a_copy_of_a_knife_chamfer_saved_before_is_by_the_ball() {
     assert_eq!(volumes.len(), 2);
     assert!(volumes.iter().all(|v| rel(*v, want) < 1e-8), "{volumes:?}, not {want}");
 }
+
+/// A spreadsheet's "CSV (Macintosh)" ends each line in a carriage return alone: the whole file
+/// read as one header line, so the import reported success and added nothing.
+#[test]
+fn parameters_import_from_a_csv_saved_on_a_mac() {
+    let mut doc = Document::default();
+    let names = doc.import_params("name,unit,expression,comment\rwidth,mm,12 mm,\rheight,mm,width * 2,\r").unwrap();
+    assert_eq!(names, ["width", "height"]);
+}
