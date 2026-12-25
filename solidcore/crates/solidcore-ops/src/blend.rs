@@ -10073,14 +10073,14 @@ pub fn rolled_off_other_face(
 /// inside the blend are cut away, any other piece the prism meets further
 /// along its line kept ([`blend_pieces`]), and what stands on the edge's faces within the band
 /// left standing ([`leaving_what_stands`]); on a concave edge the like pieces of the air
-/// within it are added, as far as one of the edge's faces, moved out, stands behind them
-/// ([`backed_fill`]). `which` names the plan: after the kernel refused, or before the
-/// executives where an edge ends on a narrow flat face turning into a curved one, or where a
-/// convex chain's mitred bands swallow a short edge of it; that chain's pieces are all found in
-/// the part as it was, before any is cut. The plan, the build and the
-/// result's checks all read one copy of `body`, taken once: under `contract` the result is held
-/// to what the blend's own passes hold theirs to ([`Contract::Proved`]: no blend face crosses
-/// its own boundary, `rounds_cross`, and the result proved a solid as `body` is;
+/// within it are added, as far as one of the edge's faces, moved out, stands behind them: a face
+/// that stops where the edge does, not one that runs on past its end ([`backed_fill`]).
+/// `which` names the plan: after the kernel refused, or before the executives where an edge ends
+/// on a narrow flat face turning into a curved one, or where a convex chain's mitred bands
+/// swallow a short edge of it; that chain's pieces are all found in the part as it was, before
+/// any is cut. The plan, the build and the result's checks all read one copy of `body`, taken
+/// once: under `contract` the result is held to what the blend's own passes hold theirs to
+/// ([`Contract::Proved`]: no blend face crosses its own boundary, `rounds_cross`, and the result proved a solid as `body` is;
 /// [`Contract::Closed`]: the topology test). `body` takes the result only if nothing has opened
 /// it to change since the copy ([`Body::take_from_unchanged`]). The returned native face indices
 /// include each blend's band and the planar end faces of stopped runs.
@@ -11134,8 +11134,11 @@ fn solids_and_shells(body: &Body) -> Result<(usize, usize)> {
 }
 
 /// The air behind the fill, before selecting its connected pieces.
-/// Use a uniform slab where available. Otherwise move the edge's two
-/// faces out to find their backing.
+/// Use a uniform slab where available. Otherwise move the edge's
+/// faces out to find their backing. A face that runs on past an end of
+/// the edge backs nothing
+/// ([`solidcore::blend::run_out::RunOut::backing_points`]): `None` where
+/// both do, each past its own end.
 ///
 /// # Errors
 /// Cancellation and fuel exhaustion pass through. Other slab failures
@@ -11158,8 +11161,8 @@ fn backed_fill(
 }
 
 /// [`backed_fill`]'s air within `prism` backed by each of the edge's faces moved out
-/// ([`offset_face_at`]), united: `None` where neither face could be moved or a boolean gives
-/// nothing.
+/// ([`offset_face_at`]) that can back it, united: `None` where no such face could be moved or a
+/// boolean gives nothing.
 ///
 /// # Errors
 /// The kernel's errors from the moves, the prism and the booleans.
@@ -11169,7 +11172,7 @@ fn moved_faces_fill(
     p: &solidcore::blend::run_out::RunOut,
 ) -> Result<Option<Body>> {
     let mut fill: Option<Body> = None;
-    for at in p.backs {
+    for at in p.backing_points() {
         let Some(backed) = offset_face_at(out, at, p.reach, p.tolerance)? else {
             continue;
         };

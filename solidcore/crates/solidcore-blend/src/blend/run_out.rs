@@ -43,7 +43,9 @@
 //! coves split between a block and an upright on it among them), the part within a slab just
 //! behind that face, proved a uniform prism along the normal ([`slab_is_prism`]), moved past
 //! the face by its depth is the part with them carried on exactly ([`RunOut::backing_slabs`],
-//! tangency-labs/solidcraft#22821).
+//! tangency-labs/solidcraft#22821). A face that runs on past an end of the edge, where the other
+//! one stops (the wall a flange stands on, below the flange), closes nothing there: the fill is
+//! backed by the other face alone ([`RunOut::backing_points`], tangency-labs/solidcraft#36931).
 
 use crate::blend::carried_face::{face_normal_at, plane_normal};
 use crate::blend::chamfer_side::outward;
@@ -179,8 +181,12 @@ pub struct RunOut {
     /// Whether the edge is concave: the section is air to add, not material to cut.
     pub concave: bool,
     /// On each of the edge's faces, a point a hundredth of the section's reach in from the
-    /// edge's middle: the faces a concave edge's fill is backed by are found by them.
+    /// edge's middle: the faces a concave edge's fill can be backed by are found by them
+    /// ([`RunOut::backing_points`]).
     pub backs: [Point3; 2],
+    /// For a concave edge, whether each of its faces, in the order of [`RunOut::backs`], runs on
+    /// past an end of the picks this prism carries ([`faces_running_on`]).
+    runs_on: [bool; 2],
     /// How far the section reaches from the edge along each face: how far a concave edge's
     /// faces are moved out to back its fill.
     pub reach: f64,
@@ -604,8 +610,23 @@ pub struct BackingSlab {
 }
 
 impl RunOut {
+    /// The points of [`RunOut::backs`] on the faces that can back a concave edge's fill: those
+    /// that stop where the edge does. The fill ends where the faces at the edge's ends close its
+    /// backing. Past an end where a face runs on, that face backs the prism as far as it goes,
+    /// beside the open air where the edge's other face has stopped.
+    #[must_use]
+    pub fn backing_points(&self) -> Vec<Point3> {
+        self.backs
+            .iter()
+            .zip(self.runs_on)
+            .filter(|&(_, on)| !on)
+            .map(|(&at, _)| at)
+            .collect()
+    }
+
     /// The slabs behind a concave edge's two faces ([`BackingSlab`]), the first face's first;
-    /// none for a convex edge, and none for a face whose normal is not found.
+    /// none for a convex edge, none for a face whose normal is not found, and none for one that
+    /// cannot back the fill ([`RunOut::backing_points`]).
     #[must_use]
     pub fn backing_slabs(&self) -> Vec<BackingSlab> {
         if !self.concave {
@@ -626,15 +647,17 @@ impl RunOut {
         };
         // the faces' outward normals, out of the material into the air between them: the
         // first's towards the second face's side, the second's towards the first's
-        let mut normals = vec![self.y];
+        let [first_on, second_on] = self.runs_on;
+        let mut normals = vec![(self.y, first_on)];
         if let Some((_, n2)) = (self.x - t2 * self.x.dot(t2)).length_and_unit() {
-            normals.push(n2);
+            normals.push((n2, second_on));
         }
         let depth = 2.0 * self.reach;
         let gap = self.reach * 1e-3;
         normals
             .into_iter()
-            .map(|d| BackingSlab {
+            .filter(|&(_, on)| !on)
+            .map(|(d, _)| BackingSlab {
                 origin: self.origin - d * gap,
                 x: along,
                 y: d.cross(along),
@@ -3808,6 +3831,9 @@ fn bound_run(
             other.keep(p, length, span);
         }
     }
+    if p.concave {
+        p.runs_on = faces_running_on(k, b, w, p.x)?;
+    }
     let mut earlier = true;
     for q in wedges {
         if q.edge == w.edge {
@@ -3820,7 +3846,13 @@ fn bound_run(
         if apart(q.edge)? {
             continue;
         }
-        p.shared |= ends.include(span) && earlier;
+        let joined = ends.include(span);
+        p.shared |= joined && earlier;
+        // the prism carries that pick's section too, as far as its far end
+        if joined && p.concave {
+            let [first, second] = faces_running_on(k, b, q, p.x)?;
+            p.runs_on = [p.runs_on[0] || first, p.runs_on[1] || second];
+        }
         if let Some(other) = short.as_mut() {
             other.include(span);
         }
@@ -3828,6 +3860,52 @@ fn bound_run(
     p.stops = ends.stops;
     p.loose_stops = short.map(|s| s.stops).filter(|stops| *stops != p.stops);
     Ok(())
+}
+
+/// Whether each face of `w` runs on past one of the edge's ends ([`runs_on_past`]), the face
+/// that `x`, a run-out's direction into its first face, leads into first.
+fn faces_running_on(k: &Kernel, b: &Brep, w: &StraightWedge, x: Vec3) -> Result<[bool; 2]> {
+    let mut on = [false; 2];
+    for ((on, &face), &into) in on.iter_mut().zip(&w.faces).zip(&w.into) {
+        for v in w.vertices {
+            *on = *on || runs_on_past(k, b, w, face, into, v)?;
+        }
+    }
+    let [i0, i1] = w.into;
+    if i0.dot(x) < i1.dot(x) {
+        on.reverse();
+    }
+    Ok(on)
+}
+
+/// Whether `face`, one of `w`'s two flat faces, runs on past the edge's end `v`: the edge's own
+/// line, carried on past `v`, lies within it. The face turns about `v` from the edge, by way of
+/// `into`, to the first other edge of it there. It holds the line carried on where it turns by
+/// more than half a turn, so where each of those edges leaves `v` on the side of the line away
+/// from `into`. An edge that leaves along the line, within about half a degree ([`TANGENT`]),
+/// ends the face at the line. `false` where such an edge has no direction there.
+fn runs_on_past(
+    k: &Kernel,
+    b: &Brep,
+    w: &StraightWedge,
+    face: FaceId,
+    into: Vec3,
+    v: VertexId,
+) -> Result<bool> {
+    let mut on = false;
+    for e in vertex::edges(b, v, Some(face))? {
+        if e == w.edge {
+            continue;
+        }
+        let Some(out) = leaving_tangent(k, b, e, v)? else {
+            return Ok(false);
+        };
+        if out.dot(into) >= 0.0 || out.dot(w.along).abs() >= TANGENT {
+            return Ok(false);
+        }
+        on = true;
+    }
+    Ok(on)
 }
 
 impl RunOut {
@@ -4217,6 +4295,7 @@ pub(crate) fn one(
         face_point: mid + bisector * face_at,
         concave: w.concave,
         backs: [mid + i0 * (reach * 0.01), mid + i1 * (reach * 0.01)],
+        runs_on: [false; 2],
         reach,
         bands: [Some(reach); 2],
         tolerance,
@@ -4547,7 +4626,8 @@ fn edge_midpoint(k: &Kernel, b: &Brep, e: EdgeId) -> Result<Option<Point3>> {
 const IN_PLANE: f64 = 1e-3;
 
 /// The least cosine between an edge's line and another edge leaving its end for [`fits`] to
-/// take the other edge as going on from it tangentially: within about half a degree.
+/// take the other edge as going on from it tangentially, and for [`runs_on_past`] to take it as
+/// lying along the line: within about half a degree.
 const TANGENT: f64 = 0.99996;
 
 /// The unit tangent of `e` at its end on `v`, pointing away from `v`, or `None` where the edge

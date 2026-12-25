@@ -1,5 +1,6 @@
-//! A design saved by 0.70.0 with a fillet that ends on an earlier concave round. 0.70.0 lengthened
-//! that round by a separate spline face; it is one cylinder now, and the shape is the same.
+//! Designs saved with a fillet that ends on an earlier concave round. 0.70.0 lengthened that round by
+//! a separate spline face; it is one cylinder now, and the shape is the same. 0.72.0 could run a
+//! fillet wider than that round on past it, down the whole wall.
 
 use super::*;
 use cad_geom::det::DetMath;
@@ -103,4 +104,39 @@ fn strips_on_edges_the_spline_face_split_saved_by_0_70_0_open_as_saved() {
     assert!(s.model.results.iter().all(|r| r.error.is_none()), "{:?}", s.model.results);
     strip(&mut s, "rebuilt", "Fin", 30.0 + over_fillet);
     strip(&mut s, "rebuilt", "Stub", 30.0 + over_fillet);
+}
+
+/// `round-beside-a-smaller-foot-round-0.72.0.sc` (#36931): a wall 60 x 20 x 45 with a flange 15 wide, 5
+/// thick and 15 out at its top, two holes of radius 2 through the flange, a round of 4 under it and
+/// one of 6 on the short upright edges at its sides. 0.72.0 ran both rounds of 6 on to the wall's
+/// bottom, with no message.
+///
+/// By hand the part is the wall's 54000 and the flange's 1125, less 40 pi of holes, plus the round
+/// under the flange, 15 x 16 (1 - pi / 4), and for each side 5 x 36 (1 - pi / 4) along the flange and
+/// 11.003838 below it: the integral over y from 0 to 4 of (6 - sqrt(36 - (6 - y)^2)) (4 - sqrt(16 -
+/// (4 - y)^2)). The design opens as saved, the note says it came out differently, and Undo shows the
+/// rounds ending at the flange. Made afresh it is the same.
+#[test]
+fn rounds_that_ran_down_the_wall_below_a_flange_in_0_72_0_end_at_it_when_rebuilt() {
+    let corner = 1.0 - PI / 4.0;
+    let want = 54000.0 + 1125.0 - 40.0 * PI + 240.0 * corner + 2.0 * (180.0 * corner + 11.003838);
+    let saved = 56030.03032997051;
+    let mut s = opened("round-beside-a-smaller-foot-round-0.72.0.sc");
+    assert!((volume(&mut s) - saved).abs() < 1e-6, "shown as saved: {}", volume(&mut s));
+    let said = s.settle_recheck(true).join(" ");
+    assert!(said.contains("came out differently"), "{said}");
+    assert!((volume(&mut s) - saved).abs() < 1e-6, "kept as saved: {}", volume(&mut s));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.model.results.iter().all(|r| r.error.is_none()), "{:?}", s.model.results);
+    assert!((volume(&mut s) - want).abs() < 1e-3, "rebuilt: {} against {want}", volume(&mut s));
+
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"corner": [-30, -20, 0], "length": 60, "width": 20, "height": 45}));
+    run(&mut s, "solid.box", json!({"corner": [-7.5, -5, 40], "length": 15, "width": 20, "height": 5, "operation": "join"}));
+    for x in [3.5, -3.5] {
+        run(&mut s, "solid.cylinder", json!({"radius": 2, "height": 30, "base": [x, 10, 30], "operation": "cut"}));
+    }
+    run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 40]], "radius": 4}));
+    run(&mut s, "solid.fillet", json!({"edges": [[7.5, 0, 42.5], [-7.5, 0, 42.5]], "radius": 6}));
+    assert!((volume(&mut s) - want).abs() < 1e-3, "made afresh: {} against {want}", volume(&mut s));
 }

@@ -5082,6 +5082,102 @@ fn a_chamfer_wider_than_the_round_its_edge_ends_on_runs_out_under_either_contrac
     }
 }
 
+/// A wall 60 x 20 x 45 behind y = 0 with a flange on it, `width` wide about x = 0, 5 thick (z 40
+/// to 45) and 15 out from the wall, bores of radius 2 down through it with their axes at `bores`,
+/// and the inside edge under it rounded 4.
+fn flange_on_a_wall(width: f64, bores: &[[f64; 2]]) -> Body {
+    use solidcore_ops::boolean::boolean;
+    use solidcore_ops::BooleanOp::{Subtract, Union};
+    let wall = make_box([-30.0, -20.0, 0.0], [60.0, 20.0, 45.0]).unwrap();
+    let flange = make_box([-0.5 * width, -5.0, 40.0], [width, 20.0, 5.0]).unwrap();
+    let mut b = boolean(wall, flange, Union).unwrap().unwrap();
+    for &[x, y] in bores {
+        let bore = make_cylinder([x, y, 30.0], 2.0, 30.0).unwrap();
+        b = boolean(b, bore, Subtract).unwrap().unwrap();
+    }
+    let under = edge_at(&b, [0.0, 0.0, 40.0]);
+    blend(&b, Blend::Round, &[under], &[4.0], &[], Corners::Filled).unwrap();
+    b
+}
+
+/// #36931: a round or a chamfer of 6 on the short upright inside edges at a flange's sides, wider
+/// than the round of 4 under the flange those edges end on, ends where the flange's side does,
+/// whatever the flange is like behind that side. Where a bore or its far side lay within twice
+/// the blend's size of it, the fill was backed by the wall instead, which runs on below the
+/// flange, and it ran down the wall to its bottom: 439.9626 too much for each round and 702.4661
+/// for each chamfer, with no message.
+///
+/// The blend's section reaches `s(y)` out from the side at `y` from the wall: `6 - sqrt(36 -
+/// (6 - y)^2)` for the round, `6 - y` for the chamfer. It stands over the flange's 5 and over the
+/// side of the round under it, which at `y` hangs `4 - sqrt(16 - (4 - y)^2)` below the flange, to
+/// y = 4.
+#[test]
+fn a_blend_wider_than_the_round_under_a_flange_ends_where_the_flange_s_side_does() {
+    use solidcore_ops::PointClass::Outside;
+    all_fixes();
+    let round = |y: f64| 6.0 - (36.0 - (6.0 - y).powi(2)).sqrt();
+    let chamfer = |y: f64| 6.0 - y;
+    // by the midpoint rule in v, y = 4 v^2: both sections start as a square root at the wall
+    let below = |s: &dyn Fn(f64) -> f64| {
+        let n = 20_000;
+        let step = 1.0 / f64::from(n);
+        (0..n)
+            .map(|i| {
+                let v = step * (f64::from(i) + 0.5);
+                let y = 4.0 * v * v;
+                s(y) * (4.0 - (16.0 - (4.0 - y).powi(2)).max(0.0).sqrt()) * 8.0 * v
+            })
+            .sum::<f64>()
+            * step
+    };
+    let blends = [
+        (Blend::Round, 5.0 * 36.0 * (1.0 - PI / 4.0) + below(&round)),
+        (Blend::Chamfer, 5.0 * 18.0 + below(&chamfer)),
+    ];
+    // a whole flange, two bores near its sides, one in its middle, and a flange narrower than
+    // the section behind either side is deep
+    let near = [[3.5, 10.0], [-3.5, 10.0]];
+    let middle = [[0.0, 9.0]];
+    let flanges: [(f64, &[[f64; 2]], &[&[f64]]); 4] = [
+        (30.0, &[], &[&[1.0], &[-1.0], &[1.0, -1.0]]),
+        (15.0, &near, &[&[1.0], &[-1.0], &[1.0, -1.0]]),
+        (15.0, &middle, &[&[1.0], &[-1.0], &[1.0, -1.0]]),
+        // the two at once reach past each other's faces and are refused
+        (8.0, &[], &[&[1.0], &[-1.0]]),
+    ];
+    for (width, bores, picks) in flanges {
+        for &sides in picks {
+            for (kind, each) in blends {
+                let what = format!("{kind:?}, {width} wide, bores {bores:?}, sides {sides:?}");
+                let b = flange_on_a_wall(width, bores);
+                let before = volume(&b);
+                let edges: Vec<usize> = sides
+                    .iter()
+                    .map(|side| edge_at(&b, [0.5 * width * side, 0.0, 42.5]))
+                    .collect();
+                blend(
+                    &b,
+                    kind,
+                    &edges,
+                    &vec![6.0; edges.len()],
+                    &[],
+                    Corners::Filled,
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let report = b.check(CheckLevel::All).unwrap();
+                assert!(report.is_valid(), "{what}: {report}");
+                let want = sides.iter().fold(0.0, |v, _| v + each);
+                let added = volume(&b) - before;
+                assert!((added - want).abs() < 1e-4, "{what}: {added}, not {want}");
+                for side in sides {
+                    let beside = [side * (0.5 * width + 0.2), 0.2, 20.0];
+                    assert_eq!(b.classify_point(beside).unwrap(), Outside, "{what}");
+                }
+            }
+        }
+    }
+}
+
 /// A chamfer deeper than the flat face its edge ends on runs on past that face's far edge into
 /// the curved wall the face turns into tangentially, until it leaves the part: no wall is left
 /// standing where the edge ends. The part is half a ring (radii 6 and 11, 12 high, x <= 0) with

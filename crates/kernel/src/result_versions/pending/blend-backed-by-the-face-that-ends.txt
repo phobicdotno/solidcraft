@@ -1,0 +1,1 @@
+blend: a round or chamfer of an inside edge wider than the round the edge ends on stops there, where it could run on down the wall beside it (#36931)
