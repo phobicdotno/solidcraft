@@ -1374,7 +1374,7 @@ pub(crate) fn export_step(app: &mut SolveApp, named_selections: bool, pmi: bool,
             if app.preferences.export_visible_only {
                 params["visible_only"] = json!(true);
             }
-            crate::file_load::export_command(app, &path, "file.export_step", params, true);
+            crate::file_load::export_command(app, &path, "file.export_step", params, true, crate::file_load::ExportReport::File);
         }
     });
 }
@@ -1416,14 +1416,8 @@ fn takes_visible_only(name: &str) -> bool {
 
 /// The status line after an export: where the file went, with the bodies the exporter skipped and
 /// the first warning its writer gave. Each warning is kept in Messages, so what the file leaves out
-/// stays readable after the chip fades. For an export of the design shown.
-pub(crate) fn exported(app: &mut SolveApp, path: &str, result: &Value, visible_only: bool) {
-    let has_pmi = app.session.doc.annotations.has_pmi();
-    exported_design(app, path, result, visible_only, has_pmi);
-}
-
-/// [`exported`] for a design that may not be the one shown any more; `has_pmi`: it has GD&T or
-/// dimensions, so a STEP file without them says so.
+/// stays readable after the chip fades. The design may not be the one shown any more; `has_pmi`: it
+/// has GD&T or dimensions, so a STEP file without them says so.
 pub(crate) fn exported_design(app: &mut SolveApp, path: &str, result: &Value, visible_only: bool, has_pmi: bool) {
     use crate::i18n::LocaleNames as _;
 
@@ -1463,6 +1457,13 @@ pub(crate) fn exported_design(app: &mut SolveApp, path: &str, result: &Value, vi
         line.push_str(tr!(language, "ui.exported_without_pmi"));
     }
     app.set_localized_status(line, false);
+}
+
+/// [`exported_design`] for the design shown.
+#[cfg(test)]
+pub(crate) fn exported(app: &mut SolveApp, path: &str, result: &Value, visible_only: bool) {
+    let has_pmi = app.session.doc.annotations.has_pmi();
+    exported_design(app, path, result, visible_only, has_pmi);
 }
 
 /// The items of a STEP file's GD&T that were not written, or not read: each with its reason in
@@ -6192,6 +6193,97 @@ mod header_report_tests {
         assert_eq!(told(&h), ours);
     }
 
+    /// A part turning on a grounded one, with no effort or velocity given for its joint: a robot
+    /// whose URDF has something to warn about. The exports go to the folder returned.
+    fn jointed_pair(h: &mut crate::scenario::Harness) -> std::path::PathBuf {
+        for (name, x) in [("H", 0), ("A", 20)] {
+            h.app.run("component.activate", json!({"component": "root"})).unwrap();
+            h.app.run("component.create", json!({"name": name})).unwrap();
+            h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [x, 0, 0]})).unwrap();
+        }
+        let (a, b) = (json!({"occurrence": "H:1", "face": [5, 5, 10]}), json!({"occurrence": "A:1", "face": [25, 5, 0]}));
+        h.app.run("joint.create", json!({"type": "revolute", "a": a, "b": b, "name": "Hinge"})).unwrap();
+        let out = h.dir.join("robots");
+        std::fs::create_dir_all(&out).unwrap();
+        out
+    }
+
+    /// The Export button of Export SDF Model (`sdf`) or of Export URDF with Options, the file
+    /// chosen being `file`, until the export is held on the file worker. Sending lets it go on.
+    fn held_robot_export(h: &mut crate::scenario::Harness, file: &std::path::Path, sdf: bool) -> std::sync::mpsc::Sender<()> {
+        answers(h, &[file]);
+        let (started_tx, started) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        h.app.file_load.worker_gate = Some((started_tx, release_rx));
+        h.app.messages.clear();
+        if sdf {
+            crate::dialogs_sdf::run(&mut h.app, &crate::dialogs_sdf::SdfExport::default()).unwrap();
+        } else {
+            crate::dialogs_urdf::run(&mut h.app, &crate::dialogs_urdf::UrdfExport::default()).unwrap();
+        }
+        held_export(h, &started);
+        release
+    }
+
+    /// Export URDF with Options and Export SDF Model are written on the file worker as File ›
+    /// Export is (#39406): the window goes on drawing meanwhile, and the file, the status line,
+    /// Messages and the log line are those of the same command run on the window.
+    #[test]
+    fn urdf_with_options_and_sdf_are_written_off_the_window_as_the_window_wrote_them() {
+        let mut h = crate::scenario::Harness::new();
+        let out = jointed_pair(&mut h);
+        let folder = out.join("Robot");
+        for (chosen, written, sdf) in [("arm.urdf", out.join("arm.urdf"), false), ("Robot.sdf", folder.join("model.sdf"), true)] {
+            let file = out.join(chosen);
+            let release = held_robot_export(&mut h, &file, sdf);
+            h.frames(3);
+            assert!(h.app.file_load.busy() && !written.exists(), "{chosen}: the window draws while the file is still to be written");
+            release.send(()).unwrap();
+            h.settle();
+            let bytes = std::fs::read(&written).unwrap();
+            let ours = told(&h);
+            let (line, error) = ours.0.clone().expect("a status line");
+            if sdf {
+                // The folder made, not the name typed.
+                assert!(line.contains(&*folder.to_string_lossy()) && !line.contains(chosen) && !error, "{line}");
+            } else {
+                assert!(line.starts_with("Exported ") && error, "a warning: {line}");
+                assert!(h.app.session.log.iter().any(|l| l.starts_with("URDF: joint effort")), "each warning in the output");
+            }
+
+            h.app.messages.clear();
+            let path = file.to_string_lossy().into_owned();
+            if sdf {
+                let params = crate::dialogs_sdf::params(&crate::dialogs_sdf::SdfExport::default(), &path);
+                let result = h.app.run("file.export", params).unwrap();
+                exported(&mut h.app, &folder.to_string_lossy(), &result, false);
+            } else {
+                let params = crate::dialogs_urdf::params(&crate::dialogs_urdf::UrdfExport::default(), &path).unwrap();
+                let result = h.app.run("file.export", params).unwrap();
+                crate::dialogs_urdf::report(&mut h.app, &path, &result);
+            }
+            h.settle();
+            assert_eq!(std::fs::read(&written).unwrap(), bytes, "{chosen}: the bytes written on the window");
+            assert_eq!(told(&h), ours, "{chosen}");
+        }
+    }
+
+    /// Cancel stops both as it stops File › Export: nothing is written and nothing says it was.
+    #[test]
+    fn cancelling_urdf_with_options_or_sdf_writes_nothing() {
+        let mut h = crate::scenario::Harness::new();
+        let out = jointed_pair(&mut h);
+        for (chosen, sdf) in [("arm.urdf", false), ("Robot", true)] {
+            let release = held_robot_export(&mut h, &out.join(chosen), sdf);
+            h.app.file_load.cancel();
+            release.send(()).unwrap();
+            h.settle();
+            assert!(h.app.file_load.idle());
+            assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "{chosen}: nothing written");
+            assert!(!h.app.messages.iter().any(|m| m.text.starts_with("Exported ")), "{chosen}");
+        }
+    }
+
     /// A second export asked for while the first is written waits its turn and is written after it;
     /// one that fails says on the status line, in Messages and in the log what main said (#29139).
     #[test]
@@ -6305,6 +6397,33 @@ mod header_report_tests {
                 crate::documents::switch(&mut h.app, 0);
                 h.settle();
             }
+        }
+    }
+
+    /// Export URDF with Options and Export SDF Model that end behind another tab (#40098): every log
+    /// line, each URDF warning too, goes to the robot exported.
+    #[test]
+    fn a_robot_export_that_ends_behind_another_tab_writes_in_its_own_log() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        let out = jointed_pair(&mut h);
+        crate::documents::new_tab(&mut h.app);
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        for (chosen, written, sdf) in [("arm.urdf", out.join("arm.urdf"), false), ("Robot", out.join("Robot").join("model.sdf"), true)] {
+            crate::documents::switch(&mut h.app, 0);
+            h.settle();
+            let release = held_robot_export(&mut h, &out.join(chosen), sdf);
+            crate::documents::switch(&mut h.app, 1);
+            h.frames(3);
+            let shown = h.app.session.log.clone();
+            let start = h.app.docs.slot(0).unwrap().session.log.len();
+            release.send(()).unwrap();
+            h.settle();
+            assert!(written.is_file(), "{chosen}");
+            assert_eq!(h.app.session.log, shown, "{chosen}: nothing in the log of the design shown");
+            let lines = &h.app.docs.slot(0).unwrap().session.log[start..];
+            assert!(!lines.is_empty(), "{chosen}");
+            assert!(sdf || lines.iter().any(|l| l.starts_with("URDF: joint effort")), "{chosen}: {lines:?}");
         }
     }
 
