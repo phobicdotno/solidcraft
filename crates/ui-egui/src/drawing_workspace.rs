@@ -2723,6 +2723,44 @@ mod tests {
         assert_eq!(marks(&h).map(|rule| rule.kinds), Some(None), "it follows the drawing's again, marks still on");
     }
 
+    /// The limits of a view's automatic centre marks are read whole in Edit View (#36943): no label is
+    /// cut off, German and Vietnamese, the longest, among them, and with no largest radius its empty
+    /// field says so.
+    #[test]
+    fn a_views_panel_shows_the_mark_limits_labels_whole() {
+        use serde_json::json;
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        // As wide as the smallest window supported; tall, so that every row is painted.
+        h.call("ui.resize", json!({"width": 1280, "height": 1400}));
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 3, "body_name": "Plate"})).unwrap();
+        enter(&mut h.app, true).unwrap();
+        h.frames(4);
+        h.app.run("drawing.create", json!({})).unwrap();
+        let made = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "view": "top"})).unwrap();
+        let view = solidcraft_engine::doc::ids::decode(made["view"].as_str().unwrap()).unwrap();
+        h.app.run("drawing.auto_center_mark.set", json!({"view": made["view"], "enabled": true})).unwrap();
+        h.frames(4);
+        edit(&mut h.app, view, egui::pos2(400.0, 300.0));
+        for language in ["en", "de", "vi", "ja", "ko", "zh"] {
+            h.call("ui.prefs", json!({"language": language}));
+            h.frames(4);
+            // Whether `text` is painted in the row of `label`, and whether it is cut off there.
+            let cut_off = |label: &str, text: &str| {
+                let row = crate::scenario::rect_of(&format!("dialog:row:{label}")).unwrap_or_else(|| panic!("{language}: no row {label:?}"));
+                h.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(shown) if shown.galley.text() == text && row.contains(shown.pos) => Some(shown.galley.elided),
+                    _ => None,
+                })
+            };
+            let largest = tr!(h.app, "ui.drawing_panel.auto_max_radius");
+            for label in [tr!(h.app, "ui.drawing_panel.auto_min_radius"), largest, tr!(h.app, "ui.drawing_panel.auto_min_arc")] {
+                assert_eq!(cut_off(label, label), Some(false), "{language}: {label:?} is read whole");
+            }
+            assert_eq!(cut_off(largest, tr!(h.app, "ui.drawing_panel.none")), Some(false), "{language}: the empty field says there is none");
+        }
+    }
+
     /// Edit View's Hole patterns row gives the view kinds of its own with hole grids' lines on, the
     /// other kinds as they were, in one undo step (#32487).
     #[test]
