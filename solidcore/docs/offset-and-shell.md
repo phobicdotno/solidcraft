@@ -260,7 +260,9 @@ away, as upstream does (`offset_face_prefix`, `p2.rs`). What such a move is then
 the stage that failed, not of the fold. `moved_faces_fold` (`p2.rs`; `faces_fold` in ops) answers
 afterwards, for a move that was refused: the least radius of curvature on the moved side over the
 picked faces, analytic ones too, where the distance is proved to reach or pass it. It is a bound the
-distance must stay under; a neighbour can stop the move sooner.
+distance must stay under; a neighbour can stop the move sooner. A picked round the move puts back at
+another radius (`picked_rounds`, `offset_faces.rs`) and a whole torus grown past its hole
+(`past_axis.rs`) are not asked: such a move passes the radius and builds.
 
 **In ops**, `Folds` becomes `Error::WallFolds { largest }` (`solidcore-ops/src/offset.rs`,
 `offset_refused`), the touching walls and the vanishing edge their own errors, and every other

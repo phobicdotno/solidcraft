@@ -908,6 +908,12 @@ pub struct MovedFaceFold {
 /// face is proved to, which says nothing more: a neighbour may still stop the move, and a fold may
 /// go unproved.
 ///
+/// Only a face the move puts on its surface's offset is asked: a round moved alone goes back at
+/// another radius and passes its old one freely
+/// (`moved_as_faces` in `offset_faces.rs`), and a whole torus grown
+/// past its hole is trimmed at its axis
+/// ([`super::past_axis::torus_grown_past_its_hole`]). Their curvature bounds no move.
+///
 /// It is for a move that was refused: the local operation makes no fold test of its own
 /// (`offset_face_prefix`), so its refusal of a folded face tells of whatever failed after.
 ///
@@ -920,18 +926,29 @@ pub fn moved_faces_fold(
     faces: &[FaceId],
     distance: f64,
 ) -> Result<Option<MovedFaceFold>> {
-    let mut tightest: Option<MovedFaceFold> = None;
+    let mut folds = Vec::new();
     for &face in faces {
         kernel.check_cancelled(OP_MOVED_FOLD)?;
         match moved_face_fold(kernel, original, face, distance) {
             Err(e) if e.is_cancelled() || e.is_out_of_fuel() => return Err(e),
-            Ok(Some(fold)) if tightest.is_none_or(|t| fold.radius < t.radius) => {
-                tightest = Some(fold);
-            }
-            Ok(_) | Err(_) => {}
+            Ok(fold) => folds.extend(fold),
+            Err(_) => {}
         }
     }
-    Ok(tightest)
+    if folds.is_empty() {
+        return Ok(None);
+    }
+    // (all the faces: a round moved with both faces it rolls on moves as a face)
+    let moved = match crate::offset::offset_faces::OffsetFacesExecutive::moved_as_faces(
+        kernel, original, faces, distance,
+    ) {
+        Err(e) if e.is_cancelled() || e.is_out_of_fuel() => return Err(e),
+        moved => moved.unwrap_or_default(),
+    };
+    folds.retain(|fold| moved.contains(&fold.face));
+    Ok(folds
+        .into_iter()
+        .min_by(|a, b| a.radius.total_cmp(&b.radius)))
 }
 
 /// [`moved_faces_fold`] of the one face `face`.
@@ -949,6 +966,16 @@ fn moved_face_fold(
         surface.kind(),
         crate::surface::surface::SurfaceKind::Plane(_)
     ) {
+        return Ok(None);
+    }
+    // a whole torus: grown past its hole it is trimmed at its axis, and builds
+    if distance > 0.0
+        && matches!(
+            surface.kind(),
+            crate::surface::surface::SurfaceKind::Torus(_)
+        )
+        && bp1::faces(original, None)?.len() == 1
+    {
         return Ok(None);
     }
     let Some(nurb) = crate::topology::brep::p3::with_nurb(kernel, surface)? else {

@@ -2500,6 +2500,25 @@ fn offset_face_says_how_far_a_cylinder_and_a_torus_can_move() {
     names_the_bound("neck", &neck, [5.0, 0.0, -10.0], 4.9, &[5.0, 5.01, 9.0], "5", "5");
 }
 
+/// #36371: a move that builds past the radius a face curves at is never told to stay under it. A round
+/// of 2 inside a step, moved out, grows to 2 + d: 7.9 builds, and what stops 12 is the step. A whole
+/// ring grown by exactly its hole, 7, is refused, and by 7.01 it builds.
+#[test]
+fn offset_face_names_no_radius_a_move_can_pass() {
+    let mut step = Session::default();
+    run(&mut step, "solid.box", json!({"corner": [0, 0, 0], "length": 30, "width": 20, "height": 10, "operation": "new", "body_name": "Body1"}));
+    run(&mut step, "solid.box", json!({"corner": [10, 0, 10], "length": 20, "width": 20, "height": 10, "operation": "join"}));
+    run(&mut step, "solid.fillet", json!({"edges": [[10, 10, 10]], "radius": 2}));
+    let mut ring = Session::default();
+    run(&mut ring, "solid.torus", json!({"center": [0, 0, 0], "major": 10, "minor": 3, "operation": "new", "body_name": "Body1"}));
+    let r = 2.0 * std::f64::consts::FRAC_1_SQRT_2;
+    for (what, s, at, builds, refused) in [("round", &step, [8.0 + r, 10.0, 12.0 - r], 7.9, 12.0), ("ring", &ring, [10.0, 0.0, 3.0], 7.01, 7.0)] {
+        assert_eq!(offset_face_says(s, at, builds), None, "{what} by {builds}");
+        let said = offset_face_says(s, at, refused).unwrap_or_else(|| panic!("{what} by {refused} built"));
+        assert!(!said.contains("fold") && !said.contains("must be less than"), "{what} by {refused}: {said}");
+    }
+}
+
 /// #36371: a cone from radius 20 to 5 over 15 closes its small end when moved in by `5 / sqrt 2` =
 /// 3.54, long before it folds, at `5 sqrt 2` = 7.071: between the two, the refusal does not blame how
 /// the face curves.

@@ -25374,7 +25374,7 @@ fn a_part_turns_spline_top_moves_as_its_share_of_the_full_turn() {
 
 /// #36371: how tightly a face curves on the side it is to move to, by closed forms: a cylinder's and
 /// a ball's radius; a cone's radius over the cosine of its slope, least at the narrow end of the face
-/// and not of the surface; a ring's tube one way and its hole the other; a parabola's
+/// and not of the surface; a ring's tube one way and the hole of half a ring the other; a parabola's
 /// `15^2 / (2 * 18)` at its top. A move that stays under it, or goes the other way, names nothing,
 /// whatever else stops it.
 #[test]
@@ -25397,6 +25397,11 @@ fn a_moved_face_names_the_radius_its_move_must_stay_under() {
         subtract(cone(), above)
     };
     let ring = || crate::make_torus([0.0; 3], 10.0, 3.0).unwrap();
+    let half_ring = || {
+        let behind = make_box([-20.0, -20.0, -10.0], [40.0, 20.0, 20.0]).unwrap();
+        subtract(ring(), behind)
+    };
+    let bent: fn(&Extent3d) -> bool = |x| x.max().x - x.min().x > 20.0;
     // from (40, 20) up to a crest at 38 over 25 and down to (10, 20)
     let crest = || {
         let top = crate::sweep::Curve::Nurbs {
@@ -25433,7 +25438,7 @@ fn a_moved_face_names_the_radius_its_move_must_stay_under() {
         ("cone", cone(), round, -1.0, 5.0 * slope),
         ("cut cone", cut(), round, -1.0, 12.5 * slope),
         ("ring's tube", ring(), round, -1.0, 3.0),
-        ("ring's hole", ring(), round, 1.0, 7.0),
+        ("half ring's hole", half_ring(), bent, 1.0, 7.0),
         ("crest", crest(), |x| x.min().z > 15.0, -1.0, 6.25),
     ];
     for (name, body, pick, side, radius) in cases {
@@ -25466,6 +25471,45 @@ fn a_moved_face_names_the_radius_its_move_must_stay_under() {
         super::faces_fold(&pin, &o, &[7], -9.0),
         Err(Error::Argument)
     );
+}
+
+/// #36371: what curves tightly and is not moved onto its surface's offset bounds no move. A round
+/// of 2 moved in alone, or with one of its faces, goes back larger, at 2 + d: only with both faces it
+/// rolls on is its 2 the limit. A whole ring grown past its hole is trimmed at its axis.
+#[test]
+fn a_round_that_grows_and_a_ring_past_its_hole_name_no_radius() {
+    all_fixes();
+    let rounded = || {
+        let b = block();
+        let edge = edge_at(&b, [15.0, 0.0, 10.0]);
+        blend(&b, Blend::Round, &[edge], &[2.0], &[], Corners::Filled).unwrap();
+        b
+    };
+    let b = rounded();
+    let o = order(&b);
+    let round = face(&b, &o, |x| {
+        x.max().y < 2.5 && x.max().z - x.min().z < 2.5 && x.max().x - x.min().x > 29.0
+    });
+    let top = face(&b, &o, |x| x.min().z > 9.9);
+    let front = face(&b, &o, |x| x.max().y < 1e-6);
+    let fold = |faces: &[usize], by: f64| super::faces_fold(&b, &o, faces, by).unwrap();
+    for by in [-1.9, -2.0, -3.0, -19.0] {
+        assert_eq!(fold(&[round], by), None, "alone by {by}");
+        assert_eq!(fold(&[round, top], by), None, "with the top by {by}");
+    }
+    let found = fold(&[top, round, front], -3.0).unwrap();
+    assert_eq!(found.face, round);
+    assert!((found.radius - 2.0).abs() < 1e-6, "{found:?}");
+    // it does go past its radius: 3 in, the block with a round of 5
+    let moved = rounded();
+    offset_faces(&moved, &order(&moved), &[round], -3.0).unwrap();
+    let want = ABC - (1.0 - PI / 4.0) * 25.0 * 30.0;
+    assert!(rel(volume(&moved), want) < 1e-9, "{}", volume(&moved));
+    let ring = crate::make_torus([0.0; 3], 10.0, 3.0).unwrap();
+    let o = order(&ring);
+    for by in [7.0, 7.01, 8.0] {
+        assert_eq!(super::faces_fold(&ring, &o, &[0], by), Ok(None), "by {by}");
+    }
 }
 
 /// solidcraft#37378: a skin of the body moved over another whole, so no face crosses any other.

@@ -758,7 +758,7 @@ fn move_refused(op: &str, tagged: &Brep, faces: &[usize], distance: f64, e: SmEr
 }
 
 /// The largest move a refusal names itself: a round's radius, a curved neighbour's side, a face
-/// that closes between its neighbours.
+/// that closes between its neighbours, a thread's land that closes.
 fn own_limit(e: &SmError) -> Option<f64> {
     use solidcore_ops::{Error as Ops, OffsetRefusal as Why};
     let (SmError::Refused(Ops::OffsetRefused { why, .. }) | SmError::RefusedWithDiagnostic { refusal: Ops::OffsetRefused { why, .. }, .. }) = e
@@ -767,6 +767,7 @@ fn own_limit(e: &SmError) -> Option<f64> {
     };
     match why {
         Why::Collapses { radius: limit, .. } | Why::PastSide { largest: limit } | Why::FaceCloses { largest: limit } => Some(limit.abs()),
+        Why::SectionOrderLost { limit: [under, _], .. } => Some(under.abs()),
         _ => None,
     }
 }
