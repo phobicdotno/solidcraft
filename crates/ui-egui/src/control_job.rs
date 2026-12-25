@@ -228,6 +228,8 @@ const READ_ON_A_COPY: &[&str] = &[
     "inspect.minimum_radius",
     // Every triangle of the shown bodies, projected.
     "inspect.silhouette",
+    // The exact section of every shown body, by default.
+    "inspect.section.measure",
 ];
 
 /// Exports and readings computing at once on copies; more wait held until one ends.
@@ -449,6 +451,7 @@ pub(crate) fn copy_session_for_read(session: &solidcraft_engine::Session, id: &'
             | "inspect.fastener_rationalize"
             | "inspect.minimum_radius"
             | "inspect.silhouette"
+            | "inspect.section.measure"
     ) {
         copy.pending_poses.clone_from(&session.pending_poses);
         copy.drag_preview.clone_from(&session.drag_preview);
