@@ -3403,6 +3403,21 @@ fn doubled_joints(sk: &Sketch, joints: &[SmoothJoint]) -> Vec<String> {
         .collect()
 }
 
+/// The Tangent and Curvature constraints (by id) at joints that the curves of `before` run through
+/// smoothly and that double back in a sharp point in `after`, the same sketch solved for other
+/// values. A [`solve_with`] does not look at that, [`solve_after_edit`] does: ask this before the
+/// result of the first is stored as the state the second starts from. Empty when the two sketches
+/// are not the same entities (an offset was rebuilt with other curves).
+pub fn joints_doubled_back(before: &Sketch, after: &Sketch) -> Vec<String> {
+    let same = before.points.len() == after.points.len()
+        && before.curves.len() == after.curves.len()
+        && before.constraints.len() == after.constraints.len()
+        && before.points.iter().zip(&after.points).all(|(p, q)| p.id == q.id)
+        && before.curves.iter().zip(&after.curves).all(|(c, d)| c.id == d.id)
+        && before.constraints.iter().zip(&after.constraints).all(|(c, d)| c.id == d.id);
+    if same { doubled_joints(after, &smooth_joints(before)) } else { Vec::new() }
+}
+
 /// The layout that reads every point and radius of `sk` where it is, with no variables.
 fn as_it_stands(sk: &Sketch) -> Layout {
     Layout { pvar: vec![None; sk.points.len()], rvar: vec![None; sk.curves.len()], n: 0, points: 0, slide: Vec::new(), heavy: Vec::new() }

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 use solidcraft_doc::FeatureKind;
 use solidcraft_doc::expr::{self, Kind};
-use solidcraft_sketch::{Analysis, ConstraintKind, CurveKind, Hold, Sketch, keep_point_order, keep_sides_at_zero, solve_with};
+use solidcraft_sketch::{Analysis, ConstraintKind, CurveKind, Hold, Sketch, joints_doubled_back, keep_point_order, keep_sides_at_zero, solve_with};
 
 use super::{CommandSpec, sketch_store};
 use crate::params::{bad, bool_, str_};
@@ -631,9 +631,11 @@ fn groups_that_can_hold(sketch: &Sketch, groups: &[Vec<usize>], failing: &[Strin
 /// move. The sketch is solved here with those points held, before the design evaluates from its
 /// stored positions. Where holding the points of several dimensions can't solve, those that have no
 /// part in the failure are held ([`groups_that_can_hold`]), or else the first one's alone; where
-/// none can be held (a symmetry moves both ends), evaluation solves as before. A sketch that
-/// already has offset curves pins each dimension's first point and runs the full solve, so a
-/// tangent cap does not jump to another branch (#4823).
+/// none can be held (a symmetry moves both ends), evaluation solves as before. Where holding them
+/// folds a curve back over the one it runs smoothly into (#39654), the full solve, which goes there
+/// in steps, runs with the points pinned. A sketch that already has offset curves pins each
+/// dimension's first point and runs the full solve, so a tangent cap does not jump to another
+/// branch (#4823).
 fn keep_dimension_start(s: &mut Session, name: &str) {
     let exprs = param_exprs(&s.doc);
     let targets: Vec<(u64, Vec<Vec<usize>>)> = s
@@ -659,20 +661,25 @@ fn keep_dimension_start(s: &mut Session, name: &str) {
         let reference: Vec<_> = stored.points.iter().map(|p| p.pos).collect();
         // The solved sketch, or else the constraints that failed.
         let solve_holding = |groups: &[Vec<usize>]| -> (Option<Sketch>, Vec<String>) {
+            let offsets = !(valued.offsets.is_empty() && valued.freeform_offsets.is_empty() && valued.freeform_chain_offsets.is_empty());
             let mut trial = valued.clone();
-            let report = if trial.offsets.is_empty() && trial.freeform_offsets.is_empty() && trial.freeform_chain_offsets.is_empty() {
+            let mut report = None;
+            if !offsets {
                 let hold = Hold { points: groups.concat(), radii: Vec::new() };
-                Some(solve_with(&mut trial, &hold, Some(&reference), Analysis::StatusOnly, None))
-            } else {
+                report = Some(solve_with(&mut trial, &hold, Some(&reference), Analysis::StatusOnly, None));
+            }
+            let folds = report.as_ref().is_some_and(|r| r.keeps_orientation()) && !joints_doubled_back(stored, &trial).is_empty();
+            if offsets || folds {
                 // A solve against stale offset points can stretch an attached cap into a different
                 // tangency branch. Keep the starts through the complete solve/refresh sequence.
-                for start in groups.iter().filter_map(|points| points.first()) {
+                trial = stored.clone();
+                for start in groups.iter().flat_map(|points| points.iter().take(if offsets { 1 } else { points.len() })) {
                     if let Some(p) = trial.points.get_mut(*start) {
                         p.fixed = true;
                     }
                 }
-                s.doc.solve_sketch_with_analysis(&vals, &mut trial, &stored.driving_values(), Some(stored), Analysis::StatusOnly).ok()
-            };
+                report = s.doc.solve_sketch_with_analysis(&vals, &mut trial, &stored.driving_values(), Some(stored), Analysis::StatusOnly).ok();
+            }
             match report {
                 Some(report) if report.keeps_orientation() => (Some(trial), Vec::new()),
                 Some(report) => (None, report.failing),
