@@ -3226,3 +3226,41 @@ fn a_design_saved_with_a_bend_its_cut_took_opens_as_saved() {
     run(&mut old, "edit.undo", json!({}));
     assert!((exact_volume(&old) - 24600.0).abs() < 1e-3, "rebuilt: {}", exact_volume(&old));
 }
+
+/// #39520: a cut over the whole width that takes the flange and the bend, and ends in the plate
+/// exactly where the bend does, `radius + t` from the corner, leaves the plate's flat: 100 long,
+/// `t` thick and 60 less that. The bend stayed behind on its own, without a message.
+#[test]
+fn a_cut_that_takes_the_flange_and_ends_with_the_bend_leaves_no_bend() {
+    for (t, radius) in [(1.0, 2.0), (2.0, 3.0)] {
+        let end = radius + t;
+        let left = 100.0 * t * (60.0 - end);
+        for y in [0.0, -5.0] {
+            let mut s = bend_of(t, 0.44, radius);
+            run(&mut s, "solid.box", json!({"corner": [-5, y, -10], "length": 110, "width": end - y, "height": 90, "operation": "cut"}));
+            let near = |s: &Session, what: &str| {
+                let v = exact_volume(s);
+                assert!((v - left).abs() < 1e-6 * left, "{what}, {t} thick, radius {radius}, from y = {y}: {v} vs {left}");
+            };
+            near(&s, "folded");
+            run(&mut s, "sheet.unfold", json!({}));
+            near(&s, "unfolded");
+            run(&mut s, "sheet.refold", json!({}));
+            near(&s, "refolded");
+        }
+    }
+}
+
+/// #39520, a second case as it was reported: 2 mm thick, bend radius 3, cut with an Extrude over the
+/// whole width from the corner to the end of the bend, 5 from it. The plate's flat is left, 100 x 55
+/// x 2; the bend stayed behind, 12256.637 mm³ in all, without a message.
+#[test]
+fn an_extrude_that_takes_the_flange_and_ends_with_the_bend_leaves_no_bend() {
+    let mut s = bend_of(2.0, 0.44, 3.0);
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Strip"}));
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0": [-5, 0], "p1": [105, 5]}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"sketch": "Strip", "distance": 80, "operation": "cut"}));
+    let v = exact_volume(&s);
+    assert!((v - 11000.0).abs() < 1e-3, "{v}");
+}
