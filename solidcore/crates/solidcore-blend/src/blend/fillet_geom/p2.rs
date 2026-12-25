@@ -211,7 +211,7 @@ use crate::blend::fillet_corner::p3::FilletCorner;
 use crate::blend::fillet_custom_solver::ConstantRadiusAssistedFs;
 use crate::blend::fillet_solver::edge_section::edge_section;
 use crate::blend::fillet_solver::p1::{
-    FilletSolver, FilletSolverOps, FilletSolverType, FilletSurfaceGeneratorType,
+    FilletSolver, FilletSolverOps, FilletSolverType, FilletSurfaceGeneratorType, SeamDomain,
 };
 use crate::curve::curve::p1::GlobalPointSolveOptions;
 use crate::curve::curve::p3::PointSolveOptions;
@@ -1669,6 +1669,12 @@ pub(crate) fn corner_section_contact(
 /// faces hold elsewhere. `None` where `vertex` ends neither end of the solver's edge, or the
 /// section is not found.
 ///
+/// The section is solved with a closed face wrapped across its seam ([`SeamDomain::Wrapped`]).
+/// Where the side edge is a seam, the vertex lies on it, and the contact may lie just past it.
+/// Bounded at the seam, the solve found no section in the vertex's plane, let the plane move and
+/// answered with one the faces hold anywhere: on a bored ball the one at the bore's other rim, and
+/// the rail ended there (solidcraft#39297).
+///
 /// # Errors
 ///
 /// Those of the topology queries, the section, the evaluation and the drop.
@@ -1681,7 +1687,12 @@ fn corner_section_on_side_edge(
     side_edge: EdgeId,
     interval: &Extent1d,
 ) -> Result<Option<CornerGuess>> {
-    let Some(contact) = corner_section_contact(k, ops, target, vertex, rail_index)? else {
+    let saved = ops.solver().seam_domain;
+    ops.solver_mut().seam_domain = SeamDomain::Wrapped;
+    let contact = corner_section_contact(k, ops, target, vertex, rail_index);
+    // the solver's own flag back, whatever the solve did
+    ops.solver_mut().seam_domain = saved;
+    let Some(contact) = contact? else {
         return Ok(None);
     };
     let Some(side_curve) = edge::curve(target, side_edge)? else {
