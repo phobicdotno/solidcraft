@@ -69,6 +69,7 @@ use crate::surface::surface::p2::SurfaceKind;
 use crate::surface::surface::Surface;
 use crate::sweep::skin_ends::{SkinEnd, SkinStarts};
 use crate::sweep::skin_flat_walls::wall_flatness;
+use crate::sweep::skin_walls_cross::{self, Crossing};
 use crate::topology::{Brep, FaceId};
 
 const OP_SKIN_PRIMITIVE: &str = "sweep::api_surfaces::create_skin_primitive";
@@ -236,8 +237,10 @@ pub fn create_skin_primitive_with_ends(
     )
 }
 
-/// Build a Loft skin and refuse one whose walls pass through each other where a straight wall
-/// between them reverses. General skin constructors retain their geometry and acceptance rules.
+/// Build a Loft skin and refuse one whose walls pass through each other: where a straight wall
+/// between them reverses, and wherever the walls between two parallel end sections are proved to
+/// ([`crate::sweep::skin_walls_cross`]) so far that the part is spoiled; less is noted instead
+/// ([`crate::sweep::skin_walls_cross::take_loft_sliver`]). General skin constructors retain their geometry and acceptance rules.
 ///
 /// # Errors
 /// Those of [`create_skin_primitive_with_ends`], or `InvalidInput` when walls cross.
@@ -274,6 +277,11 @@ pub fn create_loft_primitive(
     // Flat walls too: a wall lying in one plane still reverses where its ends pass each other.
     for net in &nets {
         refuse_crossing_walls(k, net, &nets, near)?;
+    }
+    match skin_walls_cross::walls_cross(k, &nets, near)? {
+        Crossing::None => {}
+        Crossing::Sliver(sliver) => skin_walls_cross::note_loft_sliver(sliver),
+        Crossing::Spoiled => return Err(walls_cross()),
     }
     Ok(skin)
 }
