@@ -423,6 +423,14 @@ pub(crate) fn shell_with_walls(b: &Body, open: &[Vec3], thickness: f64) -> Resul
     let attempt = |t: f64| {
         let first = by(t, ShellRules::Usual);
         let refused = matches!(&first, Err(refusal) if refusal.1.as_ref().is_some_and(rules_may_cure));
+        if std::env::var_os("TRACE_38943").is_some() {
+            eprintln!(
+                "[38943] wall {t} rigor fast {} first try refused {:?} may be cured {refused} four-face corner {:?}",
+                crate::rigor::rigor() == crate::rigor::Rigor::Fast,
+                first.as_ref().err().map(|refusal| (refusal.0.to_string(), refusal.1.clone())),
+                tagged.curved_wall_at_four_face_corner()
+            );
+        }
         if !refused || stands(&first) || !tagged.curved_wall_at_four_face_corner().unwrap_or(false) {
             return first;
         }
@@ -431,7 +439,17 @@ pub(crate) fn shell_with_walls(b: &Body, open: &[Vec3], thickness: f64) -> Resul
             return first;
         }
         let code = first.as_ref().err().and_then(|refusal| crate::failure::code_for(&refusal.0));
-        solidcore_ops::session::settling_by(first, || by(t, ShellRules::TouchingWalls), stands).map_err(|refusal| {
+        let second = |t: f64| {
+            let made = by(t, ShellRules::TouchingWalls);
+            if std::env::var_os("TRACE_38943").is_some() {
+                eprintln!(
+                    "[38943] wall {t} second try refused {:?}",
+                    made.as_ref().err().map(|refusal| (refusal.0.to_string(), refusal.1.clone()))
+                );
+            }
+            made
+        };
+        solidcore_ops::session::settling_by(first, || second(t), stands).map_err(|refusal| {
             let (error, failure) = *refusal;
             Box::new((crate::failure::remember(error, code), failure))
         })
@@ -504,7 +522,8 @@ pub(crate) fn fold_bound(e: &SmError, thickness: f64) -> Option<f64> {
 /// want of room inside, found before any offset is made, and not for two faces measured apart at a
 /// corner ([`gap_left_open`]), which a fast run refuses at once and finally (#37063).
 fn rules_may_cure(e: &SmError) -> bool {
-    !matches!(e, SmError::Argument | SmError::NoRoom | SmError::WallLeavesNoRoom { .. }) && gap_left_open(e).is_none()
+    !matches!(e, SmError::Argument | SmError::NoRoom | SmError::WallLeavesNoRoom { .. })
+        && (gap_left_open(e).is_none() || std::env::var_os("TRY_38943").is_some())
 }
 
 /// A refusal a thinner wall can cure: a fold, or a result that is not a solid.

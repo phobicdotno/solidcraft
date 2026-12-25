@@ -3009,6 +3009,15 @@ pub fn trim_raise_distance(
     };
     let tol = b.edge(e)?.tolerance;
     let raises = tol < 2.0 * upstream;
+    let traced = crate::trace1::on("TRACE_25077") && tol.max(upstream) > 0.01;
+    if traced {
+        eprintln!(
+            "[25077] raise {e:?} {eu:?} zone {tol} upstream {upstream} raises {raises} proved {} \
+             uncertified {}",
+            k.caches.prove_lazy_trim_raise,
+            k.uncertified()
+        );
+    }
     // (a file import takes upstream's raise, through [`Kernel::with_sampled_trim_raise`])
     if !raises || !k.caches.prove_lazy_trim_raise {
         return Ok(upstream);
@@ -3067,6 +3076,15 @@ pub fn trim_raise_distance(
     };
     let record_limit = crate::curve::from_parameters::MAX_TOLERANCE;
     let record_zone_limit = crate::curve::from_parameters::zone_tolerance(record_limit);
+    if traced {
+        let bound = bound_at(tol)?;
+        eprintln!(
+            "[25077] raise {e:?} fit {fit} bound {bound:?} covered by the zone {:?} distance \
+             {distance} leaves {} zone limit {record_zone_limit}",
+            bound.map(|bound| covers(bound, tol)),
+            tol.max(2.0 * distance)
+        );
+    }
     if tol > record_zone_limit || 2.0 * distance <= record_zone_limit {
         return Ok(distance);
     }

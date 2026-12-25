@@ -1546,6 +1546,13 @@ fn finish_proved_or_keep(
             Err(test) => return Ok(Err((Error::NotSolidBecause(test), b))),
         }
     } else {
+        if solidcore::trace1::on("TRACE_40184")
+            || solidcore::trace1::on("TRACE_39082")
+            || solidcore::trace1::on("TRACE_39103")
+            || solidcore::trace1::on("TRACE_39425")
+        {
+            solidcore::trace1::open_edges("result refused", &b);
+        }
         // the topology test failed first, so it is the one named
         return Ok(Err((
             Error::NotSolidBecause(if expect.touching {
@@ -1766,6 +1773,13 @@ pub(crate) fn finish_under_or_keep(
         && !is_manifold_solid(&b)?
         && !(expect.touching && brep_is_closed_touching_solids(&b)?)
     {
+        if solidcore::trace1::on("TRACE_40184")
+            || solidcore::trace1::on("TRACE_39082")
+            || solidcore::trace1::on("TRACE_39103")
+            || solidcore::trace1::on("TRACE_39425")
+        {
+            solidcore::trace1::open_edges("result refused", &b);
+        }
         return Ok(Err((Error::NotSolid, b)));
     }
     if let Some(test) = invalid_as_held(k, &mut b, expect)? {

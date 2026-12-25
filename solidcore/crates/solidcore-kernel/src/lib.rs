@@ -63,6 +63,7 @@ pub mod profile;
 pub mod query;
 pub mod surface;
 pub mod sweep;
+pub mod trace1;
 
 pub use beside::{count_apart, work_out_beside, works_alone, Beside};
 pub use error::EntityRef;

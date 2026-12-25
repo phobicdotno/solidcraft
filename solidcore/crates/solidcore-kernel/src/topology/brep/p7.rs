@@ -2471,6 +2471,13 @@ pub(crate) fn glue_edges_general_searching(
         if radius < edge_gap * 2.0 {
             radius = edge_gap * 2.0;
         }
+        if crate::trace1::on("TRACE_25077") {
+            eprintln!(
+                "[25077] glue gap {edge_gap} deleted {del:?} tolerance {del_tol} surviving \
+                 {surv:?} tolerance {surv_tol} becomes {radius}: {}",
+                radius > surv_tol * 1.1
+            );
+        }
         if radius > surv_tol * 1.1 {
             ed::set_tolerance(b, surv, radius, true, true)?;
         }

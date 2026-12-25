@@ -1950,8 +1950,18 @@ impl FilletSolver {
         fillet_geom: Option<FilletGeomId>,
     ) -> Result<()> {
         let parts =
-            Self::torus_fillet_geom_parts_of(ops, k, b, pseudo, tsects, fillet_geom, Some(blend))?;
-        store_parts(ops.solver(), pseudo, fillet_geom, parts)
+            Self::torus_fillet_geom_parts_of(ops, k, b, pseudo, tsects, fillet_geom, Some(blend));
+        if solidcore_kernel::trace1::on("TRACE_39425") {
+            eprintln!(
+                "[39425] circle spine parts failed {:?}",
+                parts.as_ref().err()
+            );
+        }
+        let stored = store_parts(ops.solver(), pseudo, fillet_geom, parts?);
+        if solidcore_kernel::trace1::on("TRACE_39425") {
+            eprintln!("[39425] circle spine parts stored {stored:?}");
+        }
+        stored
     }
 
     /// [`FilletSolver::torus_fillet_geom_parts`], or with `class` (the round's exact

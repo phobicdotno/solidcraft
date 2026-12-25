@@ -2136,14 +2136,22 @@ pub fn calc_exact_fillet_geom(
     fillet_geom: Option<FilletGeomId>,
     recalc: bool,
 ) -> Result<bool> {
-    let built = exact_fillet_geom_of_class(ops, k, b, pseudo, blend, tsects, fillet_geom, recalc)?;
+    let built = exact_fillet_geom_of_class(ops, k, b, pseudo, blend, tsects, fillet_geom, recalc);
+    if solidcore_kernel::trace1::on("TRACE_39425") {
+        eprintln!("[39425] exact class recalc {recalc} built {built:?} {blend:?}");
+    }
+    let built = built?;
     if built {
         let g = match fillet_geom {
             Some(g) => g,
             None => ops.solver().first_fillet_geom()?,
         };
         pseudo.geom_mut(g)?.exact_class = true;
-        keep_definition(ops, k, pseudo, blend, fillet_geom)?;
+        let kept = keep_definition(ops, k, pseudo, blend, fillet_geom);
+        if solidcore_kernel::trace1::on("TRACE_39425") {
+            eprintln!("[39425] definition kept {kept:?}");
+        }
+        kept?;
     }
     Ok(built)
 }

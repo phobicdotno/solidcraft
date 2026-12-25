@@ -2312,6 +2312,15 @@ impl FilletCorner {
             // Branch on SmFilletEdge->m_eType to pass call to
             // the appropriate edgeBuilding function
             let calc = calculate(context, self, curr_edge);
+            if solidcore_kernel::trace1::on("TRACE_40184") {
+                let made = pseudo(context);
+                eprintln!(
+                    "[40184.3] corner {:?} edge type {:?} result {calc:?} {}",
+                    self.kind,
+                    made.fillet_edge(curr_edge).map(|edge| edge.edge_type),
+                    solidcore_kernel::trace1::edge_line(made.brep(), curr_edge)
+                );
+            }
             if let Err(e) = &calc {
                 if matches!(
                     e,
@@ -2904,7 +2913,17 @@ impl FilletCorner {
             self.surfaces.push(new_surface);
 
             // Create Face (and Edges and Verts) in m_pFilletBrep from m_vSurfaces
-            match self.make_face_brep_with(env) {
+            let made = self.make_face_brep_with(env);
+            if solidcore_kernel::trace1::on("TRACE_40184") {
+                eprintln!(
+                    "[40184.4] end patch of {} edges: made {made:?} on {}",
+                    self.edges.len(),
+                    self.surfaces
+                        .last()
+                        .map_or_else(String::new, solidcore_kernel::trace1::surface_line)
+                );
+            }
+            match made {
                 Ok(()) => {}
                 Err(e) if e.is_unported_or_cancelled() => return Err(e),
                 Err(

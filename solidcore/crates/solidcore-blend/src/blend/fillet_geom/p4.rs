@@ -2224,6 +2224,33 @@ impl FilletBrep {
                 .filleted_vertex()
                 .ok_or_else(|| set_up(OP, FilletSetUp::CornerVertex, None))?,
         )?;
+        if solidcore_kernel::trace1::on("TRACE_40184") {
+            let crossings = rail_crossings(k, &rail_curve, &end_surface, tol);
+            eprintln!(
+                "[40184.2] {v:?} corner at {vert_pnt:?} tol {tol} rail {} crosses the end \
+                 surface at {crossings:?}",
+                solidcore_kernel::trace1::curve_line(&rail_curve)
+            );
+            let own = match self.fillet_edge(rib)?.original_face() {
+                Some(face) => target.face(face)?.surface.as_ref(),
+                None => None,
+            };
+            if let Some(own) = own {
+                eprintln!(
+                    "[40184.2] {v:?} crosses the face's own surface at {:?}",
+                    rail_crossings(k, &rail_curve, own, tol)
+                );
+            }
+            for (_, at) in crossings.unwrap_or_default() {
+                eprintln!(
+                    "[40184.2] {v:?} {at:?} on the end surface: {}; on the face's own: {}",
+                    solidcore_kernel::trace1::foot_line(&end_surface, at),
+                    own.map_or_else(String::new, |own| {
+                        solidcore_kernel::trace1::foot_line(own, at)
+                    })
+                );
+            }
+        }
         let best = rail_crossing_nearest(k, &rail_curve, &end_surface, vert_pnt, tol)?;
         let Some((_, best)) = best else {
             self.fillet_vertex_mut(v)?

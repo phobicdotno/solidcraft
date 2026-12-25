@@ -3665,6 +3665,15 @@ fn seat_seam_trims(brep: &mut Brep) -> usize {
                     let points = pcurve_points(&u.pcurve);
                     let Some(x) = points.first().and_then(|p| p.get(d)).copied() else { continue };
                     let line = if (x - lo).abs() <= (x - hi).abs() { lo } else { hi };
+                    if solidcore::trace1::on("TRACE_40001") {
+                        eprintln!(
+                            "[40001] seat edge {} forward {} direction {d} first {x} period [{lo}, {hi}] line {line} off by {:e} shift {:?} tolerance {tol:e}",
+                            u.edge,
+                            u.forward,
+                            x - line,
+                            seating_shift(&eval, d, [lo, hi], period, &u.pcurve, None, line)
+                        );
+                    }
                     if near(&u.pcurve, None, line, tol) {
                         lines.push((i, u.edge, line));
                     }
