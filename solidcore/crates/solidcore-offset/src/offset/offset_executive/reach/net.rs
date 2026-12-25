@@ -2489,28 +2489,32 @@ fn solve_line_root(
             root = newton(g, &at, &inverse_of_columns3)?;
         }
     }
-    // On a closed net (e.g. a periodic spline extrusion), jumping between distant pieces
-    // in `interval_maximum`'s heap can carry a warm start from the opposite side of the
-    // loop and converge to a far crossing. When `|tau|` jumps far past the carried root's,
-    // also try Newton from the nearest point on the net and keep the nearer crossing.
-    if net.is_closed() {
-        if let (Some([_, _, tau_g]), Some([_, _, tau_r])) = (carried, root) {
-            if tau_r.abs() > tau_g.abs() * 2.0 + 1e-3 {
-                let near_uv = if net.offset.is_some() {
-                    net.foot(mx0, None)?.map(|[a, b]| (a, b))
-                } else {
-                    net.nearest_on_grid(mx0)?
-                };
-                if let Some((a, b)) = near_uv {
-                    if let Some((p, _, _)) = net.at(a, b)? {
-                        if let Some(near) =
-                            newton([a, b, (p - mx0).dot(mu)], &at, &inverse_of_columns3)?
-                        {
-                            let [_, _, tau_n] = near;
-                            if tau_n.abs() < tau_r.abs() {
-                                root = Some(near);
-                            }
-                        }
+    // The line can meet the net more than once: across a groove whose sides stand steep, the line
+    // square to one rim passes the other rim, or its extension, and the grid's point nearest the
+    // *line* can be there however little the net moved, a groove's width off (solidcraft#40439). A
+    // start carried on from a distant piece in `interval_maximum`'s heap can lead there too, or
+    // round a closed net. So with no root carried, or where `|tau|` jumps far past the carried
+    // root's, Newton also starts from the net's point nearest the edge's, and the nearer crossing
+    // is kept.
+    let jumps = match (carried, root) {
+        (Some([_, _, tau_g]), Some([_, _, tau_r])) => tau_r.abs() > tau_g.abs() * 2.0 + 1e-3,
+        (None, _) => true,
+        (Some(_), None) => false,
+    };
+    if jumps
+        && (net.is_closed() && carried.is_some() || solidcore_kernel::trace1::on("TRY_40439_NEAR"))
+    {
+        let near_uv = if net.offset.is_some() {
+            net.foot(mx0, None)?.map(|[a, b]| (a, b))
+        } else {
+            net.nearest_on_grid(mx0)?
+        };
+        if let Some((a, b)) = near_uv {
+            if let Some((p, _, _)) = net.at(a, b)? {
+                if let Some(near) = newton([a, b, (p - mx0).dot(mu)], &at, &inverse_of_columns3)? {
+                    let [_, _, tau_n] = near;
+                    if root.is_none_or(|[_, _, tau_r]| tau_n.abs() < tau_r.abs()) {
+                        root = Some(near);
                     }
                 }
             }

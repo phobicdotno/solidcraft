@@ -1189,7 +1189,17 @@ impl OffsetExecutive {
             // boundary, and the extension reaches at least that far. With nothing moved
             // beside the face (a face given the plane through its own edges), this floor
             // is the only margin (the offset branch's is the offset's size).
-            found.map_or(0.0, |r| (r.reach + r.shift).max(original.tolerance()))
+            if solidcore_kernel::trace1::on("TRACE_40439") {
+                eprintln!(
+                    "[40439] reach face {face:?} moved {}: {found:?} tolerance {}",
+                    self.moved_faces.contains(&face),
+                    original.tolerance()
+                );
+            }
+            let scale = solidcore_kernel::trace1::number("TRY_40439_SCALE").unwrap_or(1.0);
+            found.map_or(0.0, |r| {
+                (scale * (r.reach + r.shift)).max(original.tolerance())
+            })
         };
         self.extension_reaches.insert(face, reach);
         let (primary, mate) = crate::topology::face::p2::faceuses(original, face)?;

@@ -2088,6 +2088,13 @@ fn attempted_once(
             |r| matches!(r, Ok(Some(Run::Built { .. }))),
         )
     }));
+    if solidcore_kernel::trace1::on("TRACE_40439") {
+        match &done {
+            Ok(Ok(run)) => eprintln!("[40439] attempt {attempt:?}: {run:?}"),
+            Ok(Err(e)) => eprintln!("[40439] attempt {attempt:?} refused: {e:?}"),
+            Err(_) => eprintln!("[40439] attempt {attempt:?}: panic"),
+        }
+    }
     if !matches!(done, Ok(Ok(Some(Run::Built { .. })))) {
         *notifications.records = records;
         *notifications.attributes = attributes;
