@@ -1704,13 +1704,20 @@ pub fn closest_between_faces(
     let query = qbrep::BrepQuery::of_brep(brep);
     let identity = query.effective_identity();
     let objects = qbrep::LiveBrepObjects::new(brep, &identity, None)?;
-    let solutions = TopologySolver::shape_shape_solve(
-        k,
-        &objects,
-        &first,
-        &second,
-        solve_options(k, SolutionRequested::Single),
-    )?;
+    let mut options = solve_options(k, SolutionRequested::Single);
+    let limit = crate::trace1::touch_limit();
+    if let Some(limit) = limit {
+        options.best_answer_so_far_sq = limit * limit;
+    }
+    let solutions = TopologySolver::shape_shape_solve(k, &objects, &first, &second, options)?;
+    if limit.is_some() && solutions.as_slice().is_empty() {
+        // nothing within the limit: any distance over it will do for the trial
+        return Ok(MembersClosest {
+            distance: 1.0e9,
+            on_probe: Point3::ZERO,
+            on_members: Point3::ZERO,
+        });
+    }
     let solution = solutions
         .as_slice()
         .first()

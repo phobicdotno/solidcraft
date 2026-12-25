@@ -162,3 +162,19 @@ pub fn open_edges(tag: &str, b: &Brep) {
         );
     }
 }
+
+thread_local! {
+    static TOUCH_LIMIT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Trial for #40477: the closest-face solves on this thread look for no distance over `limit`
+/// until it is set back to `None`.
+pub fn set_touch_limit(limit: Option<f64>) {
+    TOUCH_LIMIT.with(|l| l.set(limit));
+}
+
+/// The limit [`set_touch_limit`] set.
+#[must_use]
+pub fn touch_limit() -> Option<f64> {
+    TOUCH_LIMIT.with(std::cell::Cell::get)
+}

@@ -760,7 +760,36 @@ impl Body {
         }
         let (Some(form_a), Some(form_b)) = (exact_body(self)?, exact_body(other)?) else { return Ok(None) };
         let ((ops_a, order_a), (ops_b, order_b)) = (&*form_a, &*form_b);
-        let closest = ops_a.closest_faces(order_a, &faces_a, ops_b, order_b, &faces_b).map_err(|e| failed(&e))?;
+        // Trials for #40477, each behind its own variable (branch trace-2, never merged).
+        let on = |name: &str| std::env::var_os(name).is_some();
+        let trace = on("TRACE_40477");
+        if on("TRY_40477_CLEAR") {
+            let start = std::time::Instant::now();
+            let clear = ops_a.trial_clear(ops_b, tol);
+            if trace {
+                eprintln!("[40477] proof (apart, pairs) {clear:?} at {tol} in {} ms", start.elapsed().as_millis());
+            }
+            if matches!(clear, Ok((true, _))) {
+                return Ok(Some(false));
+            }
+        }
+        let start = std::time::Instant::now();
+        if on("TRY_40477_LIMIT") {
+            // (twice the tolerance, so a distance at the tolerance itself is still compared here)
+            solidcore_ops::contact::set_touch_limit(Some(2.0 * tol));
+        }
+        let closest = ops_a.closest_faces(order_a, &faces_a, ops_b, order_b, &faces_b);
+        solidcore_ops::contact::set_touch_limit(None);
+        if trace {
+            eprintln!(
+                "[40477] search {:?} at {tol}, faces {} x {}, in {} ms",
+                closest.as_ref().map(|c| c.distance),
+                faces_a.len(),
+                faces_b.len(),
+                start.elapsed().as_millis()
+            );
+        }
+        let closest = closest.map_err(|e| failed(&e))?;
         Ok(Some(closest.distance <= tol))
     }
 }

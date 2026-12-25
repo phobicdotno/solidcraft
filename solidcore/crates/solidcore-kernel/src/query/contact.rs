@@ -69,7 +69,36 @@ use crate::topology::face::p2::faceuses;
 use crate::topology::{edge, edgeuse::p1 as eu1, loopuse, Brep, EdgeuseId, FaceId, ShellId};
 use crate::{EntityRef, Result, SolidError};
 
+mod clear;
+
 const OP: &str = "query::contact::meets";
+
+/// Trial for #40477 (trace build only): [`Verdict::No`] where the boundaries of `a` and `b` are
+/// proved farther apart than `tol` by their faces' pieces, else [`Verdict::Undecided`]; and the
+/// pairs of pieces looked at.
+///
+/// # Errors
+///
+/// Those of the pieces and the classifications.
+pub fn trial_clear(k: &Kernel, a: &Brep, b: &Brep, tol: f64) -> Result<(Verdict, usize)> {
+    const WORK: usize = 1 << 15;
+    let origin = common_origin(k, a, b)?;
+    let (Some(mut a), Some(mut b)) = (
+        clear::Clearance::of(k, a, origin)?,
+        clear::Clearance::of(k, b, origin)?,
+    ) else {
+        return Ok((Verdict::Undecided, 0));
+    };
+    let mut work = WORK;
+    // (only the boundaries' distance is asked, so which body holds the other is no matter)
+    let proved = clear::proved_clear(k, &mut a, &mut b, tol, true, &mut work)?;
+    let verdict = if proved {
+        Verdict::No
+    } else {
+        Verdict::Undecided
+    };
+    Ok((verdict, WORK - work))
+}
 
 /// The most piece pairs made for a distance-reporting answer.
 pub const MAX_PAIRS: usize = 1 << 16;

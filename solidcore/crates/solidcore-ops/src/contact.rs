@@ -38,6 +38,12 @@ fn array(p: Point3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
 
+/// Trial for #40477 (trace build only): the kernel's
+/// [`set_touch_limit`](solidcore::trace1::set_touch_limit).
+pub fn set_touch_limit(limit: Option<f64>) {
+    solidcore::trace1::set_touch_limit(limit);
+}
+
 /// A copy of `body`'s kernel body, the body released at once: the contact test takes its
 /// operands mutably (for its classifications' caches) and never edits the caller's, and a
 /// body tested against itself is locked only once at a time.
@@ -145,6 +151,24 @@ impl Body {
             c::meets(k, &mut a, &mut b, tol)
         })?;
         decided(&contact, 0)
+    }
+
+    /// Trial for #40477 (trace build only): whether the two boundaries are proved farther apart
+    /// than `tol` by their faces' pieces, and the pairs of pieces looked at.
+    ///
+    /// # Errors
+    /// Those of the session.
+    pub fn trial_clear(&self, other: &Body, tol: f64) -> Result<(bool, usize)> {
+        poisoned(&[self, other])?;
+        let mut looked = 0;
+        let verdict = run_on("contact::trial_clear", &[("a", self), ("b", other)], |k| {
+            let a = copy_of(k, self)?;
+            let b = copy_of(k, other)?;
+            let (verdict, pairs) = c::trial_clear(k, &a, &b, tol)?;
+            looked = pairs;
+            Ok(verdict)
+        })?;
+        Ok((verdict == Verdict::No, looked))
     }
 
     /// [`Body::meets`] against each of `others`, each with its own tolerance, this body
