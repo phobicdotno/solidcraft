@@ -1124,21 +1124,22 @@ pub fn offset_faces_with(
     Ok(rounds_kept)
 }
 
-/// Where a face to move curves too tightly for the move ([`faces_fold`]).
+/// The one radius of a face too tight for its move ([`faces_fold`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FaceFold {
     /// The face, a record face of the body as [`offset_faces`] takes it.
     pub face: usize,
-    /// Its least radius of curvature on the side it was to move to: a move must stay under it.
+    /// The radius of the cylinder, the ball or the ring's tube it lies on: a move must stay under it.
     pub radius: f64,
-    /// The point of the face where it curves so.
+    /// A point of the face.
     pub at: [f64; 3],
 }
 
-/// Whether the move of `faces` by `distance` that [`offset_faces`] refused could never build, as
-/// one of the faces would collapse or fold over itself: the tightest of them, with the radius the
-/// move must stay under (solidcraft#36371). `None` where no face is proved to fold: the move then
-/// stopped for another reason. `body` is only read.
+/// Whether the move of `faces` by `distance` that [`offset_faces`] refused could never build, as it
+/// takes one of the faces, a part of a cylinder, a ball or a ring's tube, to its axis or centre or
+/// past it: the one of the least radius (solidcraft#36371). `None` where there is none, also for a
+/// face that curves tightest at one place, as a cone or a spline: a neighbour may cut that place off,
+/// and the move builds past its radius. `body` is only read.
 ///
 /// # Errors
 /// [`Error::Argument`] for a face the body does not have or a distance [`offset_faces`] refuses;

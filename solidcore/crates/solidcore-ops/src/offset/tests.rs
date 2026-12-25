@@ -25372,84 +25372,76 @@ fn a_part_turns_spline_top_moves_as_its_share_of_the_full_turn() {
     }
 }
 
-/// #36371: how tightly a face curves on the side it is to move to, by closed forms: a cylinder's and
-/// a ball's radius; a cone's radius over the cosine of its slope, least at the narrow end of the face
-/// and not of the surface; a ring's tube one way and the hole of half a ring the other; a parabola's
-/// `15^2 / (2 * 18)` at its top. A move that stays under it, or goes the other way, names nothing,
-/// whatever else stops it.
+/// #36371: a move that takes a cylinder, a ball or a ring's tube to its axis or centre or past it can
+/// never build, and names its radius; one that stays under it or goes the other way names nothing. Nor
+/// does a cone, a spline or the hole side of a ring, however far: each curves tightest at one place,
+/// which a neighbour can cut off first.
 #[test]
-fn a_moved_face_names_the_radius_its_move_must_stay_under() {
+fn a_moved_face_names_the_one_radius_it_has() {
     all_fixes();
     let subtract = |a: Body, b: Body| {
         let made = crate::boolean::boolean(a, b, crate::BooleanOp::Subtract);
         made.unwrap().unwrap()
     };
-    let drilled = || {
-        subtract(
-            block(),
-            make_cylinder([15.0, 10.0, -1.0], 3.0, 12.0).unwrap(),
-        )
-    };
-    let cone = || crate::make_cone([0.0; 3], 20.0, 5.0, 15.0).unwrap();
-    // cut off above 7.5, where its radius is 12.5
-    let cut = || {
-        let above = make_box([-30.0, -30.0, 7.5], [60.0, 60.0, 20.0]).unwrap();
-        subtract(cone(), above)
-    };
-    let ring = || crate::make_torus([0.0; 3], 10.0, 3.0).unwrap();
     let half_ring = || {
+        let ring = crate::make_torus([0.0; 3], 10.0, 3.0).unwrap();
         let behind = make_box([-20.0, -20.0, -10.0], [40.0, 20.0, 20.0]).unwrap();
-        subtract(ring(), behind)
+        subtract(ring, behind)
     };
-    let bent: fn(&Extent3d) -> bool = |x| x.max().x - x.min().x > 20.0;
-    // from (40, 20) up to a crest at 38 over 25 and down to (10, 20)
-    let crest = || {
-        let top = crate::sweep::Curve::Nurbs {
-            degree: 2,
-            points: [[40.0, 20.0], [25.0, 56.0], [10.0, 20.0]]
-                .map(|[x, z]| [x, 0.0, z, 1.0])
-                .to_vec(),
-            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-        };
-        revolved_under(top, 2.0 * PI)
+    let drill = make_cylinder([15.0, 10.0, -1.0], 3.0, 12.0).unwrap();
+    let ball = || make_sphere([15.0, 10.0, 10.0], 4.0).unwrap();
+    let top = crate::sweep::Curve::Nurbs {
+        degree: 2,
+        points: [[40.0, 20.0], [25.0, 56.0], [10.0, 20.0]]
+            .map(|[x, z]| [x, 0.0, z, 1.0])
+            .to_vec(),
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
     };
-    let slope = 2.0_f64.sqrt();
-    // each body, which face of it, the way it moves and the radius
-    type Case<'a> = (&'a str, Body, fn(&Extent3d) -> bool, f64, f64);
+    // each body, which face of it, the way it moves and the radius, if it is to name one
+    type Case<'a> = (&'a str, Body, fn(&Extent3d) -> bool, f64, Option<f64>);
     let round: fn(&Extent3d) -> bool = |x| x.max().z - x.min().z > 1.0;
     let hole: fn(&Extent3d) -> bool =
         |x| (x.max().x - x.min().x - 6.0).abs() < 1e-3 && x.max().z - x.min().z > 1.0;
-    let cases: [Case; 8] = [
+    let bent: fn(&Extent3d) -> bool = |x| x.max().x - x.min().x > 20.0;
+    // the bowl a ball leaves in the top of a block
+    let bowl: fn(&Extent3d) -> bool =
+        |x| (x.min().z - 6.0).abs() < 1e-3 && x.max().x - x.min().x < 9.0;
+    let pin = || make_cylinder([0.0; 3], 4.0, 10.0).unwrap();
+    let cone = || crate::make_cone([0.0; 3], 20.0, 5.0, 15.0).unwrap();
+    let cases: [Case; 11] = [
+        ("cylinder", pin(), round, -1.0, Some(4.0)),
+        ("cylinder", pin(), round, 1.0, None),
+        ("hole", subtract(block(), drill), hole, 1.0, Some(3.0)),
+        ("ball", ball(), round, -1.0, Some(4.0)),
+        ("bowl", subtract(block(), ball()), bowl, 1.0, Some(4.0)),
+        ("half ring's tube", half_ring(), bent, -1.0, Some(3.0)),
+        ("half ring's hole", half_ring(), bent, 1.0, None),
+        ("cone", cone(), round, -1.0, None),
+        ("cone", cone(), round, 1.0, None),
         (
-            "cylinder",
-            make_cylinder([0.0; 3], 4.0, 10.0).unwrap(),
-            round,
+            "crest",
+            revolved_under(top, 2.0 * PI),
+            |x| x.min().z > 15.0,
             -1.0,
-            4.0,
+            None,
         ),
-        ("hole", drilled(), hole, 1.0, 3.0),
-        (
-            "ball",
-            make_sphere([1.0, 2.0, 3.0], 5.0).unwrap(),
-            round,
-            -1.0,
-            5.0,
-        ),
-        ("cone", cone(), round, -1.0, 5.0 * slope),
-        ("cut cone", cut(), round, -1.0, 12.5 * slope),
-        ("ring's tube", ring(), round, -1.0, 3.0),
-        ("half ring's hole", half_ring(), bent, 1.0, 7.0),
-        ("crest", crest(), |x| x.min().z > 15.0, -1.0, 6.25),
+        ("flat end", pin(), |x| x.min().z > 9.0, -1.0, None),
     ];
     for (name, body, pick, side, radius) in cases {
         let o = order(&body);
         let picked = face(&body, &o, pick);
         let fold = |by: f64| super::faces_fold(&body, &o, &[picked], side * by).unwrap();
-        for by in [radius * 1.001, radius + 0.5, radius * 3.0] {
-            let found = fold(by).unwrap_or_else(|| panic!("{name} by {by}: no fold named"));
+        let Some(radius) = radius else {
+            for by in [1.0, 5.0, 8.0, 30.0, 500.0] {
+                assert_eq!(fold(by), None, "{name} by {by}");
+            }
+            continue;
+        };
+        for by in [radius, radius * 1.001, radius + 0.5, radius * 3.0] {
+            let found = fold(by).unwrap_or_else(|| panic!("{name} by {by}: no radius named"));
             assert_eq!(found.face, picked, "{name} by {by}");
             assert!(
-                (found.radius - radius).abs() < 1e-6,
+                (found.radius - radius).abs() < 1e-9,
                 "{name} by {by}: {found:?}"
             );
         }
@@ -25457,20 +25449,90 @@ fn a_moved_face_names_the_radius_its_move_must_stay_under() {
             assert_eq!(fold(by), None, "{name} by {by}");
         }
     }
-    // the other way: nothing curves there
-    let pin = make_cylinder([0.0; 3], 4.0, 10.0).unwrap();
+    // of several faces, the one it is about
+    let pin = pin();
     let o = order(&pin);
     let wall = face(&pin, &o, round);
-    let ends = (0..3).find(|&i| i != wall).unwrap();
-    assert_eq!(super::faces_fold(&pin, &o, &[wall], 9.0).unwrap(), None);
-    assert_eq!(super::faces_fold(&pin, &o, &[ends], -90.0).unwrap(), None);
-    // of several faces, the tightest
-    let both = super::faces_fold(&pin, &o, &[ends, wall], -9.0).unwrap();
+    let end = (0..3).find(|&i| i != wall).unwrap();
+    let both = super::faces_fold(&pin, &o, &[end, wall], -9.0).unwrap();
     assert_eq!(both.map(|f| f.face), Some(wall));
     assert_eq!(
         super::faces_fold(&pin, &o, &[7], -9.0),
         Err(Error::Argument)
     );
+}
+
+/// #36371: a cone between a sleeve of radius 5 and a disc of 20, and the same countersunk into a block,
+/// curves with a radius of `5 sqrt 2` = 7.07 at its narrow end, which the sleeve cuts off as the cone
+/// moves in: it builds on, by the closed form, until its wide end has come in to the sleeve at
+/// `15 / sqrt 2` = 10.6066, which the refusal names. No limit of 7.07 is given anywhere.
+#[test]
+fn a_cone_moves_past_the_radius_a_neighbour_cuts_off() {
+    all_fixes();
+    let turned = |points: &[[f64; 2]]| {
+        let line = |(a, b): (&[f64; 2], &[f64; 2])| crate::sweep::Curve::Line {
+            start: [a[0], 0.0, a[1]],
+            end: [b[0], 0.0, b[1]],
+        };
+        let next = points.iter().cycle().skip(1);
+        let profile: Vec<_> = points.iter().zip(next).map(line).collect();
+        let axis = [0.0, 0.0, 1.0];
+        let made = crate::sweep::revolve(&profile, [0.0; 3], axis, 2.0 * PI, true).unwrap();
+        let record = made.to_record().unwrap().0;
+        Body::from_record(&record, true).unwrap().0
+    };
+    // bored 2, clear of the axis
+    let shoulder = [
+        [2.0, 0.0],
+        [20.0, 0.0],
+        [5.0, 15.0],
+        [5.0, 40.0],
+        [2.0, 40.0],
+    ];
+    let countersunk = [
+        [5.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 30.0],
+        [20.0, 30.0],
+        [5.0, 15.0],
+    ];
+    // what the cone holds outside the shaft with its wide end at `wide`
+    let outside = |by: f64| {
+        let wide = 20.0 - by * 2.0_f64.sqrt();
+        PI * ((wide * wide * wide - 125.0) / 3.0 - 25.0 * (wide - 5.0))
+    };
+    let slanted: fn(&Extent3d) -> bool = |x| {
+        let high = x.max().z - x.min().z;
+        (high - 15.0).abs() < 1e-3 && (x.max().x - 20.0).abs() < 1e-3
+    };
+    for (name, points, side, base) in [
+        ("shoulder", shoulder, -1.0, 840.0 * PI),
+        ("countersink", countersunk, 1.0, 26_250.0 * PI),
+    ] {
+        for by in [3.5, 7.1, 8.0, 10.0, 10.5] {
+            let b = turned(&points);
+            let o = order(&b);
+            let cone = face(&b, &o, slanted);
+            assert_eq!(super::faces_fold(&b, &o, &[cone], side * by), Ok(None));
+            offset_faces(&b, &o, &[cone], side * by)
+                .unwrap_or_else(|e| panic!("{name} {by}: {e:?}"));
+            let want = base - side * outside(by);
+            assert!(rel(volume(&b), want) < 1e-8, "{name} {by}: {}", volume(&b));
+        }
+        for by in [10.7, 12.0] {
+            let b = turned(&points);
+            let o = order(&b);
+            let cone = face(&b, &o, slanted);
+            assert_eq!(super::faces_fold(&b, &o, &[cone], side * by), Ok(None));
+            match offset_faces(&b, &o, &[cone], side * by) {
+                Err(Error::OffsetRefused {
+                    why: crate::OffsetRefusal::FaceCloses { largest },
+                    ..
+                }) => assert!((largest.abs() - 15.0 / 2.0_f64.sqrt()).abs() < 1e-6),
+                other => panic!("{name} {by}: {other:?}"),
+            }
+        }
+    }
 }
 
 /// #36371: what curves tightly and is not moved onto its surface's offset bounds no move. A round

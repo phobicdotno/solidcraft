@@ -935,9 +935,9 @@ impl Brep {
         r
     }
 
-    /// Where a move of `faces` by `distance` that [`Brep::offset_faces_by_index`] refused would fold
-    /// a face over itself: the tightest of them, its least radius of curvature on that side, which
-    /// the distance must stay under, and the point where it curves so. `None` where none is proved to.
+    /// The one of `faces`, parts of a cylinder, a ball or a ring's tube, of the least radius that a
+    /// move by `distance` that [`Brep::offset_faces_by_index`] refused would take to its axis or
+    /// centre or past it; the distance must stay under that radius. `None` where there is none.
     pub fn faces_fold_by_index(&self, faces: &[usize], distance: f64) -> Result<Option<solidcore_ops::offset::FaceFold>> {
         core::offset::faces_fold_by_index(self.core(), faces, distance)
     }

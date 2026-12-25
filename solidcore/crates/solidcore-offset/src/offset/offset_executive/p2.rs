@@ -886,40 +886,36 @@ fn face_fold(
     )
 }
 
-/// The radius a moved face curves at, too tight for its move, and where ([`moved_faces_fold`]).
+/// The one radius a moved face has, too tight for its move ([`moved_faces_fold`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MovedFaceFold {
     /// The face, of the body before the move.
     pub face: FaceId,
-    /// The face's least radius of curvature on the side it was to move to: a radius it attains,
-    /// found by the search a wall's fold refusal names its largest wall by
-    /// ([`crate::offset::construction::sheets::least_wall_at`]). Moved that far or farther the
-    /// face has no regular surface there.
+    /// The radius of the cylinder, the ball or the ring's tube it lies on.
     pub radius: f64,
-    /// The point of the face where it curves so.
+    /// A point of the face.
     pub at: [f64; 3],
 }
 
-/// Not upstream (solidcraft#36371): of the faces `faces` of the solid `original`, the one that
-/// curves tightest on the side a move of `distance` along the outward normals (negative: into the
-/// body) takes it to, where such a move reaches or passes that radius: the face's offset is proved
-/// to collapse or to fold over itself at a point of the face
-/// ([`crate::offset::construction::sheets::singular_at`], [`face_regularity`]). `None` where no
-/// face is proved to, which says nothing more: a neighbour may still stop the move, and a fold may
-/// go unproved.
+/// Not upstream (solidcraft#36371): of the faces `faces` of the solid `original`, the one of the
+/// least radius that a move of `distance` along the outward normals (negative: into the body) takes
+/// to the axis, the centre or the centre circle of its own cylinder, ball or ring's tube, or past it:
+/// the whole face would close to nothing there or turn inside out, so no such move builds. `None`
+/// where there is none, which says nothing more: a neighbour may still stop the move.
 ///
-/// Only a face the move puts on its surface's offset is asked: a round moved alone goes back at
-/// another radius and passes its old one freely
-/// (`moved_as_faces` in `offset_faces.rs`), and a whole torus grown
-/// past its hole is trimmed at its axis
-/// ([`super::past_axis::torus_grown_past_its_hole`]). Their curvature bounds no move.
+/// Only a face of one radius all over is asked. A cone, a net or the hole side of a ring curves
+/// tightest at one place, and a neighbour may cut that place off before the move gets there (a cone
+/// between a shaft and a disc, moved in): what is left of the face then moves on past that radius.
 ///
-/// It is for a move that was refused: the local operation makes no fold test of its own
-/// (`offset_face_prefix`), so its refusal of a folded face tells of whatever failed after.
+/// And only a face the move puts on its surface's offset: a round moved alone goes back at another
+/// radius and passes its old one freely (`moved_as_faces` in `offset_faces.rs`).
+///
+/// It is for a move that was refused, whose refusal tells of the step that failed, not of the
+/// radius.
 ///
 /// # Errors
 ///
-/// A cancel or an empty fuel tank. A face that cannot be tested is passed over.
+/// A cancel or an empty fuel tank. A face that cannot be read is passed over.
 pub fn moved_faces_fold(
     kernel: &Kernel,
     original: &Brep,
@@ -958,68 +954,95 @@ fn moved_face_fold(
     face: FaceId,
     distance: f64,
 ) -> Result<Option<MovedFaceFold>> {
-    use crate::offset::construction::sheets::{least_wall_at, singular_at, FaceRegion, Regularity};
+    use crate::nurbs::knots::Side;
+    use crate::offset::construction::sheets::{singular_at, FaceRegion};
     let Some(surface) = original.face(face)?.surface.as_ref() else {
         return Ok(None);
     };
-    if matches!(
-        surface.kind(),
-        crate::surface::surface::SurfaceKind::Plane(_)
-    ) {
-        return Ok(None);
-    }
-    // a whole torus: grown past its hole it is trimmed at its axis, and builds
-    if distance > 0.0
-        && matches!(
-            surface.kind(),
-            crate::surface::surface::SurfaceKind::Torus(_)
-        )
-        && bp1::faces(original, None)?.len() == 1
-    {
-        return Ok(None);
-    }
-    let Some(nurb) = crate::topology::brep::p3::with_nurb(kernel, surface)? else {
-        return Ok(None);
-    };
-    let Some(base) = nurb.gw_nurb() else {
+    let domain = crate::topology::face::p2::uv_domain(original, face)?;
+    let middle = crate::math::Point2::new(
+        0.5 * (domain.min.x + domain.max.x),
+        0.5 * (domain.min.y + domain.max.y),
+    );
+    let p = surface.evaluate_point(kernel, middle)?;
+    let Some((radius, inward)) = one_radius(kernel, surface, p)? else {
         return Ok(None);
     };
     // the surface's normal is the face's outward one on the face use it runs with
     let Some(outer) = crate::topology::face::p2::outer_faceuse(original, face)? else {
         return Ok(None);
     };
+    let normal = surface.evaluate_normal(kernel, middle, Side::Left, Side::Left)?;
     let along = if original.faceuse(outer)?.orientation == OrientType::Same {
         distance
     } else {
         -distance
     };
-    let domain = crate::topology::face::p2::uv_domain(original, face)?;
-    let uv_box = [domain.min.x, domain.max.x, domain.min.y, domain.max.y];
-    // the box's least radius: beyond the move, nothing on the face folds
-    let Some(least) = least_wall_at(kernel, base, along, Some(uv_box))?
-        .filter(|least| singular_at(least.radius, along, original.tolerance()).is_some())
-    else {
+    // moved away from its axis or centre it only grows
+    if (normal * along).dot(inward) <= 0.0
+        || singular_at(radius, distance, original.tolerance()).is_none()
+    {
         return Ok(None);
-    };
-    let trimmed = TrimmedFace::of(kernel, original, face, uv_box)?;
-    let [u, v] = least.at;
-    let (radius, at) = if trimmed.as_ref().is_some_and(|t| t.contains(u, v)) {
-        let p = surface.evaluate_point(kernel, crate::math::Point2::new(u, v))?;
-        (least.radius, [p.x, p.y, p.z])
-    } else {
-        // tightest off the face, or trims that cannot be bounded: the search over the face itself
-        match face_regularity(kernel, original, face, base, along, uv_box, Some(least))? {
-            Regularity::Folds {
-                largest,
-                at: Some(at),
-            } => (largest, at),
-            Regularity::Folds { at: None, .. } | Regularity::Regular | Regularity::NotCertified => {
-                return Ok(None)
+    }
+    // a point of the face to name: its middle, or, where that is cut away, one of its edges'
+    let uv_box = [domain.min.x, domain.max.x, domain.min.y, domain.max.y];
+    let whole = TrimmedFace::of(kernel, original, face, uv_box)?
+        .is_some_and(|t| t.contains(middle.x, middle.y));
+    let mut at = p;
+    if !whole {
+        if let Some(&e) =
+            crate::topology::face::p4::edges(original, face, None, false, None)?.first()
+        {
+            if let Some(curve) = edge::curve(original, e)? {
+                at = curve.evaluate_point(kernel, edge::interval(original, e)?.evaluate(0.5))?;
             }
         }
-    };
+    }
+    let at = [at.x, at.y, at.z];
     let finite = radius.is_finite() && at.iter().all(|c| c.is_finite());
     Ok(finite.then_some(MovedFaceFold { face, radius, at }))
+}
+
+/// The radius `surface` has all over, where it is exactly a cylinder, a ball or a ring torus (its
+/// tube's), and the vector from its point `p` to the axis, the centre or the centre circle. `None`
+/// for any other surface.
+///
+/// # Errors
+///
+/// Those of reading the surface's form.
+fn one_radius(
+    kernel: &Kernel,
+    surface: &crate::surface::surface::Surface,
+    p: Vec3,
+) -> Result<Option<(f64, Vec3)>> {
+    use crate::surface::implicit::Implicit;
+    let found = crate::surface::recognise::analytic_of(kernel, surface, 0.0)?;
+    let Some(found) = found.filter(|found| found.exact) else {
+        return Ok(None);
+    };
+    let (radius, to) = match found.implicit {
+        Implicit::Cone {
+            origin,
+            axis,
+            radius,
+            tan_angle: 0.0,
+        } => (radius, origin + axis * (p - origin).dot(axis)),
+        Implicit::Sphere { centre, radius } => (radius, centre),
+        Implicit::Torus {
+            centre,
+            axis,
+            major,
+            minor,
+        } if major > minor => {
+            let from = p - centre;
+            let Ok(out) = (from - axis * from.dot(axis)).unitize() else {
+                return Ok(None);
+            };
+            (minor, centre + out * major)
+        }
+        _ => return Ok(None),
+    };
+    Ok((radius > 0.0).then_some((radius, to - p)))
 }
 
 /// Not upstream (#18239): refuses an inset of `wall` of the closed solid `original` (its

@@ -196,8 +196,8 @@ pub(crate) fn offset_faces_by_index(body: &Body, faces: &[usize], distance: f64)
     Ok((w, rounds_kept))
 }
 
-/// The tightest of `faces` (indices in the body's own order) whose move by `distance`
-/// [`offset_faces_by_index`] refused would fold it over itself, if one is proved to.
+/// The one of `faces` (indices in the body's own order) of the least radius that a move by `distance`
+/// [`offset_faces_by_index`] refused would take to its axis or centre or past it, if there is one.
 pub(crate) fn faces_fold_by_index(body: &Body, faces: &[usize], distance: f64) -> Result<Option<solidcore_ops::offset::FaceFold>> {
     if faces.len() > crate::MAX_POINTS || !distance_ok(distance) {
         return Err(Error::Argument);

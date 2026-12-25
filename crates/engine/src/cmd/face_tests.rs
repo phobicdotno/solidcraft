@@ -2471,24 +2471,39 @@ fn names_the_bound(what: &str, s: &Session, pick: [f64; 3], under: f64, past: &[
     }
 }
 
-/// #36371: where a moved spline top would fold over itself, the refusal says how far it can go. The
-/// radii are the profile's own, sampled 60,000 times from its Bezier spans outside the kernel:
-/// 6.986264 out and 6.126371 in for the wavy top, 6.345846 out and 0.547725 in for the tight one. The
-/// largest distance under each bound, to 0.01 mm, builds and the next does not.
+/// #36371: a spline top is given no limit, as a neighbour can cut off the place where it curves tightest.
+/// Two tops curve down to the outer wall with a least radius of 1.24 and 3.73, at the wall: moved in 4
+/// and 6 they build, as the wall takes that place away. A wavy one, whose tightest place is in its middle, stops
+/// at 6.986 and says no distance either.
 #[test]
-fn offset_face_says_how_far_a_spline_top_can_move() {
+fn offset_face_names_no_limit_for_a_spline_top() {
+    let silent = |what: &str, s: &Session, pick: [f64; 3], d: f64| {
+        let said = offset_face_says(s, pick, d).unwrap_or_else(|| panic!("{what} by {d} built"));
+        assert!(!said.contains("fold") && !said.contains("must be less than"), "{what} by {d}: {said}");
+    };
+    for (points, middle, builds, refused) in [
+        ([[40.0, -32.0], [38.0, -31.0], [37.5, -24.0], [10.0, -20.0]], [34.5625, -27.125], -4.0, -6.0),
+        ([[40.0, -36.0], [36.0, -34.0], [34.0, -24.0], [10.0, -20.0]], [32.5, -28.75], -6.0, -8.0),
+    ] {
+        let mut s = Session::default();
+        run(&mut s, "sketch.create", json!({"plane": "XZ"}));
+        run(&mut s, "sketch.line", json!({"points": [points[3], [10, 0], [40, 0], points[0]]}));
+        run(&mut s, "sketch.spline.control_point", json!({"points": points}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.revolve", json!({"axis": "Z", "angle": "360 deg"}));
+        let at = [middle[0], 0.0, -middle[1]];
+        assert_eq!(offset_face_says(&s, at, builds), None, "{points:?} by {builds}");
+        silent("curved down", &s, at, refused);
+    }
     let wavy = turned_under_a_spline(json!([[40, 20], [32, 23], [25, 22], [18, 23.5], [10, 20]]));
     let at = [0.0, 25.0, -22.0];
-    names_the_bound("wavy", &wavy, at, 6.98, &[6.99, 8.0], "6.98626", "6.99");
-    names_the_bound("wavy", &wavy, at, -6.12, &[-6.13, -8.0], "6.12637", "6.13");
-    let tight = turned_under_a_spline(json!([[40, 20], [27, 21], [25, 23], [23, 21], [10, 20]]));
-    let at = [0.0, 25.0, -23.0];
-    names_the_bound("tight", &tight, at, 6.34, &[6.35, 8.0], "6.34584", "6.35");
-    names_the_bound("tight", &tight, at, -0.54, &[-0.55, -2.0], "0.54772", "0.55");
+    assert_eq!(offset_face_says(&wavy, at, 6.98), None);
+    silent("wavy", &wavy, at, 6.99);
 }
 
-/// #36371: the same of a cylinder and a torus, both of radius 5, which the kernel said "collapse onto
-/// a spine", or had no room, without a number.
+/// #36371: a cylinder and a ring's tube, both of radius 5, moved to their axis and centre circle or past
+/// them say how far they can go: the kernel said "collapse onto a spine", or had no room, without a
+/// number.
 #[test]
 fn offset_face_says_how_far_a_cylinder_and_a_torus_can_move() {
     let shaft = turned_profile(json!([[0, 0], [5, 0], [5, 20], [0, 20], [0, 0]]), ("", json!({})));
@@ -2519,20 +2534,29 @@ fn offset_face_names_no_radius_a_move_can_pass() {
     }
 }
 
-/// #36371: a cone from radius 20 to 5 over 15 closes its small end when moved in by `5 / sqrt 2` =
-/// 3.54, long before it folds, at `5 sqrt 2` = 7.071: between the two, the refusal does not blame how
-/// the face curves.
+/// #36371: a cone from radius 20 to 5 over 15 curves with a radius of `5 sqrt 2` = 7.07 at its narrow
+/// end. By itself it closes there when moved in by `5 / sqrt 2` = 3.54, and says no limit, before that
+/// radius or past it. Between a shaft of 5 and the disc, the shaft cuts that end off and it moves in 10.5,
+/// as the same countersunk into a block does; at `15 / sqrt 2` = 10.6066 it is gone, and the kernel's own
+/// limit stands.
 #[test]
-fn offset_face_blames_no_fold_where_a_neighbour_is_the_limit() {
+fn offset_face_names_no_limit_for_a_cone_but_where_it_closes() {
     let cone = turned_profile(json!([[0, 0], [20, 0], [5, 15], [0, 15], [0, 0]]), ("", json!({})));
     let at = [12.5, 0.0, -7.5];
     assert_eq!(offset_face_says(&cone, at, -3.5), None);
-    for d in [-3.6, -5.0, -7.0] {
+    for d in [-3.6, -5.0, -7.0, -7.1] {
         let said = offset_face_says(&cone, at, d).unwrap_or_else(|| panic!("{d} built"));
-        assert!(!said.contains("fold") && !said.contains("radius of curvature"), "{d}: {said}");
+        assert!(!said.contains("fold") && !said.contains("must be less than"), "{d}: {said}");
     }
-    let said = offset_face_says(&cone, at, -7.1).unwrap();
-    assert!(said.contains("less than 7.08 mm, and the faces around it may allow less"), "{said}");
+    let shoulder = turned_profile(json!([[0, 0], [20, 0], [5, 15], [5, 40], [0, 40], [0, 0]]), ("", json!({})));
+    let sunk = turned_profile(json!([[5, 0], [30, 0], [30, 30], [20, 30], [5, 15], [5, 0]]), ("", json!({})));
+    for (what, s, at, side) in [("shoulder", &shoulder, at, -1.0), ("countersink", &sunk, [12.5, 0.0, -22.5], 1.0)] {
+        for d in [7.1, 8.0, 10.0, 10.5] {
+            assert_eq!(offset_face_says(s, at, side * d), None, "{what} by {d}");
+        }
+        let said = offset_face_says(s, at, side * 10.7).unwrap_or_else(|| panic!("{what} built"));
+        assert!(said.contains("the face would close between its neighbours; keep the distance below 10.6066"), "{what}: {said}");
+    }
 }
 
 /// #35553: a sketch authored in an assembly component on a face of one of its own child or nested
