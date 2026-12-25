@@ -1964,7 +1964,20 @@ fn split_from_before(
     let log_failed = std::mem::replace(&mut k.blend_face_log, log_before);
     let note = crate::session::note();
     b.restore(saved);
-    match pass_split_at_contact_crossings(k, b, p) {
+    let made = pass_split_at_contact_crossings(k, b, p);
+    if solidcore::trace1::on("TRACE_39103") {
+        eprintln!(
+            "[39103] split_from_before: first pass noted {note:?}; split pass {}; noted since {:?}",
+            match &made {
+                Ok(None) => "ran nothing (no edge split, or no constant round)".to_owned(),
+                Ok(Some(Ok(made))) => format!("built {} faces", made.faces.len()),
+                Ok(Some(Err(refused))) => format!("refused: {refused:?}"),
+                Err(e) => format!("failed in the kernel: {e:?}"),
+            },
+            crate::session::note()
+        );
+    }
+    match made {
         Ok(Some(Ok(split))) => Ok(Some(split)),
         Err(e) if e.is_cancelled() => Err(e),
         Ok(_) | Err(_) => {
@@ -2034,6 +2047,18 @@ fn pass_split_at_contact_crossings(
             let before = std::mem::replace(&mut k.rolled_creases, split.rolled_creases);
             let made = pass(k, b, again, &mut stopped);
             k.rolled_creases = before;
+            if solidcore::trace1::on("TRACE_39103") {
+                eprintln!(
+                    "[39103] split pass over {edges:?}: {}; roll-overs {} overflow {}",
+                    match &made {
+                        Ok(Ok(made)) => format!("built {} faces", made.faces.len()),
+                        Ok(Err(refused)) => format!("refused: {refused:?}"),
+                        Err(e) => format!("failed in the kernel: {e:?}"),
+                    },
+                    stopped.roll_overs.len(),
+                    stopped.overflow.is_some()
+                );
+            }
             Ok(Some(made?))
         },
         |r| matches!(r, Ok(Some(Ok(_)))),

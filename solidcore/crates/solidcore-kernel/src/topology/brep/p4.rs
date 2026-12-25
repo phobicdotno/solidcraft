@@ -2370,6 +2370,25 @@ pub fn shrink_geometry(k: &Kernel, b: &mut Brep) -> Result<()> {
         if surf_domain.max().y - max.y < tol {
             max.y = surf_domain.max().y;
         }
+        if let Some(rel) = crate::trace1::number("TRY_39082") {
+            let own = deref(face2::surface(b, f)?, OP_SHRINK)?;
+            for (param, low, bound) in [
+                (SurfParamType::U, true, &mut min.x),
+                (SurfParamType::U, false, &mut max.x),
+                (SurfParamType::V, true, &mut min.y),
+                (SurfParamType::V, false, &mut max.y),
+            ] {
+                let Ok((knots, _)) = own.knots_with_nurb(k, param, None) else {
+                    continue;
+                };
+                for knot in knots {
+                    let past = if low { knot - *bound } else { *bound - knot };
+                    if past > 0.0 && past < rel * (1.0 + (*bound).abs()) {
+                        *bound = knot;
+                    }
+                }
+            }
+        }
         // (not upstream) a face domain ending just past an interior knot of its surface
         // (within the snapping tolerance), where the surface trimmed to it would have an
         // internal pole (`SmBSplineSurface` test #2: the span left past the knot so thin that
@@ -2409,6 +2428,25 @@ pub fn shrink_geometry(k: &Kernel, b: &mut Brep) -> Result<()> {
                     near.push((param, false, knot));
                 }
             }
+        }
+        let traced = crate::trace1::on("TRACE_39082");
+        if traced && !near.is_empty() {
+            eprintln!(
+                "[39082] {f:?} trims {face_domain:?} asked [{min:?}, {max:?}] tol {tol} near {near:?}"
+            );
+            for &(param, low, knot) in &near {
+                let bound = match (param, low) {
+                    (SurfParamType::U, true) => min.x,
+                    (SurfParamType::U, false) => max.x,
+                    (_, true) => min.y,
+                    (_, false) => max.y,
+                };
+                eprintln!(
+                    "[39082] {f:?} {param:?} low {low} knot {knot} bound {bound} past it by {:e}",
+                    if low { knot - bound } else { bound - knot }
+                );
+            }
+            eprintln!("[39082] {f:?} {}", crate::trace1::surface_line(surface));
         }
         if !near.is_empty() {
             // the surface trimmed as it would be, with one bound at the face's (the others
@@ -2469,8 +2507,15 @@ pub fn shrink_geometry(k: &Kernel, b: &mut Brep) -> Result<()> {
             // trim the surface: the domain is in/out (TrimWithDomain may snap it to
             // the trimmed surface's natural domain), and the snapped value is the one
             // `SetUVDomain` gets below
+            let asked = face_domain;
             if let Some(s) = b.face_mut(face)?.surface.as_mut() {
                 s.trim_with_domain(k, &mut face_domain)?;
+                if crate::trace1::on("TRACE_39082") {
+                    eprintln!(
+                        "[39082] {face:?} trimmed from {surf_domain:?} asked {asked:?} got {face_domain:?}: {}",
+                        crate::trace1::surface_line(s)
+                    );
+                }
             }
             face1::remove_uv_trim_curves(b, face)?;
         }

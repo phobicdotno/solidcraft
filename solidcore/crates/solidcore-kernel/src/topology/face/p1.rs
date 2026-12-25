@@ -3052,6 +3052,9 @@ pub fn complete_imported_face_seams(
     for eu in super::p4::upward_edgeuses(b, f, false, None)? {
         let trim = get_or_create_uv_trim_curve(k, b, eu)?;
         needs_completion |= imported_trim_shift(k, b, f, &trim)? != Some(Vec3::ZERO);
+        if crate::trace1::on("TRACE_40001") {
+            trace_40001_trim(k, b, f, eu, &trim, "as read")?;
+        }
     }
     let mut redundant = Vec::new();
     for e in face_edges(b, f)? {
@@ -3073,6 +3076,9 @@ pub fn complete_imported_face_seams(
         }
         needs_completion = true;
     }
+    if crate::trace1::on("TRACE_40001") {
+        eprintln!("[40001] {f:?} needs completion {needs_completion} redundant {redundant:?}");
+    }
     if !needs_completion && redundant.is_empty() {
         return Ok(None);
     }
@@ -3087,7 +3093,11 @@ pub fn complete_imported_face_seams(
         let replaced = b.with_rollback(
             |b| complete_face_seams_edit(k, b, f, &redundant, false),
             |r| matches!(r, Ok(Some((_, true)))),
-        )?;
+        );
+        if crate::trace1::on("TRACE_40001") {
+            eprintln!("[40001] {f:?} first attempt (seam deleted): {replaced:?}");
+        }
+        let replaced = replaced?;
         if let Some((faces, true)) = replaced {
             return Ok(Some(faces));
         }
@@ -3101,10 +3111,43 @@ pub fn complete_imported_face_seams(
         let kept = b.with_rollback(
             |b| complete_face_seams_edit(k, b, f, &[], true),
             |r| matches!(r, Ok(Some(_))),
-        )?;
-        return Ok(kept.map(|(faces, _)| faces));
+        );
+        if crate::trace1::on("TRACE_40001") {
+            eprintln!("[40001] {f:?} second attempt (seam kept): {kept:?}");
+        }
+        return Ok(kept?.map(|(faces, _)| faces));
     }
-    Ok(complete_face_seams_edit(k, b, f, &[], false)?.map(|(faces, _)| faces))
+    let only = complete_face_seams_edit(k, b, f, &[], false);
+    if crate::trace1::on("TRACE_40001") {
+        eprintln!("[40001] {f:?} only attempt (no seam to delete): {only:?}");
+    }
+    Ok(only?.map(|(faces, _)| faces))
+}
+
+/// Prints a trim of an imported face against its surface's base period (trace-1).
+fn trace_40001_trim(
+    k: &Kernel,
+    b: &Brep,
+    f: FaceId,
+    eu: EdgeuseId,
+    trim: &Curve,
+    when: &str,
+) -> Result<()> {
+    let domain = surface_deref(b, f)?.natural_uv_domain_with_nurb(k)?;
+    let bounds = trim.calculate_tight_bounding_box(k, &trim.natural_interval())?;
+    let (u, v) = (domain.u_interval(), domain.v_interval());
+    eprintln!(
+        "[40001] {when} {f:?} {:?} {eu:?} u past the period's ends by {:e} and {:e}, v by {:e} \
+         and {:e}, shift {:?}, trim {}",
+        eu1::edge(b, eu)?,
+        u.min() - bounds.min().x,
+        bounds.max().x - u.max(),
+        v.min() - bounds.min().y,
+        bounds.max().y - v.max(),
+        imported_trim_shift(k, b, f, trim)?,
+        crate::trace1::curve_line(trim)
+    );
+    Ok(())
 }
 
 /// The edit of [`complete_imported_face_seams`]: delete the `redundant` internal seams,
@@ -3165,6 +3208,12 @@ fn complete_face_seams_edit(
                 }
             }
         }
+        if crate::trace1::on("TRACE_40001") {
+            eprintln!(
+                "[40001] {f:?} deleted {redundant:?} problem {:?} inserted {seams:?} pieces {faces:?}",
+                check.problem
+            );
+        }
         #[cfg(test)]
         let inserted =
             inserted && (!seam_faults::FAULTS.get().first_inserts_nothing || redundant.is_empty());
@@ -3180,6 +3229,9 @@ fn complete_face_seams_edit(
         for &face in &faces {
             for eu in super::p4::upward_edgeuses(b, face, false, None)? {
                 let mut trim = get_or_create_uv_trim_curve(k, b, eu)?;
+                if crate::trace1::on("TRACE_40001") {
+                    trace_40001_trim(k, b, face, eu, &trim, "after the edit")?;
+                }
                 let Some(shift) = imported_trim_shift(k, b, face, &trim)? else {
                     if untranslatable_is_none {
                         return Ok(None);
@@ -3331,6 +3383,12 @@ fn end_trim_on_seam(k: &Kernel, b: &mut Brep, face: FaceId, eu: EdgeuseId) -> Re
                 let line = range.min() + ((end_at - range.min()) / period).round() * period;
                 let past = end_at - line;
                 let rest = along(trim.evaluate_point(k, other)?) - line;
+                if crate::trace1::on("TRACE_40001") {
+                    eprintln!(
+                        "[40001] end of {eu:?} {e:?} {dir:?} at {at}: line {line} past {past:e} \
+                         rest {rest:e} round {round:e} tolerance {tolerance:e}"
+                    );
+                }
                 if !(past.is_finite() && rest.is_finite())
                     || past.abs() <= round
                     || rest.abs() <= round
@@ -3363,6 +3421,12 @@ fn end_trim_on_seam(k: &Kernel, b: &mut Brep, face: FaceId, eu: EdgeuseId) -> Re
                 let beyond = hull.iter().fold(f64::NEG_INFINITY, |reach, (p, err)| {
                     reach.max(rest.signum() * (along(*p) - line) + err)
                 });
+                if crate::trace1::on("TRACE_40001") {
+                    eprintln!(
+                        "[40001] end of {eu:?} {e:?} {dir:?} crosses at {far}, hull beyond \
+                         {beyond:e}, round {round:e}"
+                    );
+                }
                 if beyond > round {
                     continue;
                 }
@@ -3451,6 +3515,9 @@ fn on_edge_within(
         [tolerance, tolerance],
         Some(crate::query::curve_surface_gap::MAX_PIECES),
     )?;
+    if crate::trace1::on("TRACE_40001") {
+        eprintln!("[40001] cut trim of {eu:?} proved within {gap:?}, tolerance {tolerance:e}");
+    }
     Ok(gap.is_some_and(|g| g <= tolerance))
 }
 

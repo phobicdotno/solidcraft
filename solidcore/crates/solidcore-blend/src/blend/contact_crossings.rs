@@ -503,7 +503,15 @@ fn crossings_off_junctions(
                 }
             }
         }
-        if !junction {
+        if solidcore_kernel::trace1::on("TRACE_39103") {
+            eprintln!(
+                "[39103] {e:?} faces {own:?} crossing at {t} of [{}, {}] from {was:?} to {now:?} \
+                 junction {junction}",
+                ivl.min(),
+                ivl.max()
+            );
+        }
+        if !junction || solidcore_kernel::trace1::on("TRY_39103") {
             out.push(t);
         }
     }
@@ -568,6 +576,12 @@ pub fn split_at_contact_crossings(
         // an edge whose crossings are not decided is not split, but the creases its solved
         // stations' contacts lie past are rolled over all the same
         let (crossings, creases) = crossings_and_roll(k, b, e, r, &mut neighbours)?;
+        if solidcore_kernel::trace1::on("TRACE_39103") {
+            eprintln!(
+                "[39103] radius {r} crossings {crossings:?} rolled creases {creases:?} of {}",
+                solidcore_kernel::trace1::edge_line(b, e)
+            );
+        }
         let crossings = crossings.unwrap_or_default();
         let ts = crossings_off_junctions(b, e, edges, crossings)?;
         for (g, turn) in creases {
@@ -622,6 +636,15 @@ pub fn split_at_contact_crossings(
             any_split = true;
         }
         out.push(pieces);
+    }
+    if solidcore_kernel::trace1::on("TRACE_39103") {
+        eprintln!("[39103] split at {found:?} any {any_split}");
+        for &piece in out.iter().flatten() {
+            eprintln!(
+                "[39103] piece {}",
+                solidcore_kernel::trace1::edge_line(b, piece)
+            );
+        }
     }
     Ok(any_split.then_some(SeamSplit {
         pieces: out,

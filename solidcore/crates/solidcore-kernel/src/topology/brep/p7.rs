@@ -2471,8 +2471,31 @@ pub(crate) fn glue_edges_general_searching(
         if radius < edge_gap * 2.0 {
             radius = edge_gap * 2.0;
         }
+        // (experiment: the doubling stops at the zone given where the gap itself fits in it)
+        if let Some(cap) = crate::trace1::number("TRY_25077_GLUE") {
+            if edge_gap <= cap && max_tol <= cap && radius > cap {
+                radius = cap;
+            }
+        }
+        if crate::trace1::on("TRACE_25077") {
+            eprintln!(
+                "[25077] glue gap {edge_gap} deleted {del:?} tolerance {del_tol} surviving \
+                 {surv:?} tolerance {surv_tol} becomes {radius}: {}",
+                radius > surv_tol * 1.1
+            );
+        }
         if radius > surv_tol * 1.1 {
             ed::set_tolerance(b, surv, radius, true, true)?;
+        }
+        if crate::trace1::on("TRACE_25077") {
+            let ends = ed::vertices(b, surv, None)?;
+            let ends = ends.into_iter().flatten();
+            let ends = ends.map(|v| b.vertex(v).map(|v| v.tolerance).ok());
+            eprintln!(
+                "[25077] glued {surv:?} tolerance {} ends {:?}",
+                b.edge(surv)?.tolerance,
+                ends.collect::<Vec<_>>()
+            );
         }
 
         // Upstream destroys the deleted edge once its last pair has moved

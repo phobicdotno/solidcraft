@@ -2414,6 +2414,10 @@ impl FilletCorner {
             0.0
         };
 
+        if let Some(factor) = solidcore_kernel::trace1::number("TRY_40184_FACTOR") {
+            ext_dist *= factor / 7.5;
+        }
+
         // Not upstream (#10876): the Roll-over's second pass's End whose rib runs across the
         // cliff's tangent seam, from the tangent end on the end face to the rail's end on the
         // wall's rim (`rollover::seam_end`)
@@ -2888,6 +2892,25 @@ impl FilletCorner {
                     .extended_sides(k, extension_sides, extension, ext_dist)?
                     .surface
             };
+            if solidcore_kernel::trace1::on("TRACE_40184") {
+                eprintln!(
+                    "[40184.1] {vertex:?} edges {total} ext_dist {ext_dist} extend_edge \
+                     {extend_edge:?} how {extension:?} {:?}",
+                    self.end_extension
+                );
+                eprintln!(
+                    "[40184.1] own {}",
+                    target
+                        .face(face)?
+                        .surface
+                        .as_ref()
+                        .map_or_else(String::new, solidcore_kernel::trace1::surface_line)
+                );
+                eprintln!(
+                    "[40184.1] extended {}",
+                    solidcore_kernel::trace1::surface_line(&new_surface)
+                );
+            }
             // Copy pNewSurface, when possible as an analytic surface
             let new_extend_surface = new_surface.copy_and_add_analytics(k)?;
             // If AddExtendedOriginalSurface() deleted pNewExtendSurface, then

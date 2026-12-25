@@ -1321,6 +1321,15 @@ impl OffsetExecutive {
                 (chord, None)
             }
             None => {
+                if solidcore_kernel::trace1::on("TRACE_38943") {
+                    eprintln!(
+                        "[38943] gap not closed: sheet {f:?} of {:?}, vertex {original_vertex:?} \
+                         at {vertex_point:?}, the edge ends at {gap_end:?}, {} apart, tolerance \
+                         {tol}",
+                        self.original_face(original, f),
+                        vertex_point.distance(gap_end)
+                    );
+                }
                 // The bridge could not be established within tolerance. Refuse here,
                 // before the result is judged; where the segment is measured to miss the
                 // surface, by how much and beside which face (#37063).
@@ -4522,22 +4531,41 @@ impl OffsetExecutive {
         notifications: &mut OffsetNotifications<'_>,
     ) -> Result<Option<CornerSplit>> {
         if pinches_an_outline(original, v0)? {
+            if solidcore_kernel::trace1::on("TRACE_38943") {
+                eprintln!("[38943] corner {v0:?} not split: it pinches an outline");
+            }
             return Ok(None);
         }
         let mut edges = crate::topology::vertex::edges(original, v0, None)?;
         edges.sort_unstable();
         edges.dedup();
+        let traced = solidcore_kernel::trace1::on("TRACE_38943") && edges.len() > 3;
+        let p0 = original.vertex(v0)?.point;
+        if traced {
+            eprintln!(
+                "[38943] corner {v0:?} at {p0:?}: {} edges, second try's rules {}",
+                edges.len(),
+                kernel.touching_wall_rules()
+            );
+        }
+        let none = |why: &str| {
+            if traced {
+                eprintln!("[38943] corner {v0:?} not split: {why}");
+            }
+        };
         if edges.len() != 4 {
+            none("not four edges");
             return Ok(None);
         }
-        let p0 = original.vertex(v0)?.point;
         let mut faces: Vec<FaceId> = Vec::new();
         let mut pairs: Vec<[FaceId; 2]> = Vec::new();
         for &e in &edges {
             let [f1, f2] = edge::faces(original, e, None)?[..] else {
+                none("an edge without two faces");
                 return Ok(None);
             };
             if f1 == f2 {
+                none("a seam ends there");
                 return Ok(None);
             }
             for f in [f1, f2] {
@@ -4548,12 +4576,14 @@ impl OffsetExecutive {
             pairs.push([f1, f2]);
         }
         if faces.len() != 4 {
+            none("not four faces");
             return Ok(None);
         }
         let mut sheets = Vec::with_capacity(4);
         let mut all_planar = true;
         for &f in &faces {
             let Some(&sheet) = sheet_of.get(&f) else {
+                none("a face without an offset sheet");
                 return Ok(None);
             };
             let Some(srf) = b.face(sheet)?.surface.as_ref() else {
@@ -4565,6 +4595,7 @@ impl OffsetExecutive {
             sheets.push(sheet);
         }
         if all_planar {
+            none("four planes");
             return Ok(None);
         }
         // out of the body: the offset's surface runs as the input's, whose normal points either
@@ -4573,6 +4604,7 @@ impl OffsetExecutive {
         let sine = det::sin(self.tangency_tol_degrees().to_radians());
         let (corner, mut outward_signs) = if kernel.touching_wall_rules() {
             let Some((corner, signs)) = corner_edges(kernel, original, v0, &edges, &faces)? else {
+                none("corner_edges reads no direction");
                 return Ok(None);
             };
             (Some(corner), signs)
@@ -4610,6 +4642,7 @@ impl OffsetExecutive {
             }
         }
         if edge_end_pts.is_empty() {
+            none("no offset edge ends there");
             return Ok(None);
         }
         let ref_pt = edge_end_pts
@@ -4618,6 +4651,9 @@ impl OffsetExecutive {
             .min_by(|a, c| a.distance(p0).total_cmp(&c.distance(p0)))
             .unwrap_or(p0);
         let search_radius = max2(4.0 * max_margin, 4.0 * ref_pt.distance(p0) + 1.0);
+        // (experiment: the corners looked for that many times as far out)
+        let search_radius =
+            search_radius * solidcore_kernel::trace1::number("TRY_38943_RADIUS").unwrap_or(1.0);
 
         let mut exts = Vec::with_capacity(4);
         let mut doms = Vec::with_capacity(4);
@@ -4630,6 +4666,18 @@ impl OffsetExecutive {
                 .clone();
             let key = (notifications.result_key_of)(EntityRef::Face(sheet)).key.0;
             let margin = max2(self.offset_extension_margin(sheet), 2.0);
+            // (experiment: the offsets carried on at least that far)
+            let margin = max2(
+                margin,
+                solidcore_kernel::trace1::number("TRY_38943_MARGIN").unwrap_or(margin),
+            );
+            if traced {
+                eprintln!(
+                    "[38943] corner {v0:?} face {} sheet {sheet:?} carried on by {margin}: {}",
+                    exts.len(),
+                    solidcore_kernel::trace1::surface_line(&srf)
+                );
+            }
             let ext = self
                 .get_create_extended_surface(kernel, key, &srf, margin)?
                 .clone();
@@ -4643,6 +4691,14 @@ impl OffsetExecutive {
             }
             exts.push(ext);
             doms.push(dom);
+        }
+
+        if traced {
+            eprintln!(
+                "[38943] corner {v0:?} faces {faces:?} edges between {pairs:?} signs \
+                 {outward_signs:?} tolerance {tol}\n[38943] corner {v0:?} looked for within \
+                 {search_radius} of {ref_pt:?}, the offset edges' ends there {edge_end_pts:?}"
+            );
         }
 
         let on_surf = |kernel: &Kernel, idx: usize, pt: Point3| -> Result<bool> {
@@ -4769,18 +4825,41 @@ impl OffsetExecutive {
                         e2,
                         Some(0.25 * tol),
                     );
+                if traced {
+                    eprintln!(
+                        "[38943] corner {v0:?} faces {s1} and {s2} meet in {} curves ({:?})",
+                        curves.len(),
+                        status.as_ref().err()
+                    );
+                }
                 if status.is_err() {
                     return Ok(None);
                 }
                 let mut best: Option<(f64, Point3)> = None;
                 for c in &curves {
-                    let Ok(hits) =
-                        crate::intersect::api_intersectors::intersect_curve_surface(kernel, c, e3)
-                    else {
+                    let hits =
+                        crate::intersect::api_intersectors::intersect_curve_surface(kernel, c, e3);
+                    if traced {
+                        eprintln!(
+                            "[38943] corner {v0:?} curve {} meets face {s3} at {:?}",
+                            solidcore_kernel::trace1::curve_line(c),
+                            hits.as_ref().map(|hits| &hits.points)
+                        );
+                    }
+                    let Ok(hits) = hits else {
                         continue;
                     };
                     for &pt in &hits.points {
                         let d = pt.distance(ref_pt);
+                        if traced {
+                            let own = Kernel::default();
+                            let off = [s1, s2, s3]
+                                .map(|i| outside_surf(&own, i, pt).map(|o| o.map(|(far, _)| far)));
+                            eprintln!(
+                                "[38943] corner {v0:?} candidate {pt:?} {d} from the ends, off \
+                                 its three offsets {off:?}"
+                            );
+                        }
                         if d > search_radius {
                             continue;
                         }
@@ -4811,19 +4890,41 @@ impl OffsetExecutive {
             if pairs.iter().any(|p| p.contains(&fa) && p.contains(&fc)) {
                 continue;
             }
-            let (Some(t_b), Some(t_d)) = (
+            let (t_b, t_d) = (
                 triple_point(kernel, a, bb, c)?,
                 triple_point(kernel, c, d, a)?,
-            ) else {
+            );
+            if traced {
+                eprintln!(
+                    "[38943] corner {v0:?} new edge between {a} and {c}: ends {t_b:?} (with \
+                     {bb}) and {t_d:?} (with {d})"
+                );
+            }
+            let (Some(t_b), Some(t_d)) = (t_b, t_d) else {
                 continue;
             };
+            if traced {
+                let own = Kernel::default();
+                let off = [(d, t_b), (bb, t_d)]
+                    .map(|(i, p)| outside_surf(&own, i, p).map(|o| o.map(|(far, _)| far)));
+                eprintln!(
+                    "[38943] corner {v0:?} that edge is {} long, its ends {off:?} outside the \
+                     fourth offsets, opens {:?}",
+                    t_b.distance(t_d),
+                    opens(&own, [bb, d], t_b, t_d)
+                );
+            }
             if t_b.distance(t_d) <= tol {
                 continue;
             }
             if opens(kernel, [bb, d], t_b, t_d)? {
+                if traced {
+                    eprintln!("[38943] corner {v0:?} SPLIT");
+                }
                 return Ok(Some(CornerSplit { b: fb, t_b, t_d }));
             }
         }
+        none("no pair of faces opens it");
         Ok(None)
     }
 

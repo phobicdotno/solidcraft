@@ -223,6 +223,24 @@ impl OriginalSurfaceTrimAccess<FilletObject, FaceId> for TrimAccess<'_, '_> {
         // SolidCraft change (smlib d657afa): faces that
         // 'leaked' outside the fillet's boundaries are an error. The trim used to be
         // dropped then, and the fillet's faces merged into the body left whole.
+        if leaked && solidcore_kernel::trace1::on("TRACE_39103") {
+            eprintln!(
+                "[39103] trim leaks: blend {geom:?} solver {id:?}, faces so far kept {kept:?} \
+                 deleted {deleted:?} of {} on the target",
+                self.objects.target.face_list().len()
+            );
+            for &f in deleted.iter() {
+                let face = self.objects.target.face(f);
+                let surface = face.ok().and_then(|face| face.surface.as_ref());
+                eprintln!(
+                    "[39103] deleted {f:?} {}",
+                    surface.map_or_else(
+                        || "no surface".to_owned(),
+                        solidcore_kernel::trace1::surface_line
+                    )
+                );
+            }
+        }
         if leaked {
             executive.error.note_error(
                 FilletErrorType::BadMerge,
