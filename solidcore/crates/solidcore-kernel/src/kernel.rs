@@ -190,8 +190,10 @@ pub struct ContactReadings {
 #[derive(Clone, Debug, Default)]
 pub struct AddedCrossings {
     left_out: bool,
+    walls_left_out: bool,
     added: Arc<AtomicBool>,
     dips: Arc<Mutex<Vec<Dip>>>,
+    walls: Arc<AtomicBool>,
 }
 
 /// A place where a curve of one body that goes through a plane of the other, by a crossing that was
@@ -215,11 +217,21 @@ impl AddedCrossings {
         }
     }
 
+    /// Those of a wall and a plane ([`Self::note_wall`]) stay left out, and a curve's are added.
+    #[must_use]
+    pub fn walls_left_out() -> Self {
+        Self {
+            walls_left_out: true,
+            ..Self::default()
+        }
+    }
+
     /// As these, with a record of its own.
     #[must_use]
     pub fn watched(&self) -> Self {
         Self {
             left_out: self.left_out,
+            walls_left_out: self.walls_left_out,
             ..Self::default()
         }
     }
@@ -233,6 +245,19 @@ impl AddedCrossings {
     #[must_use]
     pub fn any(&self) -> bool {
         self.added.load(Ordering::Relaxed)
+    }
+
+    /// Notes that some crossing was added to where a wall and a plane meet, not to where a curve
+    /// meets one (tangency-labs/solidcraft#38047).
+    pub fn note_wall(&self) {
+        self.note();
+        self.walls.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether some crossing was added to where a wall and a plane meet.
+    #[must_use]
+    pub fn of_a_wall(&self) -> bool {
+        self.walls.load(Ordering::Relaxed)
     }
 
     /// Notes where the curves a crossing was added to are farthest from the plane.
@@ -287,6 +312,12 @@ impl ContactReadings {
     /// Whether a plane's crossings that a curve's solve left out are added ([`AddedCrossings`]).
     pub(crate) const fn adds_crossings(&self) -> bool {
         !self.crossings.left_out
+    }
+
+    /// Whether the crossings of a wall and a plane that the general intersector lost are added
+    /// ([`AddedCrossings::note_wall`]).
+    pub(crate) const fn adds_wall_crossings(&self) -> bool {
+        !(self.crossings.left_out || self.crossings.walls_left_out)
     }
 
     /// Readings with the ends at nodes drawn by `node_ends`, with none given yet.

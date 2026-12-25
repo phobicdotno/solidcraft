@@ -1368,3 +1368,96 @@ fn a_cut_wrong_at_a_dip_with_and_without_the_crossing_is_made_without_the_split(
     assert!(!valid(&split.unwrap().unwrap()));
     assert_eq!(runs.take(), [false]);
 }
+
+/// #38047, review: with a crossing added to where a wall and a plane meet, the answer without it is
+/// taken where it is not wrong at a dip deeper than 30 tolerances, and else the one with it. Where
+/// both are wrong the refusal is as before, and where nothing tells whether an answer is wrong the
+/// one with it is taken.
+#[test]
+fn an_answer_without_a_walls_added_crossing_comes_first() {
+    use solidcore::kernel::Dip;
+    let note = |ran: u8, tolerances: f64| {
+        CONTACTS.with(|c| {
+            let c = c.borrow();
+            if ran == 1 {
+                c.crossings().note_wall();
+                c.crossings().note_dips(&[Dip {
+                    at: [0.0; 3],
+                    tolerances,
+                }]);
+            }
+        });
+    };
+    let run = |tolerances: f64, wrong: &[u8], refused: &[u8]| {
+        let mut ran = 0_u8;
+        settling_contacts_held(
+            || {
+                ran += 1;
+                note(ran, tolerances);
+                ran
+            },
+            |r| !refused.contains(r),
+            |r, dips| (!dips.is_empty() && wrong.contains(r)).then_some(100 + r),
+        )
+    };
+    assert_eq!(run(5000.0, &[], &[]), 2);
+    assert_eq!(run(5000.0, &[2], &[]), 1);
+    assert_eq!(run(50.0, &[2], &[]), 1);
+    assert_eq!(run(20.0, &[2], &[]), 2);
+    assert_eq!(run(5000.0, &[], &[2]), 1);
+    assert_eq!(run(5000.0, &[], &[1]), 2);
+    assert_eq!(run(5000.0, &[1, 2], &[]), 102);
+    let mut ran = 0_u8;
+    let plain = settling_contacts(
+        || {
+            ran += 1;
+            note(ran, 5000.0);
+            ran
+        },
+        |_| true,
+    );
+    assert_eq!(plain, 1);
+}
+
+/// #39346: where the answer with a wall's added crossing is refused, only the walls' crossings are
+/// left out first. That answer still has a curve's (run 2), and where it stands it is taken. Where it does
+/// not, all are left out (run 3).
+#[test]
+fn a_curves_crossing_stays_where_a_walls_is_left_out() {
+    let run = |refused: &[u8]| {
+        let mut ran = 0_u8;
+        let answer = settling_contacts(
+            || {
+                ran += 1;
+                CONTACTS.with(|c| {
+                    let c = c.borrow();
+                    match ran {
+                        1 => c.crossings().note_wall(),
+                        2 => c.crossings().note(),
+                        _ => {}
+                    }
+                });
+                ran
+            },
+            |r| !refused.contains(r),
+        );
+        (answer, ran)
+    };
+    assert_eq!(run(&[]), (1, 1));
+    assert_eq!(run(&[1]), (2, 2));
+    assert_eq!(run(&[1, 2]), (3, 3));
+
+    let mut ran = 0_u8;
+    let swept = settling_crossings(|| {
+        ran += 1;
+        if ran == 1 {
+            CONTACTS.with(|c| c.borrow().crossings().note_wall());
+        }
+        if ran < 3 {
+            Err(Error::Empty)
+        } else {
+            Ok(ran)
+        }
+    });
+    assert_eq!(swept.unwrap(), 3);
+}
