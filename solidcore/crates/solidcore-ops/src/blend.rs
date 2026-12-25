@@ -10080,8 +10080,8 @@ pub fn rolled_off_other_face(
 /// swallow a short edge of it; that chain's pieces are all found in the part as it was, before
 /// any is cut. The plan, the build and the result's checks all read one copy of `body`, taken
 /// once: under `contract` the result is held to what the blend's own passes hold theirs to
-/// ([`Contract::Proved`]: no blend face crosses its own boundary, `rounds_cross`, and the result proved a solid as `body` is;
-/// [`Contract::Closed`]: the topology test). `body` takes the result only if nothing has opened
+/// ([`Contract::Proved`]: no blend face crosses its own boundary, `rounds_cross`, and the result
+/// proved a solid as `body` is; [`Contract::Closed`]: the topology test). `body` takes the result only if nothing has opened
 /// it to change since the copy ([`Body::take_from_unchanged`]). The returned native face indices
 /// include each blend's band and the planar end faces of stopped runs.
 /// `None`, `body` untouched, where there is no plan or a step gives nothing.

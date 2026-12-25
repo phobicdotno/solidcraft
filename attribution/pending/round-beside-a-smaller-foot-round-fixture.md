@@ -1,0 +1,1 @@
+| `crates/engine/src/tests/fixtures/round-beside-a-smaller-foot-round-0.72.0.sc` | SolidCraft | made for the test, not from anyone's model: a generated wall with a bored flange and three rounds, saved with SolidCraft 0.72.0 | MIT OR Apache-2.0 |
