@@ -7256,6 +7256,27 @@ impl OffsetFacesExecutive {
         Ok((rounds, others))
     }
 
+    /// Not in the fork (solidcraft#36371): those of `faces` that [`Self::offset_faces`] by
+    /// `distance` puts on the offset of their own surface. A picked clean round
+    /// ([`Self::picked_rounds`]) is none: it is put back at another radius, and moved to the side
+    /// it curves to it only grows, however far. `b` is only read.
+    ///
+    /// # Errors
+    ///
+    /// Those of the copy and of [`Self::picked_rounds`], a round that closes among them.
+    pub(crate) fn moved_as_faces(
+        k: &Kernel,
+        b: &Brep,
+        faces: &[FaceId],
+        distance: f64,
+    ) -> Result<Vec<FaceId>> {
+        let mut read = b.clone_standing_for_self_keeping_definitions()?;
+        read.set_editing_enabled(true);
+        let tol = read.tolerance();
+        let (_, others) = Self::new().picked_rounds(k, &mut read, faces, distance, tol)?;
+        Ok(others)
+    }
+
     /// Not in the fork (solidcraft#23043): the rounds that meet a picked round at its ends,
     /// and those that meet them, added to `blends` (the picked rounds are `blends[from..]`)
     /// at the sizes they have. A round whose end is a mitre with another round cannot come

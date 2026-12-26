@@ -1008,6 +1008,13 @@ impl Brep {
         r
     }
 
+    /// The one of `faces`, parts of a cylinder, a ball or a ring's tube, of the least radius that a
+    /// move by `distance` that [`Brep::offset_faces_by_index`] refused would take to its axis or
+    /// centre or past it; the distance must stay under that radius. `None` where there is none.
+    pub fn faces_fold_by_index(&self, faces: &[usize], distance: f64) -> Result<Option<solidcore_ops::offset::FaceFold>> {
+        core::offset::faces_fold_by_index(self.core(), faces, distance)
+    }
+
     /// Rotate the selected support about `axis` through `origin`, then translate it. The
     /// boolean is false if the support was unchanged; no retrim took place in that case.
     pub fn transform_face(&self, face: PickedFace, translate: [f64; 3], origin: [f64; 3], axis: [f64; 3], angle: f64) -> Result<(Brep, bool)> {

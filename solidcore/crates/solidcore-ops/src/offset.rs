@@ -45,8 +45,8 @@ use solidcore::offset::offset_executive::closed_thicken::{
 };
 use solidcore::offset::offset_executive::p1::certified_offset_surface_with_joints;
 use solidcore::offset::offset_executive::p2::{
-    cone_tip_on_rim, inset_cutting_necks, local_operation_simple, offset_brep_simple,
-    shell_brep_simple, OffsetOptions, ShellOptions,
+    cone_tip_on_rim, inset_cutting_necks, local_operation_simple, moved_faces_fold,
+    offset_brep_simple, shell_brep_simple, OffsetOptions, ShellOptions,
 };
 use solidcore::offset::offset_executive::past_axis::torus_grown_past_its_hole;
 use solidcore::offset::offset_executive::tube_pinch::offset_with_pinched_rims;
@@ -1174,6 +1174,52 @@ pub fn offset_faces_keeping(
         }
     })??;
     Ok(rounds_kept)
+}
+
+/// The one radius of a face too tight for its move ([`faces_fold`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceFold {
+    /// The face, a record face of the body as [`offset_faces`] takes it.
+    pub face: usize,
+    /// The radius of the cylinder, the ball or the ring's tube it lies on: a move must stay under it.
+    pub radius: f64,
+    /// A point of the face.
+    pub at: [f64; 3],
+}
+
+/// Whether the move of `faces` by `distance` that [`offset_faces`] refused could never build, as it
+/// takes one of the faces, a part of a cylinder, a ball or a ring's tube, to its axis or centre or
+/// past it: the one of the least radius (solidcraft#36371). `None` where there is none, also for a
+/// face that curves tightest at one place, as a cone or a spline: a neighbour may cut that place off,
+/// and the move builds past its radius. `body` is only read.
+///
+/// # Errors
+/// [`Error::Argument`] for a face the body does not have or a distance [`offset_faces`] refuses;
+/// a cancellation or spent fuel.
+pub fn faces_fold(
+    body: &Body,
+    order: &Order,
+    faces: &[usize],
+    distance: f64,
+) -> Result<Option<FaceFold>> {
+    if !distance_ok(distance) {
+        return Err(Error::Argument);
+    }
+    read_body("OffsetFacesFold", body, |k, b| {
+        let picked = match faces_of(b, order, faces) {
+            Ok(f) => f,
+            Err(e) => return Ok(Err(e)),
+        };
+        let fold = moved_faces_fold(k, b, &picked, distance)?;
+        Ok(Ok(fold.and_then(|fold| {
+            let nth = picked.iter().position(|&f| f == fold.face)?;
+            Some(FaceFold {
+                face: *faces.get(nth)?,
+                radius: fold.radius,
+                at: fold.at,
+            })
+        })))
+    })?
 }
 
 /// Gives every face of `made` the attributes face `f` of `b` carries: `made` is built in `f`'s
