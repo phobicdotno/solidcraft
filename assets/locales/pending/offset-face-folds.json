@@ -1,0 +1,26 @@
+{
+  "en": {
+    "diagnostic.offset_face_folds": "the moved face would fold over itself at ({point}), where its radius of curvature is {radius} mm; in this direction the distance must be less than {bound} mm, and the faces around it may allow less"
+  },
+  "ar": {
+    "diagnostic.offset_face_folds": "سينطوي الوجه المُحرَّك على نفسه عند ({point})، حيث يبلغ نصف قطر انحنائه {radius} mm؛ في هذا الاتجاه يجب أن تكون المسافة أقل من {bound} mm، وقد تسمح الأوجه المحيطة به بأقل من ذلك"
+  },
+  "de": {
+    "diagnostic.offset_face_folds": "Die verschobene Fläche würde sich bei ({point}) selbst überfalten, wo ihr Krümmungsradius {radius} mm beträgt; in dieser Richtung muss der Abstand kleiner als {bound} mm sein, und die umgebenden Flächen lassen möglicherweise weniger zu"
+  },
+  "he": {
+    "diagnostic.offset_face_folds": "הפאה המוזזת תתקפל על עצמה בנקודה ({point}), שבה רדיוס העקמומיות שלה הוא {radius} mm; בכיוון זה המרחק חייב להיות קטן מ-{bound} mm, וייתכן שהפאות שסביבה מאפשרות פחות מכך"
+  },
+  "ja": {
+    "diagnostic.offset_face_folds": "移動した面は ({point}) で折り重なります。そこでの曲率半径は {radius} mm です。この方向の距離は {bound} mm 未満にする必要があり、周囲の面によってはさらに小さくなる場合があります"
+  },
+  "ko": {
+    "diagnostic.offset_face_folds": "이동한 면이 ({point})에서 스스로 겹칩니다. 그곳의 곡률 반지름은 {radius} mm입니다. 이 방향의 거리는 {bound} mm보다 작아야 하며, 주변 면 때문에 더 작아야 할 수도 있습니다"
+  },
+  "vi": {
+    "diagnostic.offset_face_folds": "mặt được dời sẽ tự gấp chồng lên nhau tại ({point}), nơi bán kính cong của nó là {radius} mm; theo hướng này, khoảng cách phải nhỏ hơn {bound} mm, và các mặt xung quanh có thể chỉ cho phép ít hơn"
+  },
+  "zh": {
+    "diagnostic.offset_face_folds": "移动后的面会在 ({point}) 处自身折叠，该处的曲率半径为 {radius} mm；沿此方向的距离必须小于 {bound} mm，周围的面可能只允许更小的距离"
+  }
+}
