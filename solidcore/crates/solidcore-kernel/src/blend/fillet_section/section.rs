@@ -52,7 +52,7 @@ use crate::nurbs::b_spline_surface::p1::CanonicalSurfaceData;
 use crate::nurbs::b_spline_surface::{BSplineSurface, BSplineSurfaceForm};
 use crate::nurbs::knots::Side;
 use crate::surface::offset_surface::OffsetSurface;
-use crate::surface::procedural_blend::chamfer::ChamferDefinition;
+use crate::surface::procedural_blend::chamfer::{ChamferDefinition, StationSize};
 use crate::surface::procedural_blend::{
     count_area_root, BlendCounts, BlendDefinitionInput, ProceduralBlend,
 };
