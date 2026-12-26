@@ -1,0 +1,1 @@
+blend: a chamfer over a low boss with a blind hole covers the boss and the hole goes on up through it, where the hole was filled (#41303)

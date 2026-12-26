@@ -19,6 +19,7 @@ use crate::query::api_queries::{
     face_normal_at_point,
 };
 use crate::query::brep::BrepClassifier;
+use crate::surface::procedural_blend::chamfer::ChamferSize;
 use crate::topology::{edge, loopuse, Brep, EdgeId, FaceId};
 
 /// How much wider than the band at the edge's middle a feature's rim may lie and still be
@@ -41,6 +42,32 @@ fn band_width(r: f64, wedge: f64) -> f64 {
 /// where the faces are tangent along the edge.
 pub fn chord_radius(k: &Kernel, b: &mut Brep, e: EdgeId, chord: f64) -> Result<f64> {
     Ok(radius_of_chord(chord, wedge_at_middle(k, b, e)?))
+}
+
+/// The radius of the circular round of edge `e` of `b` whose rails lie as far from the edge, at its
+/// middle, as the further one of a chamfer by `size`: its band is as wide as that chamfer's wider
+/// one. Not finite, or not positive, where the size has no chamfer there.
+pub fn chamfer_radius(k: &Kernel, b: &mut Brep, e: EdgeId, size: ChamferSize) -> Result<f64> {
+    let wedge = wedge_at_middle(k, b, e)?;
+    Ok(further_setback(size, wedge) / crate::math::det::tan(wedge / 2.0))
+}
+
+/// The larger of the setbacks of a chamfer by `size` between faces whose outward normals are
+/// `wedge` apart: with the edge, its rails make a triangle of the angle `pi - wedge` at the edge.
+fn further_setback(size: ChamferSize, wedge: f64) -> f64 {
+    use crate::math::det;
+    match size {
+        ChamferSize::Distances([first, second]) => first.max(second),
+        ChamferSize::DistanceAngle { distance, angle } => {
+            let across = det::sin(wedge - angle);
+            if across > 0.0 {
+                distance.max(distance * det::sin(angle) / across)
+            } else {
+                f64::NAN
+            }
+        }
+        ChamferSize::Chord(chord) => chord / (2.0 * det::cos(wedge / 2.0)),
+    }
 }
 
 /// [`chord_radius`] between faces whose outward normals are `wedge` apart.
@@ -208,6 +235,9 @@ pub struct BandIsland {
     pub at: Point3,
     /// A point a little inside it by its far face.
     pub probe: Point3,
+    /// The point as far past its far face as `probe` is inside it: over a boss's top, under a
+    /// hole's floor.
+    pub past: Point3,
     /// More of them, by the far face's own rim: a round can cover the middle of a short boss's
     /// top and not its far side (solidcraft#36825). With them, the points of that rim they were
     /// read from, which lie on the boundary: a round can lose a sliver thinner than the step in.
@@ -454,6 +484,7 @@ fn probe(
         faces,
         at: middle,
         probe: p + off,
+        past: p - off,
         around,
         bores,
         brim,
@@ -582,7 +613,8 @@ pub(crate) fn in_material(k: &Kernel, b: &Brep, points: &[Point3]) -> Result<Vec
 
 #[cfg(test)]
 mod tests {
-    use super::{band_width, probe_step, radius_of_chord};
+    use super::{band_width, further_setback, probe_step, radius_of_chord};
+    use crate::surface::procedural_blend::chamfer::ChamferSize;
 
     /// A twentieth of the depth, clear of the far face's zone where that is too little, and
     /// never past the middle.
@@ -592,6 +624,27 @@ mod tests {
         for (depth, step) in [(4.0, 0.2), (0.2, 0.02), (0.1, 0.02), (0.03, 0.015)] {
             assert!((probe_step(depth, zone) - step).abs() < 1e-12, "{depth}");
         }
+    }
+
+    /// A chamfer of 2 at 60 degrees goes `2 tan(60)` along the other of two square faces; where the
+    /// faces open to 120 degrees, one at 30 degrees goes as far on both; and an angle that never
+    /// meets the other face has none.
+    #[test]
+    fn a_chamfer_by_an_angle_reaches_as_far_as_its_other_side() {
+        let of = |degrees: f64, wedge: f64| {
+            let angle = degrees.to_radians();
+            let size = ChamferSize::DistanceAngle {
+                distance: 2.0,
+                angle,
+            };
+            further_setback(size, wedge.to_radians())
+        };
+        assert!((of(60.0, 90.0) - 2.0 * 3.0_f64.sqrt()).abs() < 1e-12);
+        assert!((of(30.0, 60.0) - 2.0).abs() < 1e-12);
+        assert!((of(20.0, 90.0) - 2.0).abs() < 1e-12);
+        assert!(of(90.0, 90.0).is_nan());
+        let sides = ChamferSize::Distances([1.0, 3.0]);
+        assert!((further_setback(sides, 1.0) - 3.0).abs() < 1e-12);
     }
 
     #[test]

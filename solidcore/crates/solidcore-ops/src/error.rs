@@ -500,6 +500,13 @@ pub enum Error {
         /// The middle of its rim on the face the round rolls on.
         at: [f64; 3],
     },
+    /// As [`Error::BandFeatureLost`], for a chamfer (solidcraft#41303).
+    ChamferFeatureLost {
+        /// A hole or a boss.
+        kind: crate::blend::BandFeatureKind,
+        /// The middle of its rim on the face beside the chamfer.
+        at: [f64; 3],
+    },
     /// The application cancelled the call.
     Cancelled,
     /// The call spent the fuel it was given ([`crate::fuel`]): a deterministic budget of
@@ -960,6 +967,7 @@ impl Error {
             Error::Invariant { .. } => "Invariant",
             Error::ContactUndecided { .. } => "ContactUndecided",
             Error::BandFeatureLost { .. } => "BandFeatureLost",
+            Error::ChamferFeatureLost { .. } => "ChamferFeatureLost",
             Error::Cancelled => "Cancelled",
             Error::OutOfFuel { .. } => "OutOfFuel",
             Error::DefinitionNotCertified { .. } => "DefinitionNotCertified",
@@ -1211,6 +1219,7 @@ impl Error {
             | Error::Exception
             | Error::ContactUndecided { .. }
             | Error::BandFeatureLost { .. }
+            | Error::ChamferFeatureLost { .. }
             | Error::Cancelled
             | Error::DefinitionNotCertified { .. }
             | Error::Reentered
@@ -2476,16 +2485,20 @@ impl std::fmt::Display for Error {
                 f,
                 "contact with body {other} is undecided: the boundary distance is in [{lower}, {upper}]"
             ),
-            Error::BandFeatureLost { kind, at } => {
+            Error::BandFeatureLost { kind, at } | Error::ChamferFeatureLost { kind, at } => {
                 // rounding only (3.7e-16) reads as 0, not as a coordinate or -0.000
                 let [x, y, z] = at.map(|c| if c.abs() < 1e-9 { 0.0 } else { c });
                 let what = match kind {
                     crate::blend::BandFeatureKind::Hole => "hole",
                     crate::blend::BandFeatureKind::Boss => "boss",
                 };
+                let blend = match self {
+                    Error::ChamferFeatureLost { .. } => "chamfer",
+                    _ => "round",
+                };
                 write!(
                     f,
-                    "the round would remove the {what} inside its band at ({x:.3}, {y:.3}, {z:.3}), which it cannot keep yet: round it smaller, or make the {what} after the round"
+                    "the {blend} would remove the {what} inside its band at ({x:.3}, {y:.3}, {z:.3}), which it cannot keep yet: {blend} it smaller, or make the {what} after the {blend}"
                 )
             }
             Error::Cancelled => write!(f, "cancelled"),
@@ -4256,6 +4269,13 @@ mod remedy_tests {
             ),
             (
                 Error::BandFeatureLost {
+                    kind: crate::blend::BandFeatureKind::Hole,
+                    at: p,
+                },
+                None,
+            ),
+            (
+                Error::ChamferFeatureLost {
                     kind: crate::blend::BandFeatureKind::Hole,
                     at: p,
                 },

@@ -37454,6 +37454,49 @@ fn a_hole_in_a_boss_under_a_concave_round_goes_on_up_through_it() {
     }
 }
 
+/// solidcraft#41303: the boss of the test above under a chamfer of 6, or of 6 along the floor and 5
+/// up the wall. The chamfer is `5 (1 - x / 6)` high at `x` from the wall (`6 - x` for the first), so
+/// over the hole its mean height is the one at the hole's middle, 1.7, and over the boss's far side,
+/// 2.8, it is well over 0.7. The part is 13000 and the chamfer's prism, less the hole from its floor
+/// to the chamfer. Both holes were filled with no error.
+#[test]
+fn a_hole_in_a_boss_under_a_concave_chamfer_goes_on_up_through_it() {
+    use solidcore_ops::BooleanOp::{Subtract, Union};
+    all_fixes();
+    for from in [0.25, -2.0] {
+        for second in [None, Some(5.0)] {
+            let up = second.unwrap_or(6.0);
+            let mut b = floor_and_wall();
+            for (tool, op) in [
+                (make_cylinder([1.7, 0.0, 0.0], 1.1, 0.7).unwrap(), Union),
+                (
+                    make_cylinder([1.7, 0.0, from], 0.45, 9.0).unwrap(),
+                    Subtract,
+                ),
+            ] {
+                b = solidcore_ops::boolean::boolean(b, tool, op)
+                    .unwrap()
+                    .unwrap();
+            }
+            let foot = edge_at(&b, [0.0, 15.0, 0.0]);
+            let what = format!("{up} up the wall, a hole from {from}");
+            let made = match second {
+                None => blend(&b, Blend::Chamfer, &[foot], &[6.0], &[], Corners::Filled).map(drop),
+                Some(d) => {
+                    let floor = [0.0, 0.0, 1.0];
+                    chamfer_sides_facing(&b, &[foot], 6.0, ChamferSecond::Distance(d), floor)
+                }
+            };
+            made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert!(b.check(CheckLevel::All).unwrap().is_valid(), "{what}");
+            let height = up * (1.0 - 1.7 / 6.0);
+            let want = 13_000.0 + 6.0 * up / 2.0 * 40.0 - 0.45 * 0.45 * PI * (height - from);
+            let got = volume(&b);
+            assert!((got - want).abs() < 1e-4, "{what}: {got} for {want}");
+        }
+    }
+}
+
 /// #36692: chord-length and curvature-continuous rounds of the step's foot of [`stepped_block`]
 /// over a boss, or over a blind hole, inside their band are refused as the constant round of the
 /// same width is (the two tests above), naming what would be lost, and leave the body as it was.

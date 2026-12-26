@@ -621,6 +621,113 @@ fn a_round_refused_for_a_hole_is_not_made_on_another_face_instead() {
     assert!(e.contains("would remove the hole inside its band at (0.588, 0.000, 0.000)"), "{e}");
 }
 
+/// A wall leaning over a floor, with a low boss at its foot: the sizes [`chamfered_boss`] takes.
+#[derive(Clone, Copy)]
+struct UnderAChamfer {
+    /// The wall's height, how far it leans out over it, and the part's length.
+    wall: [f64; 3],
+    /// How far the boss's middle is from the wall's foot, its radius and its height.
+    boss: [f64; 3],
+    /// The hole's radius, and where it starts over the floor.
+    hole: [f64; 2],
+}
+
+/// The part of `p`, its wall's foot chamfered by `size` before the boss and its hole are made, or
+/// after: its volume, or what the chamfer is refused with. `pin`: a solid boss as high as the bored
+/// one beside it.
+fn chamfered_boss(p: UnderAChamfer, size: &Value, first: bool, pin: bool) -> std::result::Result<f64, String> {
+    let ([height, lean, length], [off, radius, tall], [bore, from]) = (p.wall, p.boss, p.hole);
+    let mut s = Session::default();
+    run(&mut s, "sketch.create", json!({"plane": "YZ", "name": "S"}));
+    let outline = json!([[-20, 0], [0, 0], [0, 10.0 + height], [-10.0 - lean, 10.0 + height], [-10, 10], [-20, 10]]);
+    run(&mut s, "sketch.line", json!({"points": outline, "closed": true}));
+    run(&mut s, "solid.extrude", json!({"sketch": "S", "distance": length, "body_name": "B"}));
+    let mut size = size.clone();
+    size["edges"] = json!([[1, -10, 10]]);
+    if first {
+        run(&mut s, "solid.chamfer", size.clone());
+    }
+    let round = |x: f64, z: f64, radius: f64, height: f64, operation: &str| json!({"base": [x, -10.0 - off, z], "axis": "Z", "radius": radius, "height": height, "operation": operation});
+    if pin {
+        run(&mut s, "solid.cylinder", round(length / 4.0, 9.0, radius, 1.0 + tall, "join"));
+    }
+    run(&mut s, "solid.cylinder", round(length / 2.0, 9.0, radius, 1.0 + tall, "join"));
+    run(&mut s, "solid.cylinder", round(length / 2.0, 10.0 + from, bore, 50.0, "cut"));
+    if !first {
+        s.execute("solid.chamfer", &size).map_err(|e| e.to_string())?;
+    }
+    Ok(volume_of(&mut s, "B"))
+}
+
+/// #41303: a chamfer over a low boss with a blind hole covers the boss, and the hole goes on up
+/// through it, as when the chamfer is made first and the boss and its hole after it. The hole was
+/// filled, with no message, by one distance, by two, and by a distance and an angle, under a leaning
+/// wall and an upright one. The issue's part, the larger one from its comment with the hole in two
+/// places, a hole that ends in the floor, and a boss that stands partly out of the chamfer.
+///
+/// The issue's chamfer of 3 along both sides is `(3 - x) c / (1 - s)` high at `x` from the foot, `s`
+/// and `c` the sine and cosine of the lean (1 in 10): 2.652 over the hole's axis, so the hole takes
+/// `0.04 pi (2.652 - 0.5)`.
+#[test]
+fn a_chamfer_over_a_low_boss_leaves_its_blind_hole_open() {
+    let small = UnderAChamfer { wall: [10.0, 1.0, 20.0], boss: [0.6, 0.4, 1.0], hole: [0.2, 0.5] };
+    let large = UnderAChamfer { wall: [16.0, 2.0, 60.0], boss: [1.3, 1.0, 1.2], hole: [0.5, 0.6] };
+    let equal = json!({"distance": 3});
+    let n = 1.01_f64.sqrt();
+    let column = 0.04 * PI * (2.4 * (1.0 / n) / (1.0 - 0.1 / n) - 0.5);
+    let filled = 6_189.050_692;
+    let got = chamfered_boss(small, &equal, false, false).unwrap();
+    assert!((got - (filled - column)).abs() < 1e-5, "{got} against {}", filled - column);
+
+    for (what, part, d) in [
+        ("the issue's", small, 3.0),
+        ("an upright wall", UnderAChamfer { wall: [10.0, 0.0, 20.0], ..small }, 3.0),
+        ("a hole that ends in the floor", UnderAChamfer { hole: [0.2, -2.0], ..small }, 3.0),
+        ("the comment's", large, 4.0),
+        ("the comment's further out", UnderAChamfer { boss: [1.6, 1.0, 1.2], ..large }, 4.0),
+        ("a boss partly out", UnderAChamfer { boss: [1.2, 0.4, 1.9], ..small }, 3.0),
+    ] {
+        for size in [json!({"distance": d}), json!({"distance": d, "distance2": 0.8 * d}), json!({"distance": d, "angle": "40 deg"})] {
+            let want = chamfered_boss(part, &size, true, false).unwrap();
+            let got = chamfered_boss(part, &size, false, false).unwrap_or_else(|e| panic!("{what}, {size}: {e}"));
+            assert!((got - want).abs() < 1e-5, "{what}, {size}: {got} against {want}");
+        }
+    }
+}
+
+/// #41303: a solid boss beside the bored one is covered too, with no empty space over it, or the
+/// chamfer is refused and names the bored boss or its hole.
+#[test]
+fn a_chamfer_over_a_bored_boss_never_leaves_the_solid_one_beside_it_open() {
+    let part = UnderAChamfer { wall: [10.0, 1.0, 20.0], boss: [1.2, 0.4, 1.0], hole: [0.2, 0.5] };
+    let size = json!({"distance": 3});
+    let want = chamfered_boss(part, &size, true, true).unwrap();
+    match chamfered_boss(part, &size, false, true) {
+        Ok(got) => assert!((got - want).abs() < 1e-5, "{got} against {want}"),
+        Err(e) => assert!(e.contains("the chamfer would remove the"), "{e}"),
+    }
+}
+
+/// `chamfer-over-a-bored-boss-0.73.0.sc`, saved by SolidCraft 0.73.0 (`solidcraft-cli run --save`):
+/// the issue's part of the test above, its hole filled by the chamfer. It opens as saved, says that
+/// it came out differently, and Undo shows the open hole.
+#[test]
+fn a_chamfer_0_73_0_filled_a_boss_s_hole_with_says_so_when_opened() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/chamfer-over-a-bored-boss-0.73.0.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    let saved = volume_of(&mut s, "B");
+    assert!((saved - 6_189.050_692).abs() < 1e-5, "{saved}");
+    let said = s.settle_recheck(true).join(" ");
+    assert!(said.contains("came out differently"), "{said}");
+    let kept = volume_of(&mut s, "B");
+    assert!((kept - saved).abs() < 1e-5, "{kept}");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.model.results.iter().all(|r| r.error.is_none()), "{:?}", s.model.results);
+    let open = volume_of(&mut s, "B");
+    assert!((open - 6_188.780_268).abs() < 1e-5, "{open}");
+}
+
 /// The same pins and holes beside the bend of a sheet 3 thick and 20 wide: its upright leg's inner
 /// face moves in, and the bend's inner round [`R`] rolls over them. The leg gains `17 x 20 d`,
 /// the round over the pin or in the hole as in [`with`], and the outer round of 5 stays.

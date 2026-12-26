@@ -2306,16 +2306,25 @@ pub fn chamfer_carrying_face(body: &Body, edges: &[Vec3], distance: f64) -> Resu
     out
 }
 
+/// Whether `e` refuses a chamfer for a hole in a boss that it would fill (#41303).
+fn fills_a_hole(e: &KernelError) -> bool {
+    crate::failure::code_for(e).as_ref().is_some_and(crate::failure::chamfer_loses_a_feature)
+}
+
 /// [`chamfer_carrying_face`], each path it tries recorded ([`attempts`]).
 fn chamfer_carrying_face_tried(body: &Body, edges: &[Vec3], distance: f64) -> Result<Body> {
     let counted = solidcore_ops::square_wall_refusals();
     match attempts::run("app.chamfer.smlib", || chamfer(body, edges, distance)) {
+        // (what is built below is not read for the hole this one would fill)
+        Err(e) if fills_a_hole(&e) => Err(e),
         // Just past the largest that fits, SMLib fails the chamfer as an operation (its status
         // 1001) rather than sizing it as too large; the error kinds say no more than that.
         Err(e @ (KernelError::TooLarge(_) | KernelError::Failed(_) | KernelError::Wrapper { .. })) => or_refused(e, || {
             if let [pick] = edges
                 && let Some(b) = attempts::run_opt("app.chamfer.concave_overflow_round", || {
-                    concave_overflow_round(body, *pick, distance, Beside::Unread, |carried| chamfer(carried, &[*pick], distance))
+                    concave_overflow_round(body, *pick, distance, Beside::Unread, |carried| {
+                        solidcore_ops::with_bores_unread(|| chamfer(carried, &[*pick], distance))
+                    })
                 })?
             {
                 return Ok(Some(b));
@@ -2323,7 +2332,7 @@ fn chamfer_carrying_face_tried(body: &Body, edges: &[Vec3], distance: f64) -> Re
             // (#2695) a concave chamfer whose leg stands proud of the outside surface past the
             // walls' rims, clipped there
             if let Some(b) = attempts::run_opt("app.chamfer.filled_past_rim", || {
-                filled_past_rim(body, edges, distance, |carried| chamfer(carried, edges, distance))
+                filled_past_rim(body, edges, distance, |carried| solidcore_ops::with_bores_unread(|| chamfer(carried, edges, distance)))
             })? {
                 return Ok(Some(b));
             }
@@ -2332,7 +2341,9 @@ fn chamfer_carrying_face_tried(body: &Body, edges: &[Vec3], distance: f64) -> Re
             if solidcore_ops::square_wall_refusals() == counted {
                 return Ok(None);
             }
-            attempts::run_opt("app.chamfer.into_square_walls", || last_try(crate::blend_smlib::chamfer_into_square_walls(body, edges, distance)))
+            attempts::run_opt("app.chamfer.into_square_walls", || {
+                last_try(solidcore_ops::with_bores_unread(|| crate::blend_smlib::chamfer_into_square_walls(body, edges, distance)))
+            })
         }),
         plain => plain,
     }
@@ -2384,6 +2395,8 @@ fn chamfer_sides_in_full(body: &Body, edges: &[Vec3], d1: f64, side: ChamferSide
 /// [`chamfer_sides_carrying_face`], each path it tries recorded ([`attempts`]).
 fn chamfer_sides_carrying_face_tried(body: &Body, edges: &[Vec3], d1: f64, side: ChamferSide, first: FirstFace) -> Result<Body> {
     match attempts::run("app.chamfer_sides.smlib", || chamfer_sides(body, edges, d1, side, first)) {
+        // (as an equal chamfer)
+        Err(e) if fills_a_hole(&e) => Err(e),
         // As the equal chamfer: past its face SMLib refuses it as too large, and just past the
         // largest that fits it fails it as an operation (its status 1001).
         Err(e @ (KernelError::TooLarge(_) | KernelError::Failed(_) | KernelError::Wrapper { .. })) => {
@@ -2402,7 +2415,7 @@ fn chamfer_sides_carrying_face_tried(body: &Body, edges: &[Vec3], d1: f64, side:
                     let Some(normal) = first_face_normal(body, *pick, first) else { return Ok(None) };
                     if let Some(b) = attempts::run_opt("app.chamfer_sides.concave_overflow_round", || {
                         concave_overflow_round(body, *pick, reach, Beside::Unread, |carried| {
-                            crate::blend_smlib::chamfer_sides_along(carried, &[*pick], d1, side, normal)
+                            solidcore_ops::with_bores_unread(|| crate::blend_smlib::chamfer_sides_along(carried, &[*pick], d1, side, normal))
                         })
                     })? {
                         return Ok(Some(b));
@@ -2414,7 +2427,9 @@ fn chamfer_sides_carrying_face_tried(body: &Body, edges: &[Vec3], d1: f64, side:
                 // normal ([`first_directions`]); where it cannot be told, SMLib's refusal stands.
                 let Some(firsts) = first_directions(body, edges, first, true) else { return Ok(None) };
                 attempts::run_opt("app.chamfer_sides.filled_past_rim", || {
-                    filled_past_rim(body, edges, reach, |carried| crate::blend_smlib::chamfer_sides_each_along(carried, edges, d1, side, &firsts))
+                    filled_past_rim(body, edges, reach, |carried| {
+                        solidcore_ops::with_bores_unread(|| crate::blend_smlib::chamfer_sides_each_along(carried, edges, d1, side, &firsts))
+                    })
                 })
             })
         }
