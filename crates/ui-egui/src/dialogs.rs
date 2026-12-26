@@ -19,8 +19,7 @@ use solidcraft_engine::geom::Aabb3;
 
 use crate::SolveApp;
 use crate::selection::{
-    self, AXES, AXIS_PICKS, Accept, BODIES, CURVES, EDGES, FACES, PLANAR_FACES, PLANES, PROFILES, SelInput, SelectionExt as _, point_value as pt,
-    polyline_mid,
+    self, AXES, Accept, BODIES, CURVES, EDGES, FACES, PLANAR_FACES, PLANES, PROFILES, SelInput, SelectionExt as _, point_value as pt, polyline_mid,
 };
 use crate::tool_modifiers::{Audit, Scope, ToolModifiers};
 use crate::viewport::Hit;
@@ -304,7 +303,7 @@ crate::dialog_descriptor::dialog_descriptors! {
             FeatureKind::ConstructionPlane { plane: PlaneRef::Offset { distance, .. } }) {
             offset: String = "0 mm".into() => shown_expr(distance, ValueKind::Length),
         } => json!({"offset": offset});
-        AnglePlane("construct.plane.at_angle", "PLANE AT ANGLE", [("Plane", PLANES | PLANAR_FACES, false), ("Axis", AXIS_PICKS, false)],
+        AnglePlane("construct.plane.at_angle", "PLANE AT ANGLE", [("Plane", PLANES | PLANAR_FACES, false), (SelInput::axis("Axis"))],
             FeatureKind::ConstructionPlane { plane: PlaneRef::AtAngle { angle, direction_only, through_axis, .. } }) {
             angle: String = "45 deg".into() => shown_expr(angle, ValueKind::Angle),
             direction_only: bool = false => *direction_only,
@@ -1782,7 +1781,7 @@ impl Dialog {
             .named(s.doc.unique_name("Extrude")),
             "solid.revolve" => Dialog::new(
                 Kind::Revolve { angle: "360 deg".into(), operation: 0, axis: None },
-                vec![SelInput::new("Profile", PROFILES | PLANAR_FACES, true), SelInput::new("Axis", AXIS_PICKS, false)],
+                vec![SelInput::new("Profile", PROFILES | PLANAR_FACES, true), SelInput::axis("Axis")],
             ),
             "solid.fillet" => Dialog::new(fillet_kind(&fillet_radius_default(app), false), vec![SelInput::new("Edges", EDGES | FACES, true)]),
             "solid.chamfer" => Dialog::new(fillet_kind(&length_default(s, "1"), true), vec![SelInput::new("Edges", EDGES | FACES, true)]),
@@ -1989,7 +1988,7 @@ impl Dialog {
             ),
             "solid.pattern.circular" => Dialog::new(
                 Kind::PatternCirc { count: "6".into(), angle: "360 deg".into() },
-                vec![SelInput::new("Objects", BODIES, true), SelInput::new("Axis", AXIS_PICKS, false)],
+                vec![SelInput::new("Objects", BODIES, true), SelInput::axis("Axis")],
             ),
             "solid.loft" => Dialog::new(
                 Kind::Loft {
@@ -2102,7 +2101,7 @@ impl Dialog {
                     at: None,
                     refs: Default::default(),
                 },
-                vec![SelInput::new("Profile", PROFILES | PLANES, false), SelInput::new("Axis", AXIS_PICKS, false)],
+                vec![SelInput::new("Profile", PROFILES | PLANES, false), SelInput::axis("Axis")],
             ),
             "solid.combine" => Dialog::new(
                 Kind::Combine {
@@ -2374,16 +2373,22 @@ impl Dialog {
             if matches!(d.kind, Kind::SketchModify(_)) && crate::sketch_modify_ui::from_other_sketch(s, sel) {
                 continue;
             }
-            // A curve of a finished sketch, as a click in the view selects it, is a curve pick in a
-            // window that takes sketch curves, as Rib and Web do (#31406). Only an input of curves
-            // takes it: a circle is no axis.
-            let as_curve = (!d.inputs.iter().any(|i| fits(i.accept, sel)))
-                .then(|| match sel {
-                    Sel::ExternalSketchCurve { sketch, id } => Some(selection::curve_pick(id, *sketch, s.active_sketch)),
-                    _ => None,
-                })
+            // A curve or point of a finished sketch, as a click in the view selects it, is the pick
+            // a click gives the input that takes it (#31406, #39318). In a window with an input of
+            // curves (Sweep's Path), a line is a curve, not the axis or direction.
+            let selected = sel;
+            // Align Scan is left out: one line or point is none of its datums, and would stay beside
+            // the plane or axis picked next. Loft's sections never take a sketch's own origin.
+            let not_taken = match (&d.kind, selected) {
+                (Kind::ScanAlign(_), _) => true,
+                (Kind::Loft { .. }, Sel::ExternalSketchPoint { id, .. }) => id == "origin",
+                _ => false,
+            };
+            let as_clicked = (!not_taken && !d.inputs.iter().any(|i| fits(i.accept, selected)))
+                .then(|| d.inputs.iter().find_map(|i| finished_sketch_pick(s, i.accept, selected)))
                 .flatten();
-            let sel = as_curve.as_ref().unwrap_or(sel);
+            let curves_only = matches!(selected, Sel::ExternalSketchCurve { .. }) && d.inputs.iter().any(|i| i.accept & CURVES != 0);
+            let sel = as_clicked.as_ref().unwrap_or(selected);
             // Planar-only inputs take planar faces only.
             let planar_ok = match sel {
                 Sel::Face { body, index, .. } if matches!(d.kind, Kind::Sketch) => sketch_plane_face(s, body, *index).is_some(),
@@ -2396,11 +2401,11 @@ impl Dialog {
             };
             let takes = |i: &SelInput| {
                 fits(i.accept, sel)
-                    && (as_curve.is_none() || i.accept & CURVES != 0)
-                    && (i.accept != AXIS_PICKS || id != "solid.coil")
+                    && (as_clicked.is_none() || (finished_sketch_pick(s, i.accept, selected).is_some() && (!curves_only || i.accept & CURVES != 0)))
+                    && (!i.is_axis() || id != "solid.coil")
                     && (i.multi || i.items.is_empty() || split_trim::adds_plane(&d.kind, i, sel))
                     && (planar_ok || i.accept & FACES != 0 || !matches!(sel, Sel::Face { .. }))
-                    && (i.accept != AXIS_PICKS || takes_as_axis(s, sel))
+                    && (!i.is_axis() || takes_as_axis(s, sel))
                     && (feature_body_ok || i.accept & BODIES == 0 || i.accept & selection::FEATURES == 0)
                     && !i.rejects(sel)
             };
@@ -3083,7 +3088,7 @@ impl Dialog {
     /// or Move's pivot and points (`dialogs_move::sel_point`). Other point inputs take the
     /// centre as a vertex (`circle_centre_pick`).
     pub(crate) fn edge_is_centre(&self, inp: &SelInput) -> bool {
-        inp.accept != selection::AXIS_PICKS
+        !inp.is_axis()
             && (matches!(self.kind, Kind::Move { .. }) || (matches!(self.kind, Kind::Construct { .. }) && inp.accept & selection::VERTICES != 0))
     }
 
@@ -3405,7 +3410,7 @@ impl Dialog {
             return None;
         }
         let coil = matches!(self.kind, Kind::Primitive { cmd: "solid.coil", .. });
-        (inp.accept != AXIS_PICKS || if coil { coil_takes_as_axis(s, &sel) } else { takes_as_axis(s, &sel) })
+        (!inp.is_axis() || if coil { coil_takes_as_axis(s, &sel) } else { takes_as_axis(s, &sel) })
             .then_some(sel)
             .filter(|sel| crate::dialogs_assembly::alignment_accepts(s, self, sel))
     }
@@ -5214,6 +5219,39 @@ fn profiles_used(s: &Session, sketch: u64) -> bool {
     s.doc.features.iter().any(|f| f.kind.profile_sels().iter().any(|(id, _)| *id == sketch))
 }
 
+/// The pick a click gives an input that takes `accept` for a curve or point of a finished sketch
+/// that was selected before the window opened (`SelInput::accepts`): any curve where curves are
+/// taken, a straight one where axes are (a circle is no axis), and a point where sketch points
+/// are, but not as a face place (a Single hole's). A joint's alignment is no such axis: it takes a
+/// line only once its side is picked. An edit starts from what its feature saved, so a selected
+/// line or point fills none of its empty axis and point inputs.
+fn finished_sketch_pick(s: &Session, accept: Accept, sel: &Sel) -> Option<Sel> {
+    let editing = REFILL.with(std::cell::Cell::get);
+    match sel {
+        Sel::ExternalSketchCurve { sketch, id }
+            if accept & CURVES != 0
+                || (!editing && accept & AXES != 0 && accept != crate::dialogs_assembly::ALIGNMENTS && straight_sketch_curve(s, *sketch, id)) =>
+        {
+            Some(selection::curve_pick(id, *sketch, s.active_sketch))
+        }
+        Sel::ExternalSketchPoint { sketch, id } if !editing && accept & selection::POINTS != 0 && !snaps_to_points(accept) => {
+            Some(Sel::SketchPoint { id: format!("{sketch}:{id}") })
+        }
+        _ => None,
+    }
+}
+
+/// Is this sketch curve a line, or a straight 3D one: what [`axis_of`] finds an axis for?
+fn straight_sketch_curve(s: &Session, sketch: u64, id: &str) -> bool {
+    let st = crate::open_meshing::session_world(s);
+    let Some(ss) = st.sketch(sketch) else { return false };
+    let sk = &ss.sketch;
+    if let Some(curve) = sk.curve_index(id).and_then(|i| sk.curves.get(i)) {
+        return matches!(curve.kind, solidcraft_engine::sketch::CurveKind::Line { .. });
+    }
+    sk.wire_index(id).and_then(|i| sk.wires.get(i)).is_some_and(|wire| wire.fit.len() == 2)
+}
+
 /// The plane of a planar body face: (point on it, unit normal).
 /// The body edge a sketch curve lies on from end to end, if any: a sketch on a face draws its
 /// lines over the face's edges.
@@ -5582,7 +5620,7 @@ pub(crate) fn hint(inp: &SelInput) -> &'static str {
     let a = inp.accept;
     if a & PROFILES != 0 {
         "click profiles in the view"
-    } else if a == AXIS_PICKS {
+    } else if inp.is_axis() {
         "click an axis, a sketch line, a straight or circular edge, or a cylinder face"
     } else if a & EDGES != 0 {
         "click edges or faces"
@@ -5869,10 +5907,7 @@ fn switch_pattern_type(d: &mut Dialog, session: &Session, cur: usize, ty: usize)
                 SelInput::new("Direction 2", AXES | EDGES, false),
             ],
         ),
-        1 => (
-            Kind::PatternCirc { count: "6".into(), angle: "360 deg".into() },
-            vec![SelInput::new("Objects", BODIES, true), SelInput::new("Axis", AXIS_PICKS, false)],
-        ),
+        1 => (Kind::PatternCirc { count: "6".into(), angle: "360 deg".into() }, vec![SelInput::new("Objects", BODIES, true), SelInput::axis("Axis")]),
         _ => (
             Kind::PathPattern {
                 count: "4".into(),
@@ -6171,7 +6206,7 @@ pub(crate) fn selection_label(s: &Session, names: crate::prefs::OriginPlaneNames
     {
         return label;
     }
-    let axis = (inp.accept == selection::AXIS_PICKS || matches!(d.kind, Kind::Section { .. })) && round_axis(s, item).is_some();
+    let axis = (inp.is_axis() || matches!(d.kind, Kind::Section { .. })) && round_axis(s, item).is_some();
     let sketch_name = |id| s.doc.feature(id).map(|f| f.name.clone()).unwrap_or_else(|| tr!("browser.sketch_name", number = &id.to_string()));
     // Another sketch's point (a Sphere's centre, #9403), named as Select Other names it.
     let external_point = |sketch: u64, id: &str| {
@@ -14302,7 +14337,7 @@ pub(crate) fn is_straight_edge(s: &Session, sel: &Sel) -> bool {
     e.iter().all(|p| (*p - a).cross(dir).len() < tol)
 }
 
-/// Whether an axis input (`selection::AXIS_PICKS`) takes this pick: an edge or face only where
+/// Whether an axis input ([`SelInput::axis`]) takes this pick: an edge or face only where
 /// it has an axis (a straight or circular edge, a cylinder, cone or torus face).
 pub(crate) fn takes_as_axis(s: &Session, sel: &Sel) -> bool {
     match sel {
