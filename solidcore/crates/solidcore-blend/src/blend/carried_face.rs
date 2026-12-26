@@ -597,6 +597,8 @@ pub struct Raised {
     /// The outlines, square to the face, of what stands beside those holes and covers some of them
     /// ([`leaning_beside_a_foot`]): the blend is not open over these.
     pub aside_feet: Vec<Region2>,
+    /// Which of [`Raised::open_aside`] something covers in part.
+    pub covered_asides: Vec<usize>,
     /// Whether one of the holes in the face is in neither of these: a blend that covers it can't be
     /// opened over it.
     pub unopened: bool,
@@ -1123,11 +1125,14 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
                 };
                 deep.iter().map(bore).collect()
             };
+            // a bore in what stands there that runs at an angle is not open straight over it
+            let steady = |r: &Region2| halfway.iter().any(|o| still(&r.outer, o, shallow));
             // what can't be read of the part above the face is not known to cover the hole
             let told = match above.as_deref() {
                 Some(above) => match leaning_beside_a_foot(k, b, beside, tol)? {
                     Some(hole) => {
-                        let told = aside_mouth(k, b, beside, &hole, (&under_mouths, above), tol)?;
+                        let told = aside_mouth(k, b, beside, &hole, (&under_mouths, above), tol)?
+                            .filter(|(_, bores)| bores.iter().all(steady));
                         if let Some((_, bores)) = &told {
                             // its rim is not quite the arcs of the lid read above, whose sides would
                             // lie almost on the hole's walls
@@ -1136,6 +1141,7 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
                                 lids.push(turned_left(&widened(&bore.outer, FOOT_SAMPLES))?);
                             }
                             leaning_lids.insert(at, lids);
+                            out.covered_asides.push(out.open_aside.len());
                             out.open_aside.push((hole.plane, hole.outline));
                         }
                         told.map(|(standing, bores)| {
@@ -1143,7 +1149,12 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
                             beside.shared(standing, SharedOpening::Told(bores))
                         })
                     }
-                    None => shared_mouth(k, b, beside, (&under_mouths, above), bores, tol)?,
+                    None => shared_mouth(k, b, beside, (&under_mouths, above), bores, tol)?.filter(
+                        |told| match &told.opening {
+                            SharedOpening::Told(open) => open.iter().all(steady),
+                            SharedOpening::Beside(_) => true,
+                        },
+                    ),
                 },
                 None => None,
             };

@@ -10857,6 +10857,8 @@ pub struct Raised {
     pub open_aside: Vec<(solidcore_record::Plane, solidcore_record::Region2)>,
     /// The outlines on the face of what covers some of those: the blend is not open over them.
     pub aside_feet: Vec<solidcore_record::Region2>,
+    /// Which of [`Raised::open_aside`] those cover in part.
+    pub covered_asides: Vec<usize>,
     /// Whether a hole in the face is in neither: a blend that covers it can't be opened over it.
     pub unopened: bool,
     /// The lids of the holes that something standing beside them covers in part.
@@ -10992,6 +10994,7 @@ pub fn raised_ordered(
                         .iter()
                         .map(solidcore_convert::record_region2)
                         .collect(),
+                    covered_asides: raised.covered_asides,
                     unopened: raised.unopened,
                     covered: raised
                         .covered

@@ -1200,6 +1200,33 @@ fn a_round_over_a_leaning_hole_partly_under_a_boss_is_open_along_it_or_refused()
     }
 }
 
+/// #41489: beside a wall 30 high, a leaning hole that a boss covers in part changes nothing over another one 20
+/// away that leans by 1.1 degrees with no boss: the two together take from the round what each does alone.
+#[test]
+fn a_round_over_a_covered_leaning_hole_leaves_a_bare_one_as_it_is() {
+    let hole = |x: f64, degrees: f64| {
+        let lean = degrees.to_radians();
+        let base = [x - 30.0 * lean.det_sin(), -3.0, -30.0 * lean.det_cos()];
+        (
+            "solid.cylinder",
+            json!({"base": base, "axis": [lean.det_sin(), 0, lean.det_cos()], "radius": 1, "height": 80, "operation": "cut", "targets": ["B"]}),
+        )
+    };
+    let (covered, bare, boss) = (hole(20.0, 0.3), hole(40.0, 1.1), upright([21.2, -3.4, -1.0], 0.9, 1.5, "join"));
+    let added = |features: &[(&'static str, serde_json::Value)]| {
+        let block = [
+            ("solid.box", json!({"corner": [0, -40, -20], "length": 60, "width": 60, "height": 20, "operation": "new", "body_name": "B"})),
+            ("solid.box", json!({"corner": [0, 0, -20], "length": 60, "width": 20, "height": 50, "operation": "join", "targets": ["B"]})),
+        ];
+        let part = [&block[..], features].concat();
+        let round = [("solid.fillet", json!({"edges": [[2, 0, 0]], "radius": 9}))];
+        built(&[&part[..], &round].concat()).unwrap() - built(&part).unwrap()
+    };
+    let (none, one, other) = (added(&[]), added(&[covered.clone(), boss.clone()]), added(&[bare.clone()]));
+    let both = added(&[covered, boss, bare]);
+    assert!((both - (one + other - none)).abs() < 1e-4, "{both} against {}", one + other - none);
+}
+
 /// #41489 where it can't be told how much of the hole the boss covers, since it narrows from its foot on:
 /// where the round reaches the hole alone, it is open over the hole, as without the boss; where it reaches
 /// the boss, it is refused.
