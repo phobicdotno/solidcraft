@@ -1041,21 +1041,19 @@ pub fn raised(
     // `depth` below the face (above it where that is negative), and whether it runs square to the
     // face over the further half of that. A face of the part can lie at one of the two depths, as the
     // bottom of a boss that reaches so far into the hole beside it: that section does not close, and
-    // both are read a little nearer to the face.
-    let holes_down_to = |b: &Brep, depth: f64| -> Result<Vec<(Loop2, bool)>> {
-        let read = |depth: f64| -> Result<Vec<(Loop2, bool)>> {
+    // both are read a little nearer to the face. With them the depth they are read at.
+    let holes_down_to = |b: &Brep, depth: f64| -> Result<(f64, Vec<(Loop2, bool)>)> {
+        let read = |depth: f64| -> Result<(f64, Vec<(Loop2, bool)>)> {
             let (deep, half) = (holes_at(b, depth)?, holes_at(b, 0.5 * depth)?);
             let still = |a: &Loop2, b: &Loop2| {
                 let (a, b) = (middle(a), middle(b));
                 crate::math::det::hypot(a.x - b.x, a.y - b.y) <= BORE_ASIDE * depth.abs()
             };
-            Ok(deep
-                .into_iter()
-                .map(|hole| {
-                    let square = half.iter().any(|o| still(&hole, o));
-                    (hole, square)
-                })
-                .collect())
+            let holes = deep.into_iter().map(|hole| {
+                let square = half.iter().any(|o| still(&hole, o));
+                (hole, square)
+            });
+            Ok((depth, holes.collect()))
         };
         match read(depth) {
             Err(e) if !e.is_cancelled() => {
@@ -1100,7 +1098,7 @@ pub fn raised(
         })
     };
     let deep = match holes_down_to(b, depth) {
-        Ok(read) => read,
+        Ok((_, holes)) => holes,
         Err(e) if e.is_cancelled() || !mouths.iter().any(Mouth::is_covered) => return Err(e),
         Err(_) => return untold(faces, out),
     };
@@ -1124,16 +1122,16 @@ pub fn raised(
     } else {
         let read = first_end(k, b, c, &feet, [4.0 * tol, depth]).and_then(|end| {
             let high = 0.5 * end.unwrap_or(depth);
-            Ok((high, holes_down_to(b, -high)?))
+            holes_down_to(b, -high)
         });
         crate::error::ignored(read)?
     };
     let known = above.is_some();
-    let above = if let Some((high, holes)) = above {
+    let above = if let Some((depth, holes)) = above {
         let outside = outside_faces(k, b, c, &out.rims, 4.0 * tol)?;
         let mut open = Vec::new();
         for (hole, square) in holes {
-            if in_a_foot(&hole) && comes_out(k, b, c, &hole, (high, 4.0 * tol), &outside)? {
+            if in_a_foot(&hole) && comes_out(k, b, c, &hole, (-depth, 4.0 * tol), &outside)? {
                 open.push((hole, square));
             }
         }
@@ -1164,7 +1162,7 @@ pub fn raised(
         deep.clone()
     } else {
         match holes_down_to(b, shallow) {
-            Ok(read) => read,
+            Ok((_, holes)) => holes,
             Err(e) if e.is_cancelled() || !mouths.iter().any(Mouth::is_covered) => return Err(e),
             Err(_) => return untold(faces, out),
         }
@@ -1517,7 +1515,7 @@ fn comes_out(
 /// or a bore in it ends or changes: the lowest of the body's vertices there and of its edges that lie
 /// wholly above the face, each read at [`FOOT_SAMPLES`] steps (a slanted top's edge has its vertex
 /// anywhere along it). Only one higher than `within[0]` and no higher than `within[1]`; `None`
-/// without one. Sections at half and at a quarter of that height cross each bore that reaches the
+/// without one. Sections at half and at a quarter of that height, or a little nearer to the face, cross each bore that reaches the
 /// face; they lie clear of the face itself where `within[0]` is four times the tolerance they are
 /// taken with.
 ///
