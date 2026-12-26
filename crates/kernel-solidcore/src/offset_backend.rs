@@ -399,7 +399,7 @@ pub(crate) fn shell_with_walls(b: &Body, open: &[Vec3], thickness: f64) -> Resul
     }
     b.require_brep("shell")?;
     let (sb, order) = smlib_operand_ordered(b)?;
-    let opened = picked_faces("shell", b, &sb, order.as_ref(), open, true)?.smlib;
+    let PickedFaces { input: open_faces, smlib: opened } = picked_faces("shell", b, &sb, order.as_ref(), open, true)?;
     let tagged = sb.tagged(0).map_err(|e| failed("shell", "tag", e))?;
     // Each wall tried is checked as it is built, whatever the evaluation checks: a wall that
     // builds is one SMLib's check accepts, so the first wall stands or falls by it and a thinner
@@ -470,6 +470,11 @@ pub(crate) fn shell_with_walls(b: &Body, open: &[Vec3], thickness: f64) -> Resul
                 Some(f) if gap_left_open(&f).is_some() => {
                     if crate::rigor::rigor() == crate::rigor::Rigor::Fast {
                         crate::rigor::worded_by_rigor();
+                    }
+                    // Two round bars whose open ends part inside the wall (#41434).
+                    if let Some((made, history)) = crate::bar_ends::shell(b, &open_faces, thickness)? {
+                        let history = with_offsets(&made, b, history, thickness);
+                        return Ok((made.with_checked_history(history, &record::counts(&[b])), Vec::new()));
                     }
                     gap_refusal(thickness, &f, first, |t| attempt(t).is_ok())
                 }
