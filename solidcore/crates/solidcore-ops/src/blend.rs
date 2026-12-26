@@ -143,7 +143,7 @@ mod room;
 mod round_into_wall;
 mod taken_whole;
 mod wall_carried_down;
-pub use band_features::BandFeatureKind;
+pub use band_features::{lost_beside, with_bores_unread, BandFeatureKind};
 pub use bore_cone::chamfer_size_estimate;
 pub use carry_on::{
     carry_on, carry_on_loop, fill_past_rim, Carried, CarryOnBool, CarryOnOps, StepCause,
@@ -10585,6 +10585,8 @@ pub struct Raised {
 
 /// What stands up on `body`'s face `c` (the kernel's [`solidcore::blend::carried_face::raised`]),
 /// but not what the edge `picked` runs round: the faces and edges indexed by `order`.
+/// `down_to_the_face`: whether a bore that ends on the face or just below it is among the bores too, for
+/// a chamfer; a round's finished body is read for those instead ([`lost_beside`]).
 ///
 /// # Errors
 /// [`Error::Argument`] for an index past the faces or the edges; the kernel's refusals; those of
@@ -10594,6 +10596,7 @@ pub fn raised_ordered(
     order: &crate::Order,
     c: &CarriedFace,
     picked: usize,
+    down_to_the_face: bool,
 ) -> Result<Raised> {
     let (copy, mapped) = body.copy_with_order(order)?;
     with_body("raised", &copy, |k, b| {
@@ -10615,7 +10618,7 @@ pub fn raised_ordered(
             other: None,
             other_turns: None,
         };
-        let raised = solidcore::blend::carried_face::raised(k, b, &carried, e)?;
+        let raised = solidcore::blend::carried_face::raised(k, b, &carried, e, down_to_the_face)?;
         Ok(raised
             .rims
             .iter()
