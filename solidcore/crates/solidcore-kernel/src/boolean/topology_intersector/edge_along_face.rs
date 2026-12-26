@@ -78,6 +78,18 @@
 //! handling. A pair of coincident faces is the coincident rules'. An edge none of whose
 //! faces G cuts beside it has no interval and is not touched.
 //!
+//! **Nor a drawn edge that leaves the face.** An extruded sketch's spline side has its edges in
+//! the flat ends of the extrusion: the spline there is the outline as drawn, not the fit of an
+//! edge that should lie on G. Where such a side dips 0.0002 to 0.005 through a flat face G and
+//! rises well clear of it elsewhere, G's line across the dip is near E and parallel to it at both
+//! ends, and the rule took the dip for the error of a fit: a cut left it standing and an intersection
+//! came out without it, with no message (tangency-labs/solidcraft#41200). So the rule leaves E alone
+//! when E bounds a flat face of its own body and a point of E lies [`LIMIT`] body tolerances or more
+//! from the plane G ([`drawn_edge_leaves`]): an edge that far off is no fit of a curve on G. The
+//! point is a sample, which proves that E leaves G; an edge none of the samples finds so far off
+//! keeps the rule, as one that follows G all along does (a spline drawn in place of an arc or a
+//! line). So does an edge beside a face G that is not flat.
+//!
 //! **The limit.** An edge tolerance at or past [`LARGE_SMALL_SIZE_RATIO`] times the body
 //! tolerance is one the kernel's own check refuses (pointer test 59, §5.1), and the merge
 //! refuses to grow an edge that far (`BooleanFailure::EdgeMergeOverreaches`). The raise
@@ -131,18 +143,19 @@
 
 use std::collections::BTreeMap;
 
-use crate::curve::curve::p2::CurveKind;
+use crate::curve::curve::p2::{Curve, CurveKind};
 use crate::error::Result;
 use crate::geom::tol::LARGE_SMALL_SIZE_RATIO;
 use crate::intersect::curve_class::p1::{CurveClassification, CurveInterval};
 use crate::intersect::point_class::{ClassGeometry, ClassObject, PointClassType};
 use crate::kernel::Kernel;
+use crate::surface::surface::p2::SurfaceKind;
 use crate::topology::edgeuse::p1 as eu1;
 use crate::topology::face::p2 as face;
 use crate::topology::{edge, Brep, EdgeId, VertexId};
 use crate::EntityRef;
 
-use super::coincident_strip::FacePairIntersection;
+use super::coincident_strip::{FacePairIntersection, PlanePos};
 use super::duplicate_edge_run::{edge_ends, end_on_edge, is_whole_edge};
 use super::p2::IntersectorBrepP2;
 
@@ -158,6 +171,10 @@ const LIMIT: f64 = 0.5 * LARGE_SMALL_SIZE_RATIO;
 /// tolerances (module docs, "An edge both operands have"): over a wider strip two faces of
 /// small radius could part by more than the tolerance.
 const SHARED_LIMIT: f64 = 0.1 * LARGE_SMALL_SIZE_RATIO;
+
+/// How many equal parts of its interval an edge is sampled at the ends of
+/// ([`drawn_edge_leaves`]).
+const DRAWN_EDGE_PARTS: u8 = 32;
 
 /// The edge a classification object names (an edge or its use), with its B-rep.
 fn edge_of<O: ClassObject>(g: &impl ClassGeometry<O>, o: O) -> Option<(&Brep, EdgeId)> {
@@ -183,6 +200,47 @@ fn side_classes<O>(pair: &FacePairIntersection<O>, second: bool) -> &[CurveClass
     } else {
         &pair.3.cc1
     }
+}
+
+/// Whether edge `e` of `b`, on `curve`, is an outline as drawn that leaves one of the planes
+/// `planes` (module docs, "Nor a drawn edge that leaves the face"): it bounds a flat face of its own
+/// body, and one of its points at evenly spaced parameters is proved `limit` or farther from the
+/// plane.
+///
+/// # Errors
+///
+/// Those of the topology reads and the curve evaluations.
+fn drawn_edge_leaves(
+    k: &Kernel,
+    (b, e): (&Brep, EdgeId),
+    curve: &Curve,
+    planes: &[PlanePos],
+    limit: f64,
+) -> Result<bool> {
+    if planes.is_empty() {
+        return Ok(false);
+    }
+    let mut in_flat_face = false;
+    for f in edge::faces(b, e, None)? {
+        in_flat_face |=
+            face::surface(b, f)?.is_some_and(|s| matches!(s.kind(), SurfaceKind::Plane(_)));
+    }
+    if !in_flat_face {
+        return Ok(false);
+    }
+    let interval = edge::interval(b, e)?;
+    for i in 0..=DRAWN_EDGE_PARTS {
+        let at = interval.evaluate(f64::from(i) / f64::from(DRAWN_EDGE_PARTS));
+        let point = curve.evaluate_point(k, at)?;
+        // written so that a NaN distance proves nothing
+        if planes.iter().any(|plane| {
+            let (distance, rounding) = plane.signed_distance(point);
+            distance.abs() - rounding >= limit
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The handle an edge was first listed under, and the face pairs that cut one of its
@@ -359,6 +417,27 @@ pub(super) fn merge_runs_beside_edges<O: ClassObject + Ord>(
         }
         if !all_near || !any_returns {
             continue;
+        }
+        // an outline as drawn that leaves one of the flat faces it would be put on is no fit
+        // of a curve on it: its dips are cut like any other
+        let mut planes: Vec<PlanePos> = Vec::new();
+        let mut last = None;
+        for &(pi, ..) in &runs {
+            if last.replace(pi) == Some(pi) {
+                continue;
+            }
+            let Some(pair) = intersections.get(pi) else {
+                continue;
+            };
+            let other = if second { pair.0 } else { pair.1 };
+            if let Some((ob, EntityRef::Face(f))) = brep.topology_entity(other) {
+                planes.extend(face::surface(ob, f)?.and_then(PlanePos::from_surface));
+            }
+        }
+        if let Some(curve) = edge::curve(eb, id)? {
+            if drawn_edge_leaves(k, (eb, id), curve, &planes, limit)? {
+                continue;
+            }
         }
 
         brep.set_topology_tolerance(k, e, gap, true, true)?;

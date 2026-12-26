@@ -1,0 +1,1 @@
+split: a drawn spline side that dips less than 0.005 mm through a flat face and leaves it elsewhere is split there, where the dip stayed on the body (#41200)
