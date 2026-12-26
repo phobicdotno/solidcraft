@@ -519,6 +519,19 @@ impl Body {
         refused("whether the body is a manifold solid")
     }
 
+    /// The face named at a point: none in the stub build, where none can be.
+    pub fn face_meant_at(&self, _p: Vec3) -> Option<usize> {
+        None
+    }
+
+    /// The faces that lie on each other at each point, each with its outward normal.
+    ///
+    /// # Errors
+    /// Always, in the stub build.
+    pub fn faces_on_each_other(&self, _pts: &[Vec3]) -> Result<Vec<Vec<(usize, Vec3)>>> {
+        refused("faces on each other")
+    }
+
     /// Every face within `reach` of `p`, by its exact distance to the trimmed face.
     ///
     /// # Errors
