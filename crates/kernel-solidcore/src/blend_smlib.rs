@@ -910,6 +910,7 @@ mod imp {
             (Some(edge_ids), true) => b.fillet_measured_chain_edges(edge_ids, from, degree, knots, radii),
             (None, true) => b.fillet_measured_chain(&picked.points, tol, from, degree, knots, radii),
         })
+        .map_err(|e| crate::blend::noting_loose_edge(e, body, &picked.edges, &spline.radii))
     }
 
     pub(super) fn hold_line_radii(body: &Body, edges: &[Vec3], start: Vec3, hold: &[Vec3], on: Vec3) -> Result<Vec<[f64; 3]>> {
@@ -933,7 +934,6 @@ mod imp {
                 e => failed("hold line", "law", e),
             })
         })
-        .map_err(|e| crate::blend::noting_loose_edge(e, body, &picked.edges, &spline.radii))
     }
 
     /// Maps `edges` (in `body`'s record edge order) into SMLib's edge order for `op` when
