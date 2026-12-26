@@ -3215,7 +3215,9 @@ fn reached_body<T>(reach: Reach<T>, refused: Option<KernelError>) -> Result<T> {
 
 /// Whether `cut`, the law strip or the extension `long` cut at a target, still holds part of its
 /// far edge (the target missed it there): a point of a far edge (an edge of `long`'s faces
-/// `faces` with neither end on the surface `body`) within `tol` of `cut`. `faces` are the faces
+/// `faces` that touches the surface `body` nowhere: neither end on it, nor a point between, as the
+/// rim of a sheet both ends of which grew has, running over the sheet from one far edge to the
+/// other) within `tol` of `cut`. `faces` are the faces
 /// that grew (a strip's every face, an extension's [`grown_in`]): a face that did not grow lies
 /// on `body`, edges and all, so it holds no far edge. Only their edges are asked whether they
 /// end on `body`, each a query over all its faces: asked of every edge of `long`, a sheet of many
@@ -3237,7 +3239,9 @@ fn keeps_far_edge(body: &Body, long: &Body, faces: &BTreeSet<usize>, cut: &Body,
         if body.face_at(*a, tol).is_some() || body.face_at(*b, tol).is_some() {
             continue;
         }
-        if e.points.iter().chain([&e.mid]).any(|p| cut.face_at(*p, 2.0 * tol).is_some()) {
+        if e.points.iter().chain([&e.mid]).any(|p| cut.face_at(*p, 2.0 * tol).is_some())
+            && !e.points.iter().chain([&e.mid]).any(|p| body.face_at(*p, tol).is_some())
+        {
             return Ok(true);
         }
     }
@@ -3800,6 +3804,27 @@ mod tests {
             assert_eq!((got.face_count(), edges(&got)), (1, 4), "{what}");
             let beside = Vec3::new(10.0 * 0.05f64.det_cos(), -10.0 * 0.05f64.det_sin(), 0.5 * height);
             assert!(got.face_at(beside, 0.1).is_none(), "{what}: a piece on the far side");
+        }
+    }
+
+    /// Both ends of the quarter strip out up to a plane that crosses its cylinder at `first` and
+    /// `second` degrees: the area is 10 · height times the angle from the one round to the other
+    /// over the strip. The rim from far edge to far edge was taken for a far edge the plane had
+    /// left on, so no length was long enough, and it was refused at any height.
+    #[test]
+    fn both_ends_extended_up_to_a_plane_stop_at_its_two_crossings() {
+        for (height, (first, second)) in
+            [20.0, 1000.0].into_iter().flat_map(|h| [(130.0, 320.0), (100.0, 350.0), (160.0, 290.0), (100.0, 320.0)].map(|c| (h, c)))
+        {
+            let strip = tall_strip(FRAC_PI_2, height);
+            let (middle, half) = ((0.5 * (first + second)).to_radians(), (0.5 * (second - first)).to_radians());
+            let out = Vec3::new(middle.det_cos(), middle.det_sin(), 0.0);
+            let tool = SplitTool::Plane(Plane::from_normal(out * (10.0 * half.det_cos()), out).unwrap());
+            let at = [Vec3::new(0.0, 10.0, 0.5 * height), Vec3::new(10.0, 0.0, 0.5 * height)];
+            let got = extend_surface(&strip, &at, &with(ExtendMode::Natural, ExtendLimit::UpTo(&tool), true)).unwrap();
+            let want = 10.0 * height * (first + 360.0 - second).to_radians();
+            assert!(rel(area(&got), want) < 1e-6, "{height} high, {first} and {second}: {} vs {want}", area(&got));
+            assert_eq!((got.face_count(), edges(&got)), (1, 4), "{height} high, {first} and {second}");
         }
     }
 

@@ -11516,8 +11516,8 @@ mod tests {
     /// With both ends out up to the plane through 130° and 320° each goes 40°: 170° in all. With a
     /// wall 15 long before the arc, up to 110°: that and the 15; and after an arc of 240° up to
     /// 315°, where the search comes to the full turn at 20 high too, and the far end needs more room
-    /// beside the wall than on a sheet of one face. These were refused, or had the piece on the far
-    /// side, for the same reason.
+    /// beside the wall than on a sheet of one face. Those two had the piece on the far side for the
+    /// same reason; both ends at once were refused, the rim between them taken for a far end.
     #[test]
     fn extend_a_tall_sheet_up_to_a_plane_stops_at_the_first_crossing() {
         let once = 10.0 * (std::f64::consts::PI - 0.6f64.det_acos());
@@ -11566,8 +11566,8 @@ mod tests {
 
     /// #41326: a plane that leans away and crosses only the lower two thirds of the sheet's
     /// cylinder doesn't cut an extension off. The tube the search ended with hid its far end on the
-    /// sheet's own edge, and almost all of it came back; now it is refused, naming the full turn,
-    /// with a wall before the arc too.
+    /// sheet's own edge, and almost all of it came back up to 200 high; now it is refused, naming
+    /// the full turn, with a wall before the arc too.
     #[test]
     fn extend_up_to_a_plane_that_crosses_part_of_the_turn_is_refused() {
         for (height, wall) in [(200, false), (1000, false), (20, true), (200, true), (1000, true)] {
@@ -11578,7 +11578,9 @@ mod tests {
             let target = json!({"origin": [-6, 0, 0], "normal": [-1, 0, -6.0 / f64::from(height)]});
             let ask = json!({"body": "C", "edges": [[0, 10, 0.5 * f64::from(height)]], "up_to": target});
             let e = s.execute("surface.extend", &ask).unwrap_err().to_string();
-            assert!(e.contains("can't reach the target") && e.contains("past a full turn"), "{height}, wall {wall}: {e}");
+            // 1000 high the split along the target's sharp tip is refused by its own check first
+            let turn = e.contains("can't reach the target") && e.contains("past a full turn");
+            assert!(turn || height == 1000 && e.contains("split face"), "{height}, wall {wall}: {e}");
             assert_eq!(s.doc.features.len(), before, "{height}, wall {wall}");
         }
     }
