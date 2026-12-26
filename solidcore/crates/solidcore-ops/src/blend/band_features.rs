@@ -27,17 +27,25 @@
 //! [`super::carry_on()`] may fill such a hole first, and the finished body is read for it: that
 //! step closes the bores through a tube, and they are opened again after it.
 //!
-//! Only rounds of one size along each edge (constant radius, chord length, and
+//! A chamfer is watched for those bosses alone, and made once more the same way where it fills the
+//! hole ([`chamfer_over`], solidcraft#41303).
+//!
+//! Of the rounds, only those of one size along each edge (constant radius, chord length, and
 //! curvature-continuous, solidcraft#36692) without setbacks or edge turns are watched, and only
-//! when an island reaches into a band. Every round that keeps its islands, and every refusal, is as before.
+//! when an island reaches into a band. Every blend that keeps its islands, and every refusal, is as before.
 
 use std::cell::Cell;
 
-use solidcore::blend::band_islands::{chord_radius, holds_more, islands_in_band, BandIsland};
-use solidcore::blend::fillet_executive::session::with_features_kept_in_fills;
+use solidcore::blend::band_islands::{
+    chamfer_radius, chord_radius, holds_more, islands_in_band, BandIsland,
+};
+use solidcore::blend::fillet_executive::session::{
+    noting_narrow_rims, with_features_kept_in_fills,
+};
 use solidcore::blend::fillet_solver::p5::is_concave_edge;
 use solidcore::geom::attribute::{Attribute, AttributeHandle, Behavior};
 use solidcore::query::api_queries::face_get_boundary_loops;
+use solidcore::surface::procedural_blend::chamfer::ChamferSize;
 use solidcore::topology::{edge, EdgeId};
 use solidcore::{EntityRef, Point3};
 
@@ -62,7 +70,8 @@ thread_local! {
 /// `f`, with a round it makes that fills a hole in a boss's top built all the same, and one that
 /// loses a boss refused at once, not made again with the boss kept.
 /// For the round of [`super::carry_on()`], which opens the bores through a tube again: the caller
-/// reads the finished body for them ([`lost_beside`]).
+/// reads the finished body for them ([`lost_beside`]). A chamfer it makes is not watched at all
+/// ([`chamfer_over`]).
 pub fn with_bores_unread<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {
@@ -308,6 +317,167 @@ fn pitted(made: &Body, watch: &Watch) -> Result<Option<Watched>> {
     Ok(None)
 }
 
+/// Whether a face beside one of `edges` holds more than a plain face's boundary ([`holds_more`]),
+/// read without a copy: where none does, no island reaches into a band and the blend is made as
+/// before.
+fn may_hold_an_island(body: &Body, order: &Order, edges: &[usize]) -> bool {
+    let Ok(own) = super::each_once(&order.edges, edges) else {
+        return false;
+    };
+    crate::session::read_locked(body, |b| {
+        own.iter().any(|&e| {
+            edge::faces(b, e, None).is_ok_and(|faces| {
+                faces
+                    .iter()
+                    .any(|&f| face_get_boundary_loops(b, f).is_ok_and(|l| holds_more(&l)))
+            })
+        })
+    })
+}
+
+/// The sides of `points` on `body`: `None` for one that cannot be read, or where none can.
+///
+/// # Errors
+/// A classification's cancellation, and running out of fuel.
+fn sides(body: &Body, points: &[[f64; 3]]) -> Result<Vec<Option<PointClass>>> {
+    if points.is_empty() {
+        return Ok(Vec::new());
+    }
+    match body.classify_points(points) {
+        Ok(read) => read.into_iter().map(|one| side(Some(one))).collect(),
+        Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => Err(e),
+        Err(_) => Ok(vec![None; points.len()]),
+    }
+}
+
+/// The chamfer of `edges` (indices in `order.edges`, or in `body`'s own list with no order) by
+/// `size`, made by `normal`, over a boss with a hole in its top beside a concave one of them: `None`
+/// where no such boss stands in its band, for the caller to chamfer as before.
+///
+/// A chamfer that covers the boss fills its hole, with no message (solidcraft#41303). So the hole is
+/// read as under a round ([`watch`]), and where it is lost the chamfer is made once more with every
+/// feature in its fill kept: it covers the boss, and the hole goes on up through it. That is refused
+/// ([`Error::ChamferFeatureLost`]) where it fails, loses the hole or the boss too, or leaves the
+/// space over another boss open that the chamfer covered. Whatever else a chamfer loses beside its
+/// edge is as before (solidcraft#36808), and so is one that keeps the hole. `body` holds the result,
+/// installed only if nothing changed it meanwhile ([`Error::ChangedMeanwhile`]).
+///
+/// Not under [`with_bores_unread`]: [`super::carry_on()`] joins what the chamfer adds to the body as
+/// it was, which gives the boss back.
+///
+/// # Errors
+/// Those of `normal`; [`Error::ChamferFeatureLost`]; the classifications'.
+pub(super) fn chamfer_over<T>(
+    body: &Body,
+    order: Option<&Order>,
+    edges: &[usize],
+    size: ChamferSize,
+    normal: impl Fn(&Body, &Order) -> Result<T>,
+) -> Result<Option<T>> {
+    if BORES_UNREAD.with(Cell::get) {
+        return Ok(None);
+    }
+    let order = order.cloned().unwrap_or_else(|| body.own_order());
+    if !may_hold_an_island(body, &order, edges) {
+        return Ok(None);
+    }
+    // the search may fail where the chamfer would not: then the chamfer is made as before
+    let Ok((copy, input, searched)) = body.copy_counted_with_order(&order) else {
+        return Ok(None);
+    };
+    let Ok(picks) = super::each_once(&input.edges, edges) else {
+        return Ok(None);
+    };
+    let islands = crate::session::with_body("blend_band_features", &copy, |k, b| {
+        let mut picked: Vec<(EdgeId, f64)> = Vec::new();
+        for &e in &picks {
+            // (an edge that cannot be read is taken as not concave)
+            if is_concave_edge(k, b, e).unwrap_or(false) {
+                picked.push((e, chamfer_radius(k, b, e, size)?));
+            }
+        }
+        if picked.is_empty() {
+            return Ok(None);
+        }
+        islands_in_band(k, b, &picked).map(Some)
+    });
+    let islands = match islands {
+        Ok(Some(islands)) => islands,
+        Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
+        Ok(None) | Err(_) => return Ok(None),
+    };
+    let (bored, others): (Vec<BandIsland>, Vec<BandIsland>) =
+        islands.into_iter().partition(|i| !i.bores.is_empty());
+    if bored.is_empty() {
+        return Ok(None);
+    }
+    let Some(watch) = watch(&copy, bored, false)? else {
+        return Ok(None);
+    };
+    let fresh = || -> Result<(Body, Order)> {
+        let (copy, copy_order, seen) = body.copy_counted_with_order(&order)?;
+        // the probes are the searched copy's: of the same body only
+        if seen != searched {
+            return Err(Error::ChangedMeanwhile);
+        }
+        Ok((copy, copy_order))
+    };
+    let install = |made: &Body, result: T| {
+        if body.take_from_unchanged(made, searched) {
+            Ok(Some(result))
+        } else {
+            Err(Error::ChangedMeanwhile)
+        }
+    };
+    let (plain, plain_order) = fresh()?;
+    // (what a chamfer that is thrown away again noted of its own is forgotten with it)
+    let mut gone = None;
+    let made = noting_narrow_rims(|| {
+        let made = normal(&plain, &plain_order).map_err(Some)?;
+        gone = lost(&plain, &watch).map_err(Some)?.first().copied();
+        if gone.is_some() {
+            Err(None)
+        } else {
+            Ok(made)
+        }
+    });
+    let gone = match (made, gone) {
+        (Ok(made), _) => return install(&plain, made),
+        (Err(Some(e)), _) => return Err(e),
+        (Err(None), Some(gone)) => gone,
+        (Err(None), None) => return Ok(None),
+    };
+    // the bosses with no hole that it covered whole must stay so
+    let tops: Vec<[f64; 3]> = others.iter().map(|i| point(&i.past)).collect();
+    let covered = sides(&plain, &tops)?;
+    let (kept, kept_order) = fresh()?;
+    let made = noting_narrow_rims(|| {
+        let made = with_features_kept_in_fills(|| normal(&kept, &kept_order)).map_err(Some)?;
+        let opened = covered
+            .iter()
+            .zip(sides(&kept, &tops).map_err(Some)?)
+            .any(|(was, now)| *was == Some(PointClass::Inside) && now == Some(PointClass::Outside));
+        if opened || !lost(&kept, &watch).map_err(Some)?.is_empty() {
+            return Err(None);
+        }
+        Ok(made)
+    });
+    match made {
+        Ok(made) => install(&kept, made),
+        Err(Some(e @ (Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile))) => {
+            Err(e)
+        }
+        // the loss is the refusal, not why the hole could not be kept, nor the code of that failure
+        Err(_) => {
+            crate::session::failure_back((None, None));
+            Err(Error::ChamferFeatureLost {
+                kind: gone.kind,
+                at: point(&gone.at),
+            })
+        }
+    }
+}
+
 /// A round of `edges` (indices in `order.edges`, or in `body`'s own list with no order) at
 /// `sizes` (as `kind` reads them: a radius, or a chord's width), refused where it would lose a hole or a boss inside its bands ([`self`]): `None`
 /// when no island reaches into a band, for the caller to blend as before.
@@ -336,21 +506,7 @@ pub(super) fn round_over(
     normal: impl Fn(&Body, &Order) -> Result<super::Blended>,
 ) -> Result<Option<super::Blended>> {
     let order = order.cloned().unwrap_or_else(|| body.own_order());
-    // first, without a copy: a face the round rolls on that holds more than a plain face's
-    // boundary ([`holds_more`]); none, and the blend is made as before
-    let Ok(own) = super::each_once(&order.edges, edges) else {
-        return Ok(None);
-    };
-    let inner = crate::session::read_locked(body, |b| {
-        own.iter().any(|&e| {
-            edge::faces(b, e, None).is_ok_and(|faces| {
-                faces
-                    .iter()
-                    .any(|&f| face_get_boundary_loops(b, f).is_ok_and(|l| holds_more(&l)))
-            })
-        })
-    });
-    if !inner {
+    if !may_hold_an_island(body, &order, edges) {
         return Ok(None);
     }
     // the search may fail where the blend would not: then the blend is made as before
