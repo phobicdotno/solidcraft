@@ -2377,7 +2377,7 @@ fn torus_joint_origin_tilted_partial_offset_and_redefine() {
     }
 
     // Legacy `Snap::FaceCenter` naming a torus face also resolves to its centre and axis.
-    let legacy = solidcraft_doc::joints::JointOrigin::new(0, Snap::FaceCenter { pick, face: Some(face_name), x: None });
+    let legacy = solidcraft_doc::joints::JointOrigin::new(0, Snap::FaceCenter { pick, face: Some(face_name), x: None, mesh_centre: false });
     let m = solidcraft_doc::joints::resolve_origin(&s.doc, &s.model.state(), &legacy).unwrap();
     assert!(near(Vec3::new(m[3][0], m[3][1], m[3][2]), Vec3::new(25.0, -10.0, 5.0)));
     assert!(near(Vec3::new(m[2][0], m[2][1], m[2][2]), Vec3::Z));
