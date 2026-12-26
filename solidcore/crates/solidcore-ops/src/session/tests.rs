@@ -1440,6 +1440,7 @@ fn an_answer_without_a_walls_added_crossing_comes_first() {
                 c.crossings().note_wall();
                 c.crossings().note_dips(&[Dip {
                     at: [0.0; 3],
+                    middle: [0.0; 3],
                     tolerances,
                 }]);
             }
@@ -1464,6 +1465,13 @@ fn an_answer_without_a_walls_added_crossing_comes_first() {
     assert_eq!(run(5000.0, &[], &[2]), 1);
     assert_eq!(run(5000.0, &[], &[1]), 2);
     assert_eq!(run(5000.0, &[1, 2], &[]), 102);
+    // in a second try the answer with it is kept where it is right, as one without may lack a thin
+    // strip, and one without is held as strictly
+    let own = set_thread_second_try(true);
+    assert_eq!(run(5000.0, &[], &[]), 1);
+    assert_eq!(run(500.0, &[1], &[]), 2);
+    assert_eq!(run(500.0, &[1, 2], &[]), 102);
+    set_thread_second_try(own);
     let mut ran = 0_u8;
     let plain = settling_contacts(
         || {
