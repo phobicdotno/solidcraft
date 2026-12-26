@@ -6737,13 +6737,24 @@ pub(super) fn extension_of(
         return Ok(base.clone());
     }
     let net = blend_as_net(kernel, base)?;
+    // The offset of a blend by its definition where that reaches: always as the net, shells that
+    // build were refused by the body check (solidcraft#37088, a round of 0.3 with a wall of 0.12).
+    if net.is_some() && matches!(base.kind(), SurfaceKind::OffsetSurface(_)) {
+        let made = super::reach::carried_on_by_margin(kernel, base, margin, round);
+        if !matches!(
+            made,
+            Err(SolidError::ExtendRefused { .. } | SolidError::Unsupported { .. })
+        ) {
+            return made;
+        }
+    }
     let base = net.as_ref().unwrap_or(base);
     super::reach::carried_on_by_margin(kernel, base, margin, round)
 }
 
 /// The blend that `base` is, as its net; for the offset of a blend, as the offset body's faces have, the
-/// offset of that net. Extended by its definition such an offset went on only as far as the round's feet
-/// were found, and a wall thicker than that was refused (solidcraft#41246). `None` for any other surface.
+/// offset of that net. Extended by its definition such an offset goes on only as far as the round's feet
+/// are found, and a wall thicker than that was refused (solidcraft#41246). `None` for any other surface.
 ///
 /// # Errors
 ///
