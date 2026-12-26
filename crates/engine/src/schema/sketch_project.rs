@@ -837,7 +837,8 @@ pub struct ProjectToSurfaceResult {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cut_at_edge: Vec<String>,
     /// The links with a part left out because another face of the body lies in front of it, seen
-    /// along the direction. The parts that are seen are there.
+    /// along the direction. The parts that are seen are there. With `past_edge` such a link is in
+    /// `cut_at_edge` instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub part_hidden: Vec<String>,
     /// What the command added to the sketch, as every sketch command reports it (the engine adds
