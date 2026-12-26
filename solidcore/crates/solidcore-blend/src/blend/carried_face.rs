@@ -995,11 +995,6 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
             None => lid(&m.outline),
         })
         .collect::<Result<_>>()?;
-    let covered = mouths.iter().zip(&out.lids);
-    out.unsure = covered
-        .filter(|(m, _)| m.shared.is_some())
-        .map(|(_, lid)| lid.clone())
-        .collect();
     let [contact, _] = c.contact;
     out.lid_depth = [-LID * contact, 0.0];
     let tol = b.tolerance().max(MIN_SECTION_TOL);
@@ -1036,7 +1031,23 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
         crate::math::det::hypot(a.x - b.x, a.y - b.y) <= BORE_ASIDE * depth
     };
     let square = |hole: &Loop2| half.iter().any(|o| still(hole, o, depth));
+    // Under the mouths the holes are read less far down, by their own size: they may be shallow, or
+    // run through a thin lip, however large the part is.
+    let shallow = mouth_depth(&mouths, contact, tol).min(depth);
+    // what stands on the face, read as little above it
+    let above = if mouths.iter().any(|m| m.shared.is_some()) {
+        match section(-shallow) {
+            Err(e) if e.is_cancelled() => return Err(e),
+            above => above.ok(),
+        }
+    } else {
+        None
+    };
     if !feet.is_empty() && !deep.iter().all(square) {
+        let mut unsure = Vec::new();
+        for m in mouths.iter().filter(|m| m.shared.is_some()) {
+            unsure.extend(perhaps_over(m, above.as_deref(), tol)?);
+        }
         return Ok(Raised {
             faces,
             lids: out.lids,
@@ -1044,28 +1055,15 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
             short: out.short,
             ledge: out.ledge,
             unopened: mouths.len(),
-            unsure: out.unsure,
+            unsure,
             ..Raised::default()
         });
     }
-    // Under the mouths the holes are read less far down, by their own size: they may be shallow, or
-    // run through a thin lip, however large the part is.
-    let shallow = mouth_depth(&mouths, contact, tol).min(depth);
     let (under_mouths, halfway) = if mouths.is_empty() || shallow >= depth {
         (deep.clone(), half.clone())
     } else {
         (holes_at(shallow)?, holes_at(0.5 * shallow)?)
     };
-    // what stands on the face, read as little above it as the holes are below
-    let above = if out.unsure.is_empty() {
-        None
-    } else {
-        match section(-shallow) {
-            Err(e) if e.is_cancelled() => return Err(e),
-            above => above.ok(),
-        }
-    };
-    out.unsure.clear();
     for m in &mouths {
         let Mouth {
             piece,
@@ -1092,9 +1090,7 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
                     continue;
                 }
                 // (opened over all of it, which is right where the blend does not reach the boss)
-                Shared::Over(standing) => out.unsure.extend(standing),
-                // (not even that: over the whole outline)
-                Shared::Unknown => out.unsure.push(turned_left(mouth)?),
+                Shared::Untold(over) => out.unsure.extend(over),
             }
         }
         let mut under = under_mouths.iter().filter(|h| {
@@ -1102,7 +1098,9 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
         });
         // the axis tells a small lean however shallow the hole is, up to the angle `still` lets by
         // over half the depth
-        let leans = hole_axis(k, b, piece, rim)?.filter(|a| {
+        // (the walls of what stands over the hole are not the hole's)
+        let walls = shared.as_ref().map_or(rim, |[falls, _]| falls);
+        let leans = hole_axis(k, b, piece, walls)?.filter(|a| {
             let aside = a.cross(up).length();
             aside > SQUARE && aside <= 2.0 * BORE_ASIDE
         });
@@ -1112,6 +1110,12 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
         };
         if let Some(aside) = outer {
             out.open_aside.push(aside);
+            continue;
+        }
+        if leans.is_some() && shared.is_some() {
+            // (a boss's foot seen along the hole's axis is no arc: the opening straight out of the
+            // face is not the hole's)
+            out.unopened += 1;
             continue;
         }
         let column = match (under.next(), under.next()) {
@@ -1162,10 +1166,34 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
 enum Shared {
     /// How much of the hole is covered.
     Told(SharedMouth),
-    /// Only what stands beside the hole, and perhaps over it.
-    Over(Vec<Region2>),
-    /// Nothing.
-    Unknown,
+    /// Not how much, only where something may stand over it ([`perhaps_over`]).
+    Untold(Vec<Region2>),
+}
+
+/// The regions of the body's section `above` the face that share area with the outline of `mouth`,
+/// a wall beside it not among them; one that can't be told apart from it counts.
+fn standing_over(mouth: &Mouth, above: &[Region2], tol: f64) -> Result<Vec<Region2>> {
+    // (not the lid's outline: that reaches past the hole)
+    let over = turned_left(&mouth.outline)?;
+    Ok(above
+        .iter()
+        .filter(|r| regions_overlap(r, &over, SAME_SIDE * tol) != Some(false))
+        .cloned()
+        .collect())
+}
+
+/// Where something may stand over the hole of `mouth`: what does so just `above` the face, or the whole
+/// outline where that is not read, or where a part of the outline is the face itself.
+fn perhaps_over(mouth: &Mouth, above: Option<&[Region2]>, tol: f64) -> Result<Vec<Region2>> {
+    let standing = match above {
+        Some(above) if !mouth.piece_beside => standing_over(mouth, above, tol)?,
+        _ => Vec::new(),
+    };
+    if standing.is_empty() {
+        Ok(vec![turned_left(&mouth.outline)?])
+    } else {
+        Ok(standing)
+    }
 }
 
 /// The hole of `mouth`, whose rim falls away at the first of `sides` and rises at the second, with
@@ -1183,8 +1211,12 @@ fn shared_mouth(
     let c = &mouth.piece;
     let up = c.along.cross(c.across);
     let axis = hole_axis(k, b, c, falls)?;
-    let Some(above) = above else {
-        return Ok(Shared::Unknown);
+    let untold = || Ok(Shared::Untold(perhaps_over(mouth, above, tol)?));
+    let Some(standing) = above
+        .map(|above| standing_over(mouth, above, tol))
+        .transpose()?
+    else {
+        return untold();
     };
     let points = |edges: &[(EdgeId, OrientType)]| -> Result<Vec<Point2>> {
         let mut out = Vec::new();
@@ -1197,15 +1229,7 @@ fn shared_mouth(
         }
         Ok(out)
     };
-    // (not the lid: a wall beside the hole is no part of what stands over it)
-    let over = turned_left(&mouth.outline)?;
     let near = SAME_SIDE * tol;
-    // (one that can't be told apart from the mouth counts as over it)
-    let standing: Vec<Region2> = above
-        .iter()
-        .filter(|r| regions_overlap(r, &over, near) != Some(false))
-        .cloned()
-        .collect();
     let on_foot = |p: &Point2| {
         let mut sides = standing
             .iter()
@@ -1223,21 +1247,20 @@ fn shared_mouth(
         }
         _ => None,
     };
-    Ok(match whole {
-        Some(outer) => Shared::Told(SharedMouth {
-            mouth: Region2 {
-                outer,
-                holes: Vec::new(),
-            },
-            standing,
-            rims: mouth.rim.iter().map(|&(e, _)| e).collect(),
-            falls: points(falls)?,
-            bores: Vec::new(),
-            tol,
-        }),
-        None if standing.is_empty() || mouth.piece_beside => Shared::Unknown,
-        None => Shared::Over(standing),
-    })
+    let Some(outer) = whole else {
+        return untold();
+    };
+    Ok(Shared::Told(SharedMouth {
+        mouth: Region2 {
+            outer,
+            holes: Vec::new(),
+        },
+        standing,
+        rims: mouth.rim.iter().map(|&(e, _)| e).collect(),
+        falls: points(falls)?,
+        bores: Vec::new(),
+        tol,
+    }))
 }
 
 /// Half the longer side of the box round `outline`, a polygon.
