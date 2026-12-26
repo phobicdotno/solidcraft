@@ -16684,6 +16684,9 @@ fn for_feature_filled(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<
                 solidcraft_engine::doc::CoilSection::Triangle => {
                     d.extra.insert("section".into(), json!("triangle"));
                 }
+                solidcraft_engine::doc::CoilSection::TriangleOutward => {
+                    d.extra.insert("section".into(), json!("triangle_outward"));
+                }
                 solidcraft_engine::doc::CoilSection::Circular => {}
             }
             match position {
