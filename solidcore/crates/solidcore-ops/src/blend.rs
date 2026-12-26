@@ -10892,7 +10892,14 @@ fn open_parts(
     );
     match left {
         Ok(mut left) => {
-            left.retain(|r| shared.opens(&solidcore_convert::region2(r)));
+            let opens = left
+                .iter()
+                .map(|r| shared.opens(&solidcore_convert::region2(r)));
+            let Some(opens) = opens.collect::<Option<Vec<bool>>>() else {
+                return Ok(None);
+            };
+            let mut opens = opens.into_iter();
+            left.retain(|_| opens.next() == Some(true));
             Ok((!left.is_empty()).then_some(left))
         }
         Err(e @ (Error::Cancelled | Error::Reentered | Error::OutOfFuel { .. })) => Err(e),
@@ -11022,9 +11029,10 @@ pub fn raised_ordered(
                 raised.bores.extend(parts.iter().cloned());
                 raised.open.extend(parts);
             }
+            // (open over all of it, as before: right where the blend does not reach what stands there)
             None => {
-                raised.unsure.push(record(&hole.mouth));
-                raised.unopened += 1;
+                raised.open.push(record(&hole.mouth));
+                raised.unsure.extend(hole.standing.iter().map(record));
             }
         }
     }

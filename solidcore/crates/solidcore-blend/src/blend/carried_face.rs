@@ -633,8 +633,9 @@ pub struct SharedMouth {
     pub rims: Vec<EdgeId>,
     /// A point of each edge the face falls away at: the hole's own rim.
     falls: Vec<Point2>,
-    /// The middles of the bores that run down there past the face ([`BORE_BELOW`]).
-    bores: Vec<Point2>,
+    /// The holes in the body under it, past the face ([`BORE_BELOW`]), and whether each runs square
+    /// to the face there.
+    bores: Vec<(Region2, bool)>,
     /// How exact the outlines are.
     tol: f64,
 }
@@ -647,19 +648,29 @@ impl SharedMouth {
     }
 
     /// Whether the hole is open over `piece`, a region of `mouth` that nothing stands over: it reaches
-    /// the hole's own rim, or a bore runs down through what stands there. Else it is a pocket in that,
-    /// covered as any other.
+    /// the hole's own rim, or a bore runs down through what stands there, inside the piece or as wide
+    /// as it. Else it is a pocket in that, covered as any other. `None` where a hole under it takes
+    /// only a part of it or runs at an angle: part of its floor is then the face, or it is told
+    /// from neither.
     #[must_use]
-    pub fn opens(&self, piece: &Region2) -> bool {
+    pub fn opens(&self, piece: &Region2) -> Option<bool> {
         let at_rim = |p: &Point2| {
             let mut sides = piece.outer.segs.iter();
             sides.any(|s| on_seg(s, *p, SAME_SIDE * self.tol))
         };
-        self.falls.iter().any(at_rim)
-            || self
-                .bores
-                .iter()
-                .any(|&p| piece.outer.holds(p) == Some(true))
+        if self.falls.iter().any(at_rim) {
+            return Some(true);
+        }
+        for (bore, square) in &self.bores {
+            if regions_overlap(piece, bore, self.tol) == Some(false) {
+                continue;
+            }
+            let inside = piece.outer.holds(middle(&bore.outer)) == Some(true);
+            let mut sides = piece.outer.segs.iter();
+            let under = sides.all(|s| bore.outer.holds(s.point_at(0.5)) == Some(true));
+            return (*square && (inside || under)).then_some(true);
+        }
+        Some(false)
     }
 }
 
@@ -677,6 +688,9 @@ struct Mouth {
     /// The edges among these at which the face falls away and those at which something rises from it,
     /// where it has both ([`SharedMouth`]).
     shared: Option<[Vec<(EdgeId, OrientType)>; 2]>,
+    /// Whether another piece of the face borders it too: nothing falls away or rises there, and a
+    /// part of the outline is then the face itself.
+    piece_beside: bool,
 }
 
 /// How far below the face, as a share of the round's reach, a bore must run to count as one of the
@@ -741,10 +755,18 @@ fn widened(outline: &Loop2, per: usize) -> Loop2 {
 /// The lid that closes the hole of mouth `outline`, a polygon: [`WIDER`] wider than it, so that no
 /// side of the lid lies on the hole's own wall, and turning to the left.
 fn lid(outline: &Loop2) -> Result<Region2> {
-    let outer = widened(outline, 1);
-    let right = outer.signed_area()?.sign() == Some(false);
+    turned_left(&widened(outline, 1))
+}
+
+/// The region inside `outline`, turning to the left.
+fn turned_left(outline: &Loop2) -> Result<Region2> {
+    let right = outline.signed_area()?.sign() == Some(false);
     Ok(Region2 {
-        outer: if right { outer.reversed() } else { outer },
+        outer: if right {
+            outline.reversed()
+        } else {
+            outline.clone()
+        },
         holes: Vec::new(),
     })
 }
@@ -925,9 +947,12 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
             let mut sides = [Vec::new(), Vec::new()];
             // (round another piece of the face, filling a hole in this one, nothing stands or falls)
             let mut piece = true;
+            let mut piece_beside = false;
             for &(e, way) in &rim {
                 let beyond = edge::faces(b, e, None)?;
-                piece = piece && beyond.iter().all(|f| faces.contains(f));
+                let own = beyond.iter().all(|f| faces.contains(f));
+                piece = piece && own;
+                piece_beside = piece_beside || own;
                 let [falls, rises] = &mut sides;
                 let here = match rises_at(k, b, face, c, e, up) {
                     // (past the first edge the face falls at, the loop is a hole's whatever this is)
@@ -953,6 +978,7 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
                     rim,
                     outline,
                     shared: covered.then_some(sides),
+                    piece_beside,
                 });
             }
         }
@@ -1040,28 +1066,35 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
         }
     };
     out.unsure.clear();
-    for (m, over) in mouths.iter().zip(&out.lids) {
+    for m in &mouths {
         let Mouth {
             piece,
             rim,
             outline: mouth,
             shared,
+            ..
         } = m;
         if let Some(sides) = shared {
             match shared_mouth(k, b, m, sides, above.as_deref(), tol)? {
                 Shared::Told(mut told) => {
-                    let inside = deep.iter().filter(|h| square(h)).map(middle);
-                    told.bores = inside.filter(|&p| mouth.holds(p) == Some(true)).collect();
+                    let bore = |h: &Loop2| {
+                        let outer = h.reversed();
+                        (
+                            Region2 {
+                                outer,
+                                holes: Vec::new(),
+                            },
+                            square(h),
+                        )
+                    };
+                    told.bores = deep.iter().map(bore).collect();
                     out.shared.push(told);
                     continue;
                 }
                 // (opened over all of it, which is right where the blend does not reach the boss)
                 Shared::Over(standing) => out.unsure.extend(standing),
-                Shared::Unknown => {
-                    out.unsure.push(over.clone());
-                    out.unopened += 1;
-                    continue;
-                }
+                // (not even that: over the whole outline)
+                Shared::Unknown => out.unsure.push(turned_left(mouth)?),
             }
         }
         let mut under = under_mouths.iter().filter(|h| {
@@ -1150,9 +1183,6 @@ fn shared_mouth(
     let c = &mouth.piece;
     let up = c.along.cross(c.across);
     let axis = hole_axis(k, b, c, falls)?;
-    if axis.is_some_and(|a| a.cross(up).length() > SQUARE) {
-        return Ok(Shared::Unknown);
-    }
     let Some(above) = above else {
         return Ok(Shared::Unknown);
     };
@@ -1167,7 +1197,8 @@ fn shared_mouth(
         }
         Ok(out)
     };
-    let over = lid(&mouth.outline)?;
+    // (not the lid: a wall beside the hole is no part of what stands over it)
+    let over = turned_left(&mouth.outline)?;
     let near = SAME_SIDE * tol;
     // (one that can't be told apart from the mouth counts as over it)
     let standing: Vec<Region2> = above
@@ -1183,7 +1214,13 @@ fn shared_mouth(
         sides.any(|s| on_seg(s, *p, near))
     };
     let whole = match axis {
-        Some(_) if points(rises)?.iter().all(on_foot) => mouth_outline(k, b, c, &mouth.rim, tol)?,
+        Some(a)
+            if !mouth.piece_beside
+                && a.cross(up).length() <= SQUARE
+                && points(rises)?.iter().all(on_foot) =>
+        {
+            mouth_outline(k, b, c, &mouth.rim, tol)?
+        }
         _ => None,
     };
     Ok(match whole {
@@ -1198,7 +1235,7 @@ fn shared_mouth(
             bores: Vec::new(),
             tol,
         }),
-        None if standing.is_empty() => Shared::Unknown,
+        None if standing.is_empty() || mouth.piece_beside => Shared::Unknown,
         None => Shared::Over(standing),
     })
 }
