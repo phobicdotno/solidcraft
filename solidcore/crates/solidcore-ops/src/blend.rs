@@ -11563,16 +11563,17 @@ pub fn raised_ordered(
         let standing: Vec<_> = hole.standing.iter().map(record).collect();
         let parts = match &hole.opening {
             SharedOpening::Told(open) => open.iter().map(record).collect(),
-            SharedOpening::Beside(covered) => match open_parts(covered, &standing)? {
-                Some(parts) => parts,
-                // (open over all of it, as before: right where the blend does not reach what stands
-                // there)
-                None => {
+            SharedOpening::Beside(covered) => {
+                if let Some(parts) = open_parts(covered, &standing)? {
+                    parts
+                } else {
+                    // (open over all of it, as before: right where the blend does not reach what stands
+                    // there)
                     raised.open.push(record(&covered.mouth));
                     raised.unsure.extend(standing);
                     continue;
                 }
-            },
+            }
             SharedOpening::Leaning([x, y], outline) => {
                 let r = |a: Vec3| solidcore_record::Vec3::new(a.x, a.y, a.z);
                 raised.leaning.push(LeaningOpening {
