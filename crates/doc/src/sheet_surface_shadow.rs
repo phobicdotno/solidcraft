@@ -1344,19 +1344,26 @@ fn cycle_to_segs(
             Run::Exact(segs) => segs.clone(),
         })
         .collect();
-    // A wall edge-on to the fibers has both its rims on one line of the flat. Where the wall it
-    // meets ends on the farther rim, their edge leads back over that line to the nearer one, and
-    // the rim out over it again: the outline has no side there (#41391).
-    let count = segs.len();
-    let near = r.tol * scale;
-    let segs = without_doubling_back(segs, closed, near);
     if segs.is_empty() {
         return Err(broken());
     }
-    if segs.len() != count {
-        junctions.retain(|j| segs.iter().any(|s| s.point_at(s.closest_param(*j).clamp(0.0, 1.0)).dist(*j) <= near));
+    // A wall edge-on to the fibers has both its rims on one line of the flat. Where the wall it
+    // meets ends on the farther rim, their edge leads back over that line to the nearer one, and
+    // the rim out over it again: the outline has no side there (#41391).
+    let near = Vec2::new(r.tol, r.tol * scale);
+    let left = without_doubling_back(segs.clone(), closed, near);
+    if left.is_empty() {
+        // Run out and back whole, an open piece bounds nothing; a closed one stays as it is.
+        return Ok(closed.then_some((segs, junctions)));
     }
-    Ok(Some((segs, junctions)))
+    if left.len() != segs.len() {
+        let on = |j: Vec2, s: &Seg2| {
+            let off = s.point_at(s.closest_param(j).clamp(0.0, 1.0)) - j;
+            off.x.abs() <= near.x && off.y.abs() <= near.y
+        };
+        junctions.retain(|j| left.iter().any(|s| on(*j, s)));
+    }
+    Ok(Some((left, junctions)))
 }
 
 /// Orients an open chain of the outline so that the hole lies on its left, as a boundary loop
