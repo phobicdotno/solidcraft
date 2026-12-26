@@ -799,3 +799,354 @@ fn the_opening_over_a_hole_that_leans_a_little_runs_along_its_axis() {
         assert!((after - before).abs() < 1e-3, "{deep} deep: {after} against {before}");
     }
 }
+
+/// `steps` (commands with their parameters) on a new design, and its volume.
+fn built(steps: &[(&str, serde_json::Value)]) -> Result<f64> {
+    let mut s = Session::default();
+    for (id, params) in steps {
+        s.execute(id, params)?;
+    }
+    Ok(volume(&mut s))
+}
+
+/// A cylinder along z: its middle and lower end `at`, `radius`, `height`, on the body `B`.
+fn upright(at: [f64; 3], radius: f64, height: f64, operation: &str) -> (&'static str, serde_json::Value) {
+    ("solid.cylinder", json!({"base": at, "axis": [0, 0, 1], "radius": radius, "height": height, "operation": operation, "targets": ["B"]}))
+}
+
+/// The round of 9 mm at the foot of a wall 6 mm high, over `holes` in the floor (the middle in x and y,
+/// the radius and the lower end of each) that the foot of a `boss` 0.5 mm high covers in part, and the
+/// boss's own bore: the part as made with the round last, and as it should be: the round, the holes less
+/// what the boss covers of them, the boss and its bore.
+fn round_beside_a_boss_over(holes: &[[f64; 4]], boss: [f64; 3], bore: Option<[f64; 4]>) -> (f64, f64) {
+    let bare = [
+        ("solid.box", json!({"corner": [0, -40, -20], "length": 60, "width": 60, "height": 20, "operation": "new", "body_name": "B"})),
+        ("solid.box", json!({"corner": [0, 0, -20], "length": 60, "width": 20, "height": 26, "operation": "join", "targets": ["B"]})),
+    ];
+    let round = ("solid.fillet", json!({"edges": [[2, 0, 0]], "radius": 9}));
+    let [x, y, r] = boss;
+    let stands = upright([x, y, -1.0], r, 1.5, "join");
+    let bored = bore.map(|[x, y, r, from]| upright([x, y, from], r, 80.0, "cut"));
+    let mut made = bare.to_vec();
+    made.extend(holes.iter().map(|&[x, y, r, from]| upright([x, y, from], r, 40.0 - from, "cut")));
+    made.push(stands.clone());
+    made.extend(bored.clone());
+    made.push(round.clone());
+    let mut right = bare.to_vec();
+    right.push(round);
+    for (i, &[x, y, r, from]) in holes.iter().enumerate() {
+        let name = format!("T{i}");
+        right.push((
+            "solid.cylinder",
+            json!({"base": [x, y, from], "axis": [0, 0, 1], "radius": r, "height": 40.0 - from, "operation": "new", "body_name": name}),
+        ));
+        let [x, y, r] = boss;
+        right.push((
+            "solid.cylinder",
+            json!({"base": [x, y, -1], "axis": [0, 0, 1], "radius": r, "height": 80, "operation": "cut", "targets": [name]}),
+        ));
+        right.push(("solid.combine", json!({"target": "B", "tools": [name], "operation": "cut"})));
+    }
+    right.push(stands);
+    right.extend(bored);
+    (built(&made).unwrap(), built(&right).unwrap())
+}
+
+/// #39498: where the foot of a boss covers part of a hole in the floor, the round is open over what is
+/// left of the hole, and not over the boss too.
+#[test]
+fn a_round_over_a_hole_that_a_boss_covers_in_part_is_open_over_the_rest_alone() {
+    let through = [30.0, -3.0, 1.0, -30.0];
+    let boss = [31.0, -3.0, 1.0];
+    for (what, holes, boss, bore) in [
+        ("through", vec![through], boss, None),
+        ("deeper than the boss", vec![[30.0, -3.0, 1.0, -3.0]], boss, None),
+        ("less deep than the boss", vec![[30.0, -3.0, 1.0, -0.5]], boss, None),
+        ("a boss with a bore", vec![through], boss, Some([31.2, -3.0, 0.4, -30.0])),
+        ("two holes", vec![[30.0, -3.0, 0.9, -30.0], [32.4, -3.0, 0.9, -30.0]], [31.2, -3.0, 0.8], None),
+    ] {
+        let (made, right) = round_beside_a_boss_over(&holes, boss, bore);
+        assert!((made - right).abs() < 1e-3, "{what}: {made} against {right}");
+    }
+}
+
+/// The steps of a block with a wall of the outline `section` `length` long, a slot in its floor (its
+/// middle, direction and lower end as `frame`, half its length and width), and a boss with a bore beside it.
+fn slot_beside_a_boss(
+    (section, length): (serde_json::Value, f64),
+    (base, x_dir, y_dir, axis): ([f64; 3], [f64; 3], [f64; 3], [f64; 3]),
+    [half, r]: [f64; 2],
+    boss: [(&'static str, serde_json::Value); 2],
+    round: serde_json::Value,
+) -> Vec<(&'static str, serde_json::Value)> {
+    let end = |way: f64| -> Vec<f64> { base.iter().zip(x_dir).map(|(b, x)| b + way * half * x).collect() };
+    let mut steps = vec![
+        ("sketch.create", json!({"plane": {"origin": [0, 0, 0], "x_dir": [0, 1, 0], "y_dir": [0, 0, 1]}, "name": "S"})),
+        ("sketch.line", json!({"points": section, "closed": true})),
+        ("sketch.finish", json!({})),
+        ("solid.extrude", json!({"sketch": "S", "distance": length, "operation": "new", "body_name": "B"})),
+        ("sketch.create", json!({"plane": {"origin": base, "x_dir": x_dir, "y_dir": y_dir}, "name": "H"})),
+        ("sketch.line", json!({"points": [[-half, -r], [half, -r], [half, r], [-half, r]], "closed": true})),
+        ("sketch.finish", json!({})),
+        ("solid.extrude", json!({"sketch": "H", "distance": 61, "operation": "cut", "targets": ["B"]})),
+    ];
+    for way in [1.0, -1.0] {
+        steps.push(("solid.cylinder", json!({"base": end(way), "axis": axis, "radius": r, "height": 61, "operation": "cut", "targets": ["B"]})));
+    }
+    steps.extend(boss);
+    steps.push(("solid.fillet", round));
+    steps
+}
+
+/// #39498: a slot that a boss with a bore covers in part, 1.158 mm deep. The volume is that of the round
+/// made on the bare block, less the slot beside the boss, with the boss and its bore after it.
+#[test]
+fn a_round_over_a_slot_that_a_boss_covers_in_part_is_built() {
+    let section = json!([
+        [-60, -22],
+        [12.111_201_408_713_383, -22],
+        [12.111_201_408_713_383, 7.556_067_483_721_565],
+        [0, 7.556_067_483_721_565],
+        [0, 0],
+        [-60, 0]
+    ]);
+    let steps = slot_beside_a_boss(
+        (section, 600.0),
+        ([241.416_035_201_442_67, -4.434_843_963_653_379, -1.157_910_744_792_986], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        [1.681_821_523_937_652_8, 0.961_040_870_821_515_9],
+        [
+            upright([241.416_035_201_442_67, -2.320_484_731_543_62, -1.0], 1.239_554_525_908_145, 1.299_290_107_635_080_7, "join"),
+            upright([241.416_035_201_442_67, -2.320_484_731_543_62, -1.512_953_497_458_020_5], 0.924_489_312_510_527_6, 60.0, "cut"),
+        ],
+        json!({"edges": [[18, 0, 0]], "radius": 11.009_736_471_675_662}),
+    );
+    let volume = built(&steps).unwrap();
+    assert!((volume - 1_019_442.618).abs() < 2e-3, "{volume}");
+}
+
+/// #39498: a slot that leans by 0.3 degrees, with a boss over part of it, is not opened too wide (1.15 mm³
+/// too much was missing): the round is right or refused.
+#[test]
+fn a_round_over_a_leaning_slot_that_a_boss_covers_in_part_is_never_wrong() {
+    let section = json!([
+        [-60, -22],
+        [22.920_765_417_449_193, -22],
+        [22.920_765_417_449_193, 5.515_759_562_300_731],
+        [5.647_311_765_723_927, 5.515_759_562_300_731],
+        [0, 0],
+        [-60, 0]
+    ]);
+    let steps = slot_beside_a_boss(
+        (section, 225.0),
+        (
+            [104.290_943_829_770_06, -1.694_735_154_873_305, -0.941_375_590_909_910_6],
+            [0.999_995_564_647_180_5, 1.282_595_258_453_014_5e-5, -0.002_978_342_065_909_908],
+            [0.0, 0.999_990_727_559_119_7, 0.004_306_366_888_964_003],
+            [0.002_978_369_682_666_710_3, -0.004_306_347_788_707_48, 0.999_986_292_247_426_7],
+        ),
+        [0.837_437_792_000_143, 0.478_535_881_142_938_93],
+        [
+            upright([104.910_071_671_889_61, -1.340_079_405_609_258_6, -1.0], 0.651_023_592_690_751_3, 2.091_901_438_694_497_6, "join"),
+            upright([104.910_071_671_889_61, -1.340_079_405_609_258_6, -9.0], 0.309_987_889_061_870_64, 60.0, "cut"),
+        ],
+        json!({"edges": [[6.75, 0, 0]], "radius": 38.412_447_833_899_03}),
+    );
+    if let Ok(volume) = built(&steps) {
+        assert!((volume - 439_840.144).abs() < 1e-2, "{volume}");
+    }
+}
+
+/// #39498: a design saved by 0.73.0 with the round open over the boss too opens with the body it was saved
+/// with and says that it came out differently.
+#[test]
+fn a_round_0_73_0_left_open_over_a_boss_beside_a_hole_says_so_when_opened() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/fillet-open-over-a-boss-beside-a-hole-0.73.0.sc");
+    let (open, right) = (79_957.532, 79_961.907_9);
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    assert!((volume(&mut s) - open).abs() < 1e-3, "as saved: {}", volume(&mut s));
+    let said = s.settle_recheck(true).join(" ");
+    assert!(said.contains("came out differently"), "{said}");
+    run(&mut s, "edit.undo", json!({}));
+    assert!((volume(&mut s) - right).abs() < 1e-3, "{}", volume(&mut s));
+}
+
+/// A block with a wall across its 60, `high` over the floor, and holes and low bosses on the floor before
+/// it. Each is a circle as x, y and radius; a hole also has its depth, and a boss its height and how
+/// far down into the floor it goes.
+struct CoveredHoles<'a> {
+    high: f64,
+    holes: &'a [[f64; 4]],
+    bosses: &'a [[f64; 5]],
+}
+
+impl CoveredHoles<'_> {
+    const ROUND: f64 = 9.0;
+
+    /// The part without the round.
+    fn part(&self) -> Session {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, -40, -20], "length": 60, "width": 60, "height": 20, "body_name": "B"}));
+        let wall = json!({"corner": [0, 0, -20], "length": 60, "width": 20, "height": 20.0 + self.high, "operation": "join", "targets": ["B"]});
+        run(&mut s, "solid.box", wall);
+        for &[x, y, radius, deep] in self.holes {
+            let hole =
+                json!({"base": [x, y, -deep], "axis": [0, 0, 1], "radius": radius, "height": deep + 40.0, "operation": "cut", "targets": ["B"]});
+            run(&mut s, "solid.cylinder", hole);
+        }
+        for &[x, y, radius, high, deep] in self.bosses {
+            let boss =
+                json!({"base": [x, y, -deep], "axis": [0, 0, 1], "radius": radius, "height": high + deep, "operation": "join", "targets": ["B"]});
+            run(&mut s, "solid.cylinder", boss);
+        }
+        s
+    }
+
+    /// What the round adds, by hand, in strips along the wall. Its circle touches the floor and the
+    /// wall, or the wall's top edge where the wall is lower than the round. A strip `y` before the wall
+    /// is as high as the circle there, over the block's 60 less what of the holes no boss covers, and
+    /// less the bosses up to their tops. No two bosses meet.
+    fn added(&self) -> f64 {
+        let r = Self::ROUND;
+        let past = (r - self.high).max(0.0);
+        let contact = (r * r - past * past).sqrt();
+        let across = |[x, y0, radius]: [f64; 3], y: f64| {
+            let half = radius * radius - (y - y0) * (y - y0);
+            (half > 0.0).then(|| [x - half.sqrt(), x + half.sqrt()])
+        };
+        let strips = 400_000_u32;
+        let wide = contact / f64::from(strips);
+        (0..strips)
+            .map(|i| {
+                let y = -wide * (f64::from(i) + 0.5);
+                let high = r - (r * r - (contact + y) * (contact + y)).sqrt();
+                let bosses: Vec<([f64; 2], f64)> =
+                    self.bosses.iter().filter_map(|&[x, y0, radius, top, _]| Some((across([x, y0, radius], y)?, top))).collect();
+                let holes = self.holes.iter().filter_map(|&[x, y0, radius, _]| across([x, y0, radius], y));
+                let open: f64 = holes
+                    .map(|[a, b]| {
+                        let covered: f64 = bosses.iter().map(|([c, d], _)| (d.min(b) - c.max(a)).max(0.0)).sum();
+                        b - a - covered
+                    })
+                    .sum();
+                let under: f64 = bosses.iter().map(|([c, d], top)| (d - c) * top.min(high)).sum();
+                wide * (high * (60.0 - open) - under)
+            })
+            .sum()
+    }
+}
+
+/// The holes and the bosses of [`a_round_over_a_hole_partly_under_a_boss_is_whole_over_the_boss`].
+type Covered<'a> = (&'a str, f64, &'a [[f64; 4]], &'a [[f64; 5]]);
+
+/// #41489: a round over a hole that a low boss covers in part is open over what is left of the hole and
+/// whole over the boss, wherever the boss's foot is, whatever the hole's depth and beside a wall higher than
+/// the round too. It was open over the boss (4.376 and 5.736 mm³ too little in the first two), and
+/// a hole less deep than the boss is high was filled (3.6 mm³ too much).
+#[test]
+fn a_round_over_a_hole_partly_under_a_boss_is_whole_over_the_boss() {
+    let hole = [30.0, -3.0, 1.0, 30.0];
+    let sunk = [31.0, -3.0, 1.0, 0.5, 1.0];
+    let on_floor = [31.0, -3.0, 1.0, 0.5, 0.0];
+    let shallow = |deep: f64| [30.0, -3.0, 1.0, deep];
+    let cases: [Covered; 13] = [
+        ("a boss on the floor's plane", 6.0, &[hole], &[on_floor]),
+        ("a high wall", 30.0, &[hole], &[sunk]),
+        ("a high wall, on the floor's plane", 30.0, &[hole], &[on_floor]),
+        ("a boss in the floor", 6.0, &[hole], &[sunk]),
+        ("the hole alone", 30.0, &[hole], &[]),
+        ("the boss alone", 30.0, &[], &[sunk]),
+        ("two bosses", 6.0, &[hole], &[[31.2, -3.0, 1.0, 0.5, 0.0], [28.9, -3.2, 0.9, 0.3, 2.0]]),
+        ("two holes", 30.0, &[hole, [33.0, -2.8, 0.8, 30.0]], &[[31.6, -3.0, 1.0, 0.4, 0.0]]),
+        ("a second hole in the notch", 6.0, &[hole, [30.8, -2.15, 0.15, 30.0]], &[[31.6, -3.0, 1.0, 0.5, 0.0]]),
+        ("0.3 deep", 6.0, &[shallow(0.3)], &[sunk]),
+        ("0.05 deep", 6.0, &[shallow(0.05)], &[sunk]),
+        ("0.0005 deep", 6.0, &[shallow(0.0005)], &[sunk]),
+        ("0.05 deep, a high wall", 30.0, &[shallow(0.05)], &[on_floor]),
+    ];
+    for (what, high, holes, bosses) in cases {
+        let part = CoveredHoles { high, holes, bosses };
+        let mut s = part.part();
+        let before = volume(&mut s);
+        run(&mut s, "solid.fillet", json!({"edges": [[2, 0, 0]], "radius": CoveredHoles::ROUND}));
+        let added = volume(&mut s) - before;
+        assert!((added - part.added()).abs() < 1e-4, "{what}: {added} against {}", part.added());
+    }
+}
+
+/// #41489 with a chamfered mouth: the round is open straight out of the mouth, 1.3 in radius, less the
+/// boss. By the issue's order (the round, then the hole less the boss, then the boss) 79957.140.
+#[test]
+fn a_round_over_a_chamfered_hole_partly_under_a_boss_is_open_to_its_mouth() {
+    let mut s = CoveredHoles { high: 6.0, holes: &[[30.0, -3.0, 1.0, 30.0]], bosses: &[] }.part();
+    let mouth =
+        json!({"base": [30, -3, -0.3], "axis": [0, 0, 1], "radius": 1, "top_radius": 1.3, "height": 0.3, "operation": "cut", "targets": ["B"]});
+    run(&mut s, "solid.cone", mouth);
+    let boss = json!({"base": [31.3, -3, -1], "axis": [0, 0, 1], "radius": 1, "height": 1.5, "operation": "join", "targets": ["B"]});
+    run(&mut s, "solid.cylinder", boss);
+    run(&mut s, "solid.fillet", json!({"edges": [[2, 0, 0]], "radius": 9}));
+    let got = volume(&mut s);
+    assert!((got - 79_957.140).abs() < 1e-3, "{got}");
+}
+
+/// #41489: a hole that leans by 0.3 degrees, a boss over part of it. The opening runs along the hole and
+/// leaves the boss covered, as in the issue's order: 170715.418, where it was 16.301 mm³ too little.
+#[test]
+fn a_round_over_a_leaning_hole_partly_under_a_boss_is_open_along_it() {
+    let mut s = Session::default();
+    run(&mut s, "sketch.create", json!({"plane": {"origin": [0, 0, 0], "x_dir": [0, 1, 0], "y_dir": [0, 0, 1]}, "name": "S"}));
+    let wall = 7.946_991_962_942_505;
+    let outline = [[-60.0, -22.0], [12.0, -22.0], [12.0, wall], [0.0, wall], [0.0, 0.0], [-60.0, 0.0]];
+    run(&mut s, "sketch.line", json!({"points": outline, "closed": true}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"sketch": "S", "distance": 100, "operation": "new", "body_name": "B"}));
+    let hole = json!({
+        "base": [47.538_159_187_726_48, -2.429_654_861_023_742_7, -29.999_588_767_422_804],
+        "axis": [0.004_910_277_227_635_975, -0.001_817_826_942_173_970_6, 0.999_986_292_247_426_7],
+        "radius": 1.028_174_287_751_056_2, "height": 90, "operation": "cut", "targets": ["B"]
+    });
+    run(&mut s, "solid.cylinder", hole);
+    let boss = json!({
+        "base": [46.926_188_378_885_94, -2.273_718_127_157_422, -1], "axis": [0, 0, 1],
+        "radius": 1.144_730_047_167_131_8, "height": 1.646_408_971_135_122_6, "operation": "join", "targets": ["B"]
+    });
+    run(&mut s, "solid.cylinder", boss);
+    run(&mut s, "solid.fillet", json!({"edges": [[3, 0, 0]], "radius": 14.079_749_668_438_7}));
+    let got = volume(&mut s);
+    assert!((got - 170_715.418).abs() < 1e-3, "{got}");
+}
+
+/// #41489 where it can't be told how much of the hole the boss covers, since it narrows from its foot on:
+/// where the round reaches the hole alone, it is open over the hole, as without the boss; where it reaches
+/// the boss, it is refused.
+#[test]
+fn a_round_over_a_hole_beside_a_boss_that_narrows_is_right_or_refused() {
+    for (hole, boss, built) in [([30.0, -8.2, 1.0, 30.0], [30.0, -9.6, 0.0], true), ([30.0, -3.0, 1.0, 30.0], [31.0, -3.0, 0.0], false)] {
+        let part = CoveredHoles { high: 6.0, holes: &[hole], bosses: &[] };
+        let mut s = part.part();
+        let cone = json!({"base": boss, "axis": [0, 0, 1], "radius": 1.0, "top_radius": 0.6, "height": 0.5, "operation": "join", "targets": ["B"]});
+        run(&mut s, "solid.cone", cone);
+        let before = volume(&mut s);
+        let made = s.execute("solid.fillet", &json!({"edges": [[2, 0, 0]], "radius": CoveredHoles::ROUND}));
+        assert_eq!(made.is_ok(), built, "{hole:?}: {made:?}");
+        if built {
+            let added = volume(&mut s) - before;
+            assert!((added - part.added()).abs() < 1e-4, "{added} against {}", part.added());
+        }
+    }
+}
+
+/// A round of 9 beside a wall 30 high, over a hole that a boss partly covers, saved by SolidCraft 0.73.0
+/// (`solidcraft-cli run --save`), open over the boss too. Opened, it is shown as saved, and the rebuild says
+/// it came out differently and keeps the saved one. Undo shows the rebuild.
+#[test]
+fn a_round_0_73_0_left_open_over_a_boss_beside_a_high_wall_says_so_when_opened() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/fillet-open-over-a-boss-high-wall-0.73.0.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    assert!((volume(&mut s) - 108_971.161).abs() < 1e-3, "as saved: {}", volume(&mut s));
+    let said = s.settle_recheck(true).join(" ");
+    assert!(said.contains("came out differently"), "{said}");
+    run(&mut s, "edit.undo", json!({}));
+    assert!((volume(&mut s) - 108_976.897).abs() < 1e-3, "{}", volume(&mut s));
+}
