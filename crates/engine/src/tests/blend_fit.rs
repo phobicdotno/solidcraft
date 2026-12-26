@@ -4467,3 +4467,274 @@ fn a_rods_round_saved_by_0_72_0_as_a_conic_opens_the_same() {
     assert!((rebuilt - want).abs() < 1e-3, "{rebuilt} for {want}");
     assert!(body(&s).is_manifold_solid().unwrap());
 }
+
+/// The volume of the rod of [`blended_rod`], 25 by 90 with a straight wall, whose sketch plane is
+/// `tilt` off square to its axis, its rim blended by 1 mm with `command`: the sketch's rectangle turned
+/// by `tilt` about its corner on the axis, less the rim's square corner (a half of a square for a
+/// chamfer, a square less a quarter of a circle for a round), each its area times the way of its
+/// centroid round the axis (Pappus). The rectangle's sliver past the axis, 90 `tilt` wide, counts for
+/// less than 1e-6 mm³.
+fn tilted_rod_volume(tilt: f64, command: &str) -> f64 {
+    let (sin, cos) = (tilt.det_atan().det_sin(), tilt.det_atan().det_cos());
+    let swept = |area: f64, out: f64, up: f64| 2.0 * PI * area * (out * cos - up * sin);
+    // the corner's area, and how far its centroid lies in from its two sides
+    let (area, inside) = if command == "solid.fillet" { (1.0 - PI / 4.0, (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI)) } else { (0.5, 1.0 / 3.0) };
+    swept(25.0 * 90.0, 12.5, 45.0) - swept(area, 25.0 - inside, 90.0 - inside)
+}
+
+/// #39425: the same rod with its sketch plane 1e-7 to 1e-6 off square, as directions rounded to 6
+/// decimals are. Up to 4e-7 its ends were planes that leant as the sketch does, and the round between
+/// one and the wall was a conic that chance decided whether it could be certified; above, an end is a
+/// cone nearly flat, on which a round's two feet came out at distances from its centre 4e-9 apart, more
+/// than an arc's radii may. All of these tilts but the last were refused for one or both blends.
+#[test]
+fn a_rods_rim_is_blended_where_its_sketch_plane_leans_up_to_a_millionth() {
+    let mut wrong = Vec::new();
+    for tilt in [
+        2e-7,
+        2.1544346900318838e-7,
+        2.3713737056616548e-7,
+        2.4e-7,
+        3.4807005884284105e-7,
+        3.7e-7,
+        4.5e-7,
+        4.6415888336127784e-7,
+        5e-7,
+        7e-7,
+        8.254041852680183e-7,
+        9.085175756516868e-7,
+        1e-6,
+    ] {
+        for command in ["solid.fillet", "solid.chamfer"] {
+            let want = tilted_rod_volume(tilt, command);
+            // an end made a plane lies within the tolerance, 1e-5, of the one the sketch sweeps
+            let within = PI * 25.0 * 25.0 * 1e-5;
+            match blended_rod([25.0, 90.0], 0.0, [0.6, 0.8], tilt, command) {
+                Ok(v) if (v - want).abs() <= within => {}
+                got => wrong.push(format!("{command}, tilt {tilt:e}: {got:?} for {want}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// #39425: `rod-leaning-end-round-reduced-0.72.0.sc` was saved by the SolidCraft 0.72.0 release CLI
+/// (`file.save`, without a preview): that rod with its sketch plane 4.5e-7 off square, its rim rounded 1
+/// with the option to reduce a radius that does not fit. 0.72.0 refused 1 and reduced it to 0.536:
+/// 176704.6623 mm³. This build rounds it 1, but the saved round keeps its size until it is given
+/// another.
+#[test]
+fn a_leaning_rods_reduced_round_saved_by_0_72_0_keeps_its_size() {
+    let now = blended_rod([25.0, 90.0], 0.0, [0.6, 0.8], 4.5e-7, "solid.fillet").unwrap();
+    let want = tilted_rod_volume(4.5e-7, "solid.fillet");
+    assert!((now - want).abs() < 1e-2, "at the full radius: {now} for {want}");
+    stays_as_saved_until_its_size_changes("rod-leaning-end-round-reduced-0.72.0.sc", "Rim", 0.536, 176_704.662_255_536_62, now);
+}
+
+/// #39425: a flat end drawn as several lines in a row, in a sketch whose plane leans by up to 3.9e-7,
+/// is one face, as in 0.72.0: its pieces sweep one plane. Each level with its own outer end, they would
+/// be planes up to 8e-6 apart, which don't merge. A 25 by 90 rod and the same with a 10 mm bore.
+#[test]
+fn a_flat_end_drawn_in_pieces_is_one_face_where_the_sketch_plane_leans() {
+    for tilt in [0.0, 1e-9, 2e-7, 3.9e-7_f64] {
+        for (inner, breaks, faces) in [(0.0, &[10.0][..], 3), (0.0, &[20.0, 10.0, 5.0][..], 3), (10.0, &[18.0][..], 4)] {
+            let mut points = vec![[inner, 0.0], [25.0, 0.0], [25.0, 90.0]];
+            points.extend(breaks.iter().map(|r| [*r, 90.0]));
+            points.extend([[inner, 90.0], [inner, 0.0]]);
+            let mut s = Session::default();
+            let plane = json!({"origin": [0, 0, 0], "x_dir": [1.0, 0.0, -tilt], "y_dir": [tilt, 0.0, 1.0]});
+            run(&mut s, "sketch.create", json!({"plane": plane, "name": "S"}));
+            run(&mut s, "sketch.line", json!({"points": points}));
+            run(&mut s, "sketch.finish", json!({}));
+            run(&mut s, "solid.revolve", json!({"sketch": "S", "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "angle": "360 deg"}));
+            let made = s.model.state().bodies[0].body.face_count();
+            assert_eq!(made, faces, "tilt {tilt:e}, bore {inner}, broken at {breaks:?}");
+            let want = PI * (625.0 - inner * inner) * 90.0;
+            assert!((volume(&mut s) - want).abs() < 0.5, "tilt {tilt:e}, bore {inner}: {}", volume(&mut s));
+        }
+    }
+}
+
+/// A disc 30 in radius and 10 high at its rim, its top `dip` lower in the middle, turned by `angle`: its
+/// volume, or the refusal.
+fn dipped_disc(dip: f64, angle: f64) -> Result<f64, String> {
+    let mut s = Session::default();
+    run(&mut s, "sketch.create", json!({"name": "S", "plane": "XZ"}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [30, 0], [30, 10], [0, 10.0 - dip]], "closed": true}));
+    let params = json!({"sketch": "S", "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "angle": format!("{angle} deg"), "name": "Disc"});
+    s.execute("solid.revolve", &params).map_err(|e| e.to_string())?;
+    Ok(volume(&mut s))
+}
+
+/// #40641: a whole turn of a profile whose top dips by 0.00001 to 0.0001 mm in the middle sweeps a cone
+/// nearly flat. Its angle, kept in radians and read back, could come out past its apex by a rounding,
+/// and the check refused the disc: with a dip of 0.000012 but not of 0.000011 or 0.000014. #40642: a
+/// part turn refused every such dip up to about 0.00005, taking the line as square to the axis. All
+/// are the cylinder less the cone of the dip.
+#[test]
+fn a_disc_that_dips_a_hair_in_the_middle_is_revolved() {
+    let mut wrong = Vec::new();
+    for dip in [1.1e-5, 1.2e-5, 1.3e-5, 1.4e-5, 1.6e-5, 1.9e-5, 2e-5, 3e-5, 5e-5, 6e-5, 1e-4, 0.1] {
+        for angle in [360.0, 359.0, 180.0, 90.0] {
+            let want = PI * 900.0 * (10.0 - dip / 3.0) * angle / 360.0;
+            match dipped_disc(dip, angle) {
+                Ok(v) if (v - want).abs() <= 1e-6 * angle / 360.0 => {}
+                got => wrong.push(format!("dip {dip:e}, {angle}°: {got:?} for {want}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// #40641: the same at the ends of the rod of #39425, whose sketch plane leans; 0.72.0 refuses the
+/// Revolve at each of these tilts.
+#[test]
+fn a_leaning_rods_flat_cone_ends_pass_the_check() {
+    for tilt in [4.216965034285822e-7, 6.19e-7, 9.5e-7] {
+        for command in ["solid.fillet", "solid.chamfer"] {
+            let want = tilted_rod_volume(tilt, command);
+            let got = blended_rod([25.0, 90.0], 0.0, [0.6, 0.8], tilt, command);
+            assert!(got.as_ref().is_ok_and(|v| (v - want).abs() < 1e-2), "{command}, tilt {tilt:e}: {got:?} for {want}");
+        }
+    }
+}
+
+/// #40642: that disc's top drawn as two lines in a row, turned by a quarter. Pieces that each rise by
+/// more than the tolerance sweep one cone, as steeper ones do in 0.72.0 (five faces: bottom, wall, top
+/// and the two cut faces); a short inner piece that rises by less sweeps a plane beside the cone, no
+/// more than the tolerance off it. All but the dip of 8e-5 were refused.
+#[test]
+fn a_dipped_top_drawn_in_pieces_is_revolved_by_a_part_turn() {
+    for (at, dip, faces, within) in [
+        (15.0, 2.2e-5, Some(5), 1e-6),
+        (15.0, 3e-5, Some(5), 1e-6),
+        (15.0, 5e-5, Some(5), 1e-6),
+        (15.0, 8e-5, Some(5), 1e-6),
+        (5.0, 3e-5, None, 1e-2),
+    ] {
+        let mut s = Session::default();
+        run(&mut s, "sketch.create", json!({"name": "S", "plane": "XZ"}));
+        let points = json!([[0, 0], [30, 0], [30, 10], [at, 10.0 - dip * (30.0 - at) / 30.0], [0, 10.0 - dip]]);
+        run(&mut s, "sketch.line", json!({"points": points, "closed": true}));
+        run(&mut s, "solid.revolve", json!({"sketch": "S", "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "angle": "90 deg"}));
+        if let Some(faces) = faces {
+            assert_eq!(s.model.state().bodies[0].body.face_count(), faces, "broken at {at}, dip {dip:e}");
+        }
+        let (got, want) = (volume(&mut s), PI * 900.0 * (10.0 - dip / 3.0) / 4.0);
+        assert!((got - want).abs() <= within, "broken at {at}, dip {dip:e}: {got} for {want}");
+    }
+}
+/// #39297: one rim of an off-centre bore through a ball, chamfered beside the ball's pole. 0.71.0
+/// refused 5.622 after minutes, and 0.70.0 already 5.3: the chamfer's end was looked for from a
+/// section at the bore's other rim and found there. The volumes are integrated apart from the
+/// kernel, from the ball of radius `d tan(a / 2)` that touches both faces at each angle about the
+/// bore, `a` the angle between them at its contacts; how is written at the kernel's own test,
+/// `a_chamfer_on_a_bored_ball_ends_on_its_own_rim`.
+#[test]
+fn a_chamfer_on_a_bored_ball_builds_beside_the_pole() {
+    for (size, want) in [(5.622034728324515, 158934.1323), (5.3, 159042.2553)] {
+        let mut s = Session::default();
+        run(&mut s, "solid.sphere", json!({"center": [0, 0, 0], "radius": 34.638, "operation": "new", "body_name": "P"}));
+        let bore =
+            json!({"base": [16.3529, 0, -69.276], "radius": 8.7103, "height": 138.552, "axis": [0, 0, 1], "operation": "cut", "targets": ["P"]});
+        run(&mut s, "solid.cylinder", bore);
+        run(&mut s, "solid.chamfer", json!({"body": "P", "edges": [[16.3529, 8.7103, 29.266096075493223]], "distance": size}));
+        let got = volume(&mut s);
+        assert!((got - want).abs() < 0.01, "chamfer {size}: {got} against {want}");
+    }
+}
+
+/// #39942 review: chamfers on bored balls that `main` builds right. The section across the seam lies at
+/// the bore's other rim there. Taken, the first and the last were refused after up to minutes, and the
+/// second was built 131 mm³ too small, with no message: at these sizes only, so each is tried a little
+/// under and over it too. The volumes are integrated as at
+/// [`a_chamfer_on_a_bored_ball_builds_beside_the_pole`].
+#[test]
+fn a_chamfer_on_a_bored_ball_ends_on_its_own_rim_at_every_size() {
+    // the ball's radius, the bore's x and radius, and each size with its volume
+    let parts: [([f64; 3], &[(f64, f64)]); 3] = [
+        (
+            [8.574256245453345, 3.739809793783272, 4.014762060125784],
+            &[(3.388016, 1811.224706), (3.4928, 1804.586986), (3.4998, 1804.136779), (3.597584, 1797.755926)],
+        ),
+        (
+            [27.37907442371026, 8.311437513749558, 10.09402519650381],
+            &[(9.0009, 67694.443309), (9.091822944528943, 67651.854902), (9.1827, 67608.981514)],
+        ),
+        ([37.22331151124677, 12.003352628798746, 14.755484926050592], &[(15.101306078584786, 161586.939092)]),
+    ];
+    for ([ball, x, bore], sizes) in parts {
+        for &(size, want) in sizes {
+            let mut s = Session::default();
+            run(&mut s, "solid.sphere", json!({"center": [0, 0, 0], "radius": ball, "operation": "new", "body_name": "P"}));
+            let tool =
+                json!({"base": [x, 0, -2.0 * ball], "radius": bore, "height": 4.0 * ball, "axis": [0, 0, 1], "operation": "cut", "targets": ["P"]});
+            run(&mut s, "solid.cylinder", tool);
+            let top = (ball * ball - x * x - bore * bore).sqrt();
+            run(&mut s, "solid.chamfer", json!({"body": "P", "edges": [[x, bore, top]], "distance": size}));
+            let got = volume(&mut s);
+            assert!((got - want).abs() < 1e-3, "ball {ball}, chamfer {size}: {got} against {want}");
+        }
+    }
+}
+
+/// #39297's cause on another part: a round along the edge between a cylinder and a leaning flat. The
+/// section at the edge's end touches the cylinder just past its seam, and the round was refused as
+/// larger than the faces allow. The volume is integrated apart from the kernel: at each height the
+/// ball of radius 3 that touches the wall and the flat from inside, and the corner outside its arc.
+#[test]
+fn a_round_between_a_cylinder_and_a_leaning_flat_builds_beside_the_seam() {
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"base": [0, 0, 0], "radius": 18, "height": 35, "axis": [0, 0, 1], "operation": "new", "body_name": "P"}));
+    let flat = json!({"base": [0, -5, 0], "radius": 120, "height": 120, "axis": [0, -1, 0.4], "operation": "cut", "targets": ["P"]});
+    run(&mut s, "solid.cylinder", flat);
+    run(&mut s, "solid.fillet", json!({"body": "P", "edges": [[17.9991, 0.18, 12.95]], "radius": 3}));
+    let got = volume(&mut s);
+    assert!((got - 15214.3059).abs() < 0.01, "{got}");
+}
+
+/// #40552: `round-beside-a-dimple-0.72.0.sc` is a strip 40 x 30 x 12 with a dimple of a ball of 2 in its
+/// end and a long top edge asked for a round of 200 with fit reduce. SolidCraft 0.71.0 saved it, and
+/// 0.72.0 opened it and saved it again: the design holds the round's 68.8 mm with the areas and centres of
+/// the faces near it as 0.72.0 measured them. The dimple's is 1.3e-5 mm² off its ball's zone,
+/// over the trim fitted to its rim, and is closed onto the rim now: ten times more than two
+/// measures of one face may differ. Its round is still found: given 2 in place of the 68.8, so that
+/// what this version would build does not matter, the strip is rounded 2.
+///
+/// Nothing was widened for that. A dimple 1e-6 mm larger, whose area differs by as little
+/// (2e-5 mm²), is another shape: the round is worked out anew.
+#[test]
+fn a_round_saved_by_0_72_0_beside_a_dimple_is_found_again() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/round-beside-a-dimple-0.72.0.sc");
+    let mut doc = solidcraft_io::read_design(&std::fs::read(path).unwrap()).unwrap();
+    for f in &mut doc.features {
+        if let solidcraft_doc::FeatureKind::Fillet { saved_radii, .. } = &mut f.kind {
+            assert_eq!(saved_radii.len(), 1, "what the file holds");
+            for edge in saved_radii.iter_mut().flat_map(|saved| &mut saved.edges) {
+                assert_eq!(edge.radius, 68.8);
+                edge.radius = 2.0;
+            }
+        }
+    }
+    let mut s = Session::new(doc);
+    assert_eq!(radii(&s, "Top round"), Some(vec![2.0]), "{}", warning(&s, "Top round"));
+    // the ball's cap, 1.3 high: pi h^2 (3 r - h) / 3
+    let cap = PI * 1.3 * 1.3 * (6.0 - 1.3) / 3.0;
+    let want = 14_400.0 - cap - (1.0 - PI / 4.0) * 4.0 * 40.0;
+    assert!((volume(&mut s) - want).abs() < 1e-6, "{} for {want}", volume(&mut s));
+    // the number that changed: a zone of the ball is 2 pi r h
+    let zone = 4.0 * PI * 1.3;
+    let (dimple, over_trims) = {
+        let state = s.model.state();
+        let body = &state.bodies[0].body;
+        (0..body.face_count())
+            .filter_map(|f| Some((body.face_centroid(f).unwrap()?.0, body.face_centroid_over_trims(f).unwrap()?.0)))
+            .find(|(area, _)| (area - zone).abs() < 1e-3)
+            .unwrap()
+    };
+    assert!((dimple - zone).abs() < 1e-8 && (over_trims - dimple).abs() > 5e-6, "{dimple}, {over_trims} over the trims, for {zone}");
+
+    run(&mut s, "timeline.edit", json!({"feature": "Dimple", "set": {"radius": "2.000001"}}));
+    let found = radii(&s, "Top round");
+    assert!(found.as_ref().is_none_or(|r| r.iter().all(|r| *r > 3.0)), "{found:?}");
+}

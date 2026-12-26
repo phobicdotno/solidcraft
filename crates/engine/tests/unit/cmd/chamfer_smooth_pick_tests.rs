@@ -190,3 +190,262 @@ fn a_chamfer_at_a_post_seam_saved_by_0_67_1_says_it_came_out_differently() {
     let (rebuilt_vol, rebuilt_faces) = measure(&mut opened);
     assert!((rebuilt_vol - 16230.653924441).abs() < 1e-3 && rebuilt_faces == 11, "rebuilt: {rebuilt_vol} ({rebuilt_faces} faces)");
 }
+
+/// The bar of #36264 at scale `s`, as its script builds it: a `50 × 20 × 10` box from
+/// `(-25, -10, 0)` and R10 cylinders 10 high at `(±25, 0, 0)` joined in one Combine, then a R10
+/// post 20 high at `(25, 0, 0)` turned `turn` degrees about its own axis with Move and joined in a
+/// second Combine; `op` with `params` on the two top rims, the left end arc and the post's foot,
+/// `tangent_chain: false` unless `chain`. The volume and the face count, or the refusal.
+fn post_joined_second(s: f64, turn: f64, op: &str, params: Value, chain: bool) -> Result<(f64, u64), String> {
+    post_joined_second_picked(s, turn, op, params, chain, &[[0.0, -10.0, 10.0], [0.0, 10.0, 10.0], [-35.0, 0.0, 10.0], [15.0, 0.0, 10.0]])
+}
+
+/// [`post_joined_second`] on the edges through `picks`, points at scale 1.
+fn post_joined_second_picked(s: f64, turn: f64, op: &str, params: Value, chain: bool, picks: &[[f64; 3]]) -> Result<(f64, u64), String> {
+    let mut x = crate::session();
+    run(
+        &mut x,
+        "solid.box",
+        json!({"corner": [-25.0 * s, -10.0 * s, 0], "length": 50.0 * s, "width": 20.0 * s, "height": 10.0 * s, "body_name": "Part"}),
+    );
+    run(&mut x, "solid.cylinder", json!({"base": [-25.0 * s, 0, 0], "radius": 10.0 * s, "height": 10.0 * s, "body_name": "CL"}));
+    run(&mut x, "solid.cylinder", json!({"base": [25.0 * s, 0, 0], "radius": 10.0 * s, "height": 10.0 * s, "body_name": "CR"}));
+    run(&mut x, "solid.combine", json!({"target": "Part", "tools": ["CL", "CR"]}));
+    run(&mut x, "solid.cylinder", json!({"base": [25.0 * s, 0, 0], "radius": 10.0 * s, "height": 20.0 * s, "body_name": "Post"}));
+    if turn != 0.0 {
+        run(&mut x, "solid.move", json!({"bodies": ["Post"], "axis": [0, 0, 1], "origin": [25.0 * s, 0, 0], "angle": turn}));
+    }
+    run(&mut x, "solid.combine", json!({"target": "Part", "tools": ["Post"]}));
+    let mut p = params;
+    p["edges"] = json!(picks.iter().map(|q| q.map(|c| c * s)).collect::<Vec<_>>());
+    p["body"] = json!("Part");
+    if !chain {
+        p["tangent_chain"] = json!(false);
+    }
+    x.execute(op, &p).map_err(|e| e.to_string())?;
+    let m = run(&mut x, "inspect.measure", json!({"bodies": ["Part"]}));
+    let b = &m["bodies"][0];
+    Ok((b["volume_mm3"].as_f64().expect("volume"), b["faces"].as_u64().expect("faces")))
+}
+
+/// #36264: a chamfer or round beside a round post joined in a second Combine does not depend on
+/// where the post's cylinder seam lies. Turned 90 degrees the post's seam (the Cylinder tool's,
+/// at 35.13 degrees, turned to 125.13) ends on the foot inside the corner where the `y = 10` rim
+/// runs tangentially into the foot: the 1 mm chamfer came out at 16234.145561 mm³ with 15 faces,
+/// the 1 × 0.5 chamfer at 16258.666745, the 2 mm chamfer, the rounds and the part at 1/50 were
+/// refused. Each now builds the unturned post's solid; the 1 mm chamfer is #33623's
+/// 16230.653924441 mm³ with 11 faces, with and without its tangent chain.
+#[test]
+fn a_blend_beside_a_post_joined_in_a_second_combine_ignores_its_seam() {
+    let same = |s: f64, op: &str, params: Value, chain: bool| {
+        let unturned = post_joined_second(s, 0.0, op, params.clone(), chain).unwrap_or_else(|e| panic!("{op} {params} at scale {s}, unturned: {e}"));
+        for turn in [90.0, 180.0] {
+            let got = post_joined_second(s, turn, op, params.clone(), chain);
+            assert!(
+                got.as_ref().is_ok_and(|&(v, f)| (v - unturned.0).abs() <= 1e-7 * unturned.0 && f == unturned.1),
+                "{op} {params} at scale {s}, turned {turn}: {got:?}, unturned {unturned:?}"
+            );
+        }
+        unturned
+    };
+    let (v, faces) = same(1.0, "solid.chamfer", json!({"distance": 1}), false);
+    assert!((v - 16230.653924441).abs() < 1e-4 && faces == 11, "{v} ({faces} faces)");
+    let (v, faces) = same(1.0, "solid.chamfer", json!({"distance": 1}), true);
+    assert!((v - 16230.653924441).abs() < 1e-4 && faces == 11, "with its tangent chain: {v} ({faces} faces)");
+    same(1.0, "solid.chamfer", json!({"distance": 1, "distance2": 0.5}), false);
+    same(1.0, "solid.chamfer", json!({"distance": 2}), false);
+    same(1.0, "solid.fillet", json!({"radius": 1}), false);
+    same(1.0, "solid.fillet", json!({"radius": 2}), false);
+    same(1.0 / 50.0, "solid.chamfer", json!({"distance": 0.02}), false);
+}
+
+/// #36264: a chamfer of the post's foot and only one top rim does not depend on the post's seam
+/// either: the bar's 7 faces and one for each edge at every turn. Beside the `y = 10` rim turned
+/// 60 to 80 degrees, and beside the `y = -10` one turned 200 and 220, 0.70.0 refused it; turned 90
+/// or 180 it gave a part with 11 faces, 1.7 mm³ larger at 1 mm.
+#[test]
+fn a_chamfer_of_a_post_foot_and_one_rim_ignores_the_post_seam() {
+    for params in [json!({"distance": 1}), json!({"distance": 2}), json!({"distance": 1, "distance2": 0.5})] {
+        for (y, turns) in [(10.0, [60.0, 70.0, 80.0, 90.0, 180.0]), (-10.0, [150.0, 180.0, 190.0, 200.0, 220.0])] {
+            let build =
+                |turn: f64| post_joined_second_picked(1.0, turn, "solid.chamfer", params.clone(), false, &[[0.0, y, 10.0], [15.0, 0.0, 10.0]]);
+            let unturned = build(0.0).unwrap_or_else(|e| panic!("{params}, rim y = {y}, unturned: {e}"));
+            assert_eq!(unturned.1, 9, "{params}, rim y = {y}, unturned");
+            for turn in turns {
+                let got = build(turn);
+                assert!(
+                    got.as_ref().is_ok_and(|&(v, f)| (v - unturned.0).abs() <= 1e-7 * unturned.0 && f == unturned.1),
+                    "{params}, rim y = {y}, turned {turn}: {got:?}, unturned {unturned:?}"
+                );
+            }
+        }
+    }
+}
+
+/// #36264: a 1 mm fillet of a top rim and the foot of a post as wide as the bar, on its middle at
+/// (10, 0), with the tangent chain: the foot is rounded all the way round, so there is no gap to
+/// turn the post's seam into. 0.70.0 builds it unturned and refuses it turned 30 degrees. Every turn
+/// gives the ball's own volume now, 16260.0481 mm³ worked out apart from the kernel, and nothing
+/// past the bar's side at y = 10; 0.70.0's 16262.293 stood out 0.126 there (#39005).
+#[test]
+fn a_fillet_of_a_post_foot_on_the_middle_of_a_bar_builds_at_every_turn() {
+    for turn in [0.0, 30.0, 60.0, 90.0, 180.0] {
+        let mut x = crate::session();
+        run(&mut x, "solid.box", json!({"corner": [-25, -10, 0], "length": 50, "width": 20, "height": 10, "body_name": "Part"}));
+        run(&mut x, "solid.cylinder", json!({"base": [-25, 0, 0], "radius": 10, "height": 10, "body_name": "CL"}));
+        run(&mut x, "solid.cylinder", json!({"base": [25, 0, 0], "radius": 10, "height": 10, "body_name": "CR"}));
+        run(&mut x, "solid.combine", json!({"target": "Part", "tools": ["CL", "CR"]}));
+        run(&mut x, "solid.cylinder", json!({"base": [10, 0, 0], "radius": 10, "height": 20, "body_name": "Post"}));
+        if turn != 0.0 {
+            run(&mut x, "solid.move", json!({"bodies": ["Post"], "axis": [0, 0, 1], "origin": [10, 0, 0], "angle": turn}));
+        }
+        run(&mut x, "solid.combine", json!({"target": "Part", "tools": ["Post"]}));
+        x.execute("solid.fillet", &json!({"body": "Part", "edges": [[-15, 10, 10], [0, 0, 10]], "radius": 1}))
+            .unwrap_or_else(|e| panic!("turned {turn}: {e}"));
+        let m = run(&mut x, "inspect.measure", json!({"bodies": ["Part"]}));
+        let (v, y) = (m["bodies"][0]["volume_mm3"].as_f64().expect("volume"), m["bodies"][0]["bbox"]["max"][1].as_f64().expect("bbox"));
+        assert!((v - 16260.0481).abs() < 1e-3 && (y - 10.0).abs() < 2e-5, "turned {turn}: {v}, reaches y = {y}");
+    }
+}
+
+/// #36264, not fixed: turned 55 degrees the post's seam ends on its foot 0.13 degrees past the
+/// point where the `y = 10` rim runs tangentially into it, 2.6e-5 mm off that rim, and the second
+/// Combine splits the rim there too, 0.022 mm before the point. Every blend of the four edges is
+/// refused, as 0.69.0 refuses it, with and without the tangent chain. When one builds, move it to
+/// [`a_blend_beside_a_post_joined_in_a_second_combine_ignores_its_seam`].
+#[test]
+fn a_blend_beside_a_post_whose_seam_ends_0_13_degrees_past_the_rim_is_still_refused() {
+    for (op, params) in [
+        ("solid.chamfer", json!({"distance": 1})),
+        ("solid.chamfer", json!({"distance": 1, "distance2": 0.5})),
+        ("solid.chamfer", json!({"distance": 2})),
+        ("solid.fillet", json!({"radius": 1})),
+        ("solid.fillet", json!({"radius": 2})),
+    ] {
+        for chain in [false, true] {
+            let got = post_joined_second(1.0, 55.0, op, params.clone(), chain);
+            assert!(got.is_err(), "{op} {params}, tangent chain {chain}: {got:?}");
+        }
+    }
+}
+
+/// The wedge of #39433 (`examples/regressions/chamfer_along_a_patched_rim.json`) with `command` on
+/// `edges` of its rim: the volume and the number of faces it comes out with.
+fn on_the_patched_rim(s: &mut Session, command: &str, edges: &[[f64; 3]], sizes: &Value) -> (f64, usize) {
+    let mut params = json!({"body": "B10", "edges": edges});
+    for (key, value) in sizes.as_object().unwrap() {
+        params[key] = value.clone();
+    }
+    run(s, command, params);
+    let body = s.model.state().body("B10").unwrap().body.clone();
+    let made = (solidcraft_kernel::measure(&body).unwrap().volume, body.face_count());
+    run(s, "edit.undo", json!({}));
+    made
+}
+
+/// #39433: a chamfer along a tangent chain, flat wall, patched wall, flat wall, over a flat and a
+/// patched floor. Its second foot leaves the patched floor for that floor's extension 1.2e-4 mm
+/// before the end of the patched wall, where the chamfer turns by 2 degrees at 0.45 mm and more
+/// above: too near the end for an edge of its own, so the face was cut short of its end there and
+/// the chamfer refused from 0.4509 mm to under 2 mm.
+///
+/// The volumes: what a chamfer of distance d takes off, over d squared, falls smoothly with d.
+/// SolidCraft 0.72.0 builds 0.2, 0.3, 0.45, 2 and 2.5 mm, which take 22.48165, 22.38788, 22.25713,
+/// 21.37723 and 21.21342 times d squared off the wedge's 32060.93591 mm^3; the volumes between
+/// are the polynomial's through those five.
+#[test]
+fn a_chamfer_along_a_patched_rim_builds_between_the_sizes_that_did() {
+    let mut s = crate::session();
+    s.run_script(&serde_json::from_str(include_str!("../../../../../examples/regressions/chamfer_along_a_patched_rim.json")).unwrap()).unwrap();
+    // The report's pick: one edge, the tangent chain taken with it.
+    let pick = [[199.64, 1.4, -19.0]];
+    for (distance, want, within) in [
+        (0.45, 32056.42884, 1e-4),
+        (0.4509, 32056.41095, 1e-3),
+        (0.47, 32056.02298, 1e-3),
+        (0.6, 32052.96652, 1e-3),
+        (1.0, 32039.0737, 5e-3),
+        (1.5, 32012.358, 2e-2),
+        (2.0, 31975.42701, 1e-4),
+    ] {
+        let (volume, faces) = on_the_patched_rim(&mut s, "solid.chamfer", &pick, &json!({"distance": distance}));
+        assert!((volume - want).abs() < within, "{distance} mm: {volume} for {want}");
+        assert_eq!(faces, 19, "{distance} mm");
+    }
+    // Two distances, and a distance and an angle, refused too: the volumes follow the same way from
+    // 0.2 to 0.7 and 2.4 to 3 times 0.8 x 0.6 mm, and from 0.09 to 0.252 mm at 60 degrees.
+    for (sizes, want) in [(json!({"distance": 0.8, "distance2": 0.6}), 32050.31378), (json!({"distance": 0.36, "angle": 60}), 32055.9318)] {
+        let (volume, faces) = on_the_patched_rim(&mut s, "solid.chamfer", &pick, &sizes);
+        assert!((volume - want).abs() < 1e-3, "{sizes}: {volume} for {want}");
+        assert_eq!(faces, 19, "{sizes}");
+    }
+    // Part of the chain, three edges picked one by one: refused at 0.6 mm too, and built up to
+    // 0.45 mm. Its volume follows from the ones at 0.1 to 0.4 mm the same way.
+    let middle = [[199.63968, 5.49858, -19.0], [202.47505, 20.18541, -16.25163], [203.81821, 34.93566, -13.43503]];
+    let (volume, _) = on_the_patched_rim(&mut s, "solid.chamfer", &middle, &json!({"distance": 0.6, "tangent_chain": false}));
+    assert!((volume - 32054.6603).abs() < 2e-3, "{volume}");
+    // The chain's first three edges, built before, and the fillets on the report's pick, as 0.72.0
+    // makes them.
+    let first = [[199.63968, 1.83286, -19.0], [199.63968, 5.49858, -19.0], [202.47505, 20.18541, -16.25163]];
+    let (volume, _) = on_the_patched_rim(&mut s, "solid.chamfer", &first, &json!({"distance": 0.6, "tangent_chain": false}));
+    assert!((volume - 32054.307917).abs() < 1e-4, "{volume}");
+    for (radius, want) in [(0.5, 32058.492204), (1.0, 32051.341684)] {
+        let (volume, faces) = on_the_patched_rim(&mut s, "solid.fillet", &pick, &json!({"radius": radius}));
+        assert!((volume - want).abs() < 1e-4, "a round of {radius} mm: {volume} for {want}");
+        assert_eq!(faces, 19, "a round of {radius} mm");
+    }
+}
+
+/// #40416: the chamfer of #39433 at 3 mm. Where the flat wall's chamfer runs on into the patched
+/// wall's, the two are one surface, and the edge between them is a line slanting across it. At one
+/// station the surface runs on 5 percent faster, and the line turned by 1.4 degrees there: refused
+/// at 2.97, 3 and 3.1 mm, and at 3.1 mm on three edges of the chain. 2.9 mm built before.
+///
+/// The volumes follow as in #39433's test from sizes SolidCraft 0.72.0 builds: the whole chain
+/// from 2.75, 2.85, 2.95, 3.3, 3.4 and 3.5 mm, its three edges from 2.5 to 3 and 3.2 to 3.6 mm.
+#[test]
+fn a_chamfer_whose_neighbours_meet_across_a_change_of_speed_builds() {
+    let mut s = crate::session();
+    s.run_script(&serde_json::from_str(include_str!("../../../../../examples/regressions/chamfer_along_a_patched_rim.json")).unwrap()).unwrap();
+    let pick = [[199.64, 1.4, -19.0]];
+    for (distance, want, within) in [(2.9, 31883.396573, 1e-4), (2.97, 31874.86103, 1e-3), (3.0, 31871.1418, 1e-3), (3.1, 31858.4792, 2e-3)] {
+        let (volume, faces) = on_the_patched_rim(&mut s, "solid.chamfer", &pick, &json!({"distance": distance}));
+        assert!((volume - want).abs() < within, "{distance} mm: {volume} for {want}");
+        assert_eq!(faces, 19, "{distance} mm");
+    }
+    let middle = [[199.63968, 5.49858, -19.0], [202.47505, 20.18541, -16.25163], [203.81821, 34.93566, -13.43503]];
+    let (volume, _) = on_the_patched_rim(&mut s, "solid.chamfer", &middle, &json!({"distance": 3.1, "tangent_chain": false}));
+    assert!((volume - 31903.05505).abs() < 1e-3, "{volume}");
+}
+
+/// #40417: the chamfer of #39433 from 2.55 to 2.69 mm and at 2.72 mm. Two faults met there. The chamfer
+/// was cut one knot past its turn, which stayed just inside the face. And where the two chamfers of
+/// #40416 are one surface, their crossing was traced back and forth, up to 676 points: the edge is the
+/// line drawn on one and proved on the other, as at 2.5 and 2.75 mm.
+///
+/// The volumes follow as in #39433's test from 2.51, 2.54, 2.71, 2.73, 2.75 and 2.9 mm, which
+/// SolidCraft 0.72.0 builds; they give 2.52 and 2.53 mm, which it builds too, to 1e-6 mm^3.
+#[test]
+fn a_chamfer_whose_neighbours_are_one_surface_at_their_edge_builds() {
+    let mut s = crate::session();
+    s.run_script(&serde_json::from_str(include_str!("../../../../../examples/regressions/chamfer_along_a_patched_rim.json")).unwrap()).unwrap();
+    let pick = [[199.64, 1.4, -19.0]];
+    for (distance, want) in [
+        (2.54, 31924.148562),
+        (2.55, 31923.087565),
+        (2.56, 31922.022515),
+        (2.57, 31920.953411),
+        (2.58, 31919.880253),
+        (2.6, 31917.721773),
+        (2.62, 31915.547073),
+        (2.64, 31913.356149),
+        (2.66, 31911.149),
+        (2.69, 31907.807849),
+        (2.71, 31905.560126),
+        (2.72, 31904.430176),
+    ] {
+        let (volume, faces) = on_the_patched_rim(&mut s, "solid.chamfer", &pick, &json!({"distance": distance}));
+        assert!((volume - want).abs() < 1e-4, "{distance} mm: {volume} for {want}");
+        assert_eq!(faces, 19, "{distance} mm");
+    }
+}

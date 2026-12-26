@@ -1,0 +1,2 @@
+| `crates/engine/src/tests/fixtures/transform-face-short-pin-far-up-0.73.0.sc` | SolidCraft | made for the test, not from anyone's model: a cylinder and a Transform Face (issue #41165), saved with SolidCraft 0.73.0 | MIT OR Apache-2.0 |
+| `crates/engine/src/tests/fixtures/construct-corners-of-a-seam-in-two-pieces-0.73.0.sc` | SolidCraft | made for the test, not from anyone's model: a cylinder, a Transform Face and three construction points (issue #41165), saved with SolidCraft 0.73.0 | MIT OR Apache-2.0 |

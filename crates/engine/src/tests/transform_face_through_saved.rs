@@ -133,6 +133,278 @@ fn a_block_0_69_0_lost_to_its_hollow_is_back_when_the_step_runs_again() {
     assert!(matches!(refused[..], [e] if e.contains("the face can't be moved by this amount")), "{refused:?}");
 }
 
+/// The wall of #39008, 16 x 10 with sides 12 high and an arc of radius 9 on top: the area above
+/// the sides is `81 asin(8/9) - 8 sqrt(17)`.
+fn round_topped_wall(s: &mut Session) -> f64 {
+    let rise = 9.0 - 17f64.sqrt();
+    run(s, "sketch.create", json!({"plane": "XY", "name": "Q"}));
+    run(s, "sketch.line", json!({"points": [[-8, 12], [-8, 0], [8, 0], [8, 12]]}));
+    run(s, "sketch.arc.three_point", json!({"start": [8, 12], "through": [0, 12.0 + rise], "end": [-8, 12]}));
+    run(s, "sketch.finish", json!({}));
+    run(s, "solid.extrude", json!({"sketch": "Q", "distance": 10, "body_name": "Wall"}));
+    10.0 * (16.0 * 12.0 + 81.0 * (8.0_f64 / 9.0).det_asin() - 8.0 * 17f64.sqrt())
+}
+
+/// A round top moved up by more than `sqrt(17)`, the height of its ends over the arc's centre,
+/// stays between the walls (#39008): each step adds 160 mm³ a millimetre. It came out as most of a
+/// cylinder 18 wide on a wall 16 wide. A second move finds the moved top and takes it back.
+#[test]
+fn a_round_top_moved_far_up_stays_as_wide_as_its_wall() {
+    for up in [4.0, 5.0, 12.0, 40.0] {
+        let mut s = Session::default();
+        let before = round_topped_wall(&mut s);
+        let top = 21.0 - 17f64.sqrt();
+        run(&mut s, "solid.transform_face", json!({"body": "Wall", "face": [0, top, 5], "translate": [0, up, 0]}));
+        assert!(s.model.results.iter().all(|r| r.error.is_none()), "{up}: {:?}", s.model.results);
+        assert!(rel(volume(&mut s), before + 160.0 * up) < 1e-9, "{up}: {} not {}", volume(&mut s), before + 160.0 * up);
+        // the moved face is still picked by a later feature: moved back down, the part is as before
+        run(&mut s, "solid.transform_face", json!({"body": "Wall", "face": [0, top + up, 5], "translate": [0, -up, 0]}));
+        assert!(rel(volume(&mut s), before) < 1e-9, "{up} and back: {} not {before}", volume(&mut s));
+    }
+}
+
+/// A spline top that bulges out past both walls (18 wide on a wall 16 wide) and crosses their planes
+/// again higher up, moved down (#39008). Past half that height, the upper crossings of the moved top
+/// are nearer to the old edges than its own: the wall took those and lost the bulge, 117.56 mm³
+/// too little for 5 mm. Each move takes the wall's section times the step.
+#[test]
+fn a_round_top_wider_than_its_wall_keeps_its_bulge_when_moved_down() {
+    for down in [1.0, 5.0, 7.0] {
+        let mut s = Session::default();
+        run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Q"}));
+        run(&mut s, "sketch.line", json!({"points": [[-8, 60], [-8, 0], [8, 0], [8, 60]]}));
+        run(&mut s, "sketch.spline.fit_point", json!({"points": [[8, 60], [9, 66], [0, 72], [-9, 66], [-8, 60]]}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.extrude", json!({"sketch": "Q", "distance": 10, "body_name": "Wall"}));
+        let before = volume(&mut s);
+        run(&mut s, "solid.transform_face", json!({"body": "Wall", "face": [0, 72, 5], "translate": [0, -down, 0]}));
+        assert!(s.model.results.iter().all(|r| r.error.is_none()), "{down}: {:?}", s.model.results);
+        assert!(rel(volume(&mut s), before - 160.0 * down) < 1e-9, "{down}: {} not {}", volume(&mut s), before - 160.0 * down);
+    }
+}
+
+/// The part of the review of #39008's fix: a shallow ball top on a block about 18 x 18 x 27, tilted
+/// about its apex. 0.73.0 builds it; with the ball moved by the shift of its centre alone, 16.7
+/// sideways at 20 degrees, its pole left the top and the move was refused; at 11 to 15 degrees, the
+/// pole just outside, with an error that first ended the search for another way. The volumes are
+/// the ball's height integrated over the block's outline.
+#[test]
+fn a_ball_top_is_tilted_about_its_apex() {
+    let top = 27.010_771_659_387_69;
+    for (angle, want) in [
+        (5, 8_509.356_549_756),
+        (10, 8_505.057_439_201),
+        (12, 8_502.456_136_779),
+        (14, 8_499.303_264_501),
+        (20, 8_486.049_058_259),
+        (45, 8_289.196_939_080),
+    ] {
+        let mut s = Session::default();
+        run(
+            &mut s,
+            "solid.box",
+            json!({"corner": [-9.004645701102978, -8.93075160438223, 0], "length": 18.009291402205957, "width": 17.86150320876446, "height": top, "body_name": "B"}),
+        );
+        run(
+            &mut s,
+            "solid.sphere",
+            json!({"center": [0, 0, -21.853545909563646], "radius": 48.864317568951336, "operation": "intersect", "targets": ["B"]}),
+        );
+        run(
+            &mut s,
+            "solid.transform_face",
+            json!({"body": "B", "face": [0, 0, top], "translate": [0, 0, 0], "origin": [0, 0, top], "axis": [1, 0, 0], "angle": format!("{angle} deg")}),
+        );
+        assert!(s.model.results.iter().all(|r| r.error.is_none()), "{angle}: {:?}", s.model.results);
+        assert!(rel(volume(&mut s), want) < 1e-9, "{angle}: {} not {want}", volume(&mut s));
+    }
+}
+
+/// The same with a pin of radius 9 under a ball of radius 48, its top and a hollow end.
+#[test]
+fn a_pins_ball_end_is_tilted_about_its_apex() {
+    let cases = [
+        ("intersect", 27.0, -48.0, 27, [(10, 6_759.225_666_136), (15, 6_754.660_834_767), (20, 6_747.741_545_290)]),
+        ("cut", 20.0, 48.0, 22, [(10, 5_200.817_566_080), (15, 5_205.382_397_450), (20, 5_212.301_686_926)]),
+    ];
+    for (operation, apex, centre, height, tilts) in cases {
+        for (angle, want) in tilts {
+            let mut s = Session::default();
+            run(&mut s, "solid.cylinder", json!({"radius": 9, "height": height, "body_name": "B"}));
+            run(&mut s, "solid.sphere", json!({"center": [0, 0, apex + centre], "radius": 48, "operation": operation, "targets": ["B"]}));
+            run(
+                &mut s,
+                "solid.transform_face",
+                json!({"body": "B", "face": [0, 0, apex], "translate": [0, 0, 0], "origin": [0, 0, apex], "axis": [1, 0, 0], "angle": format!("{angle} deg")}),
+            );
+            assert!(s.model.results.iter().all(|r| r.error.is_none()), "{operation} {angle}: {:?}", s.model.results);
+            assert!(rel(volume(&mut s), want) < 1e-9, "{operation} {angle}: {} not {want}", volume(&mut s));
+        }
+    }
+}
+
+/// A block 24 high under a cylinder's round top, `length` x `width`, the cylinder along `axis` with
+/// its top line at 24.
+fn block_under_a_cylinder(length: f64, width: f64, radius: f64, axis: [f64; 3]) -> Session {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"corner": [-length / 2.0, -width / 2.0, 0], "length": length, "width": width, "height": 24, "body_name": "B"}));
+    let [x, y, z] = axis;
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": radius, "height": 120, "base": [-60.0 * x, -60.0 * y, 24.0 - radius - 60.0 * z], "axis": axis, "operation": "intersect", "targets": ["B"]}),
+    );
+    s
+}
+
+/// The same with a cylinder's round top (#39008), rolled about its top line: 0.73.0 builds these, and
+/// with the cylinder shifted alone its seam came to lie on the top, which was refused. Across the
+/// block the height is `h + sqrt(r^2 - (y - m)^2)`, `m` and `h` the axis after the roll.
+#[test]
+fn a_cylinder_top_is_rolled_about_its_top_line() {
+    for (width, r, degrees) in [(16.0, 16.0, -20.0), (16.0, 18.0, -30.0), (20.0, 15.0, -10.0), (24.0, 20.0, -20.0), (16.0, 16.0, 20.0)] {
+        let mut s = block_under_a_cylinder(20.0, width, r, [1.0, 0.0, 0.0]);
+        run(
+            &mut s,
+            "solid.transform_face",
+            json!({"body": "B", "face": [0, 0, 24], "translate": [0, 0, 0], "origin": [0, 0, 24], "axis": [1, 0, 0], "angle": format!("{degrees} deg")}),
+        );
+        let what = format!("{width} wide, radius {r}, {degrees} degrees");
+        assert!(s.model.results.iter().all(|r| r.error.is_none()), "{what}: {:?}", s.model.results);
+        let turn = degrees / 180.0 * PI;
+        let (m, h) = (r * cad_geom::det::sin(turn), 24.0 - r * cad_geom::det::cos(turn));
+        let area = |y: f64| h * y + ((y - m) * (r * r - (y - m) * (y - m)).sqrt() + r * r * ((y - m) / r).det_asin()) / 2.0;
+        let want = 20.0 * (area(width / 2.0) - area(-width / 2.0));
+        assert!(rel(volume(&mut s), want) < 1e-9, "{what}: {} not {want}", volume(&mut s));
+    }
+}
+
+/// A round top of radius 18 that runs across a 16 x 16 block from corner to corner, moved sideways
+/// so far that the cylinder's own seam lies across one of the block's upright edges. The cylinder
+/// ended there, and a flat of its own took off the corner without a message: 5715.749 mm³ and a
+/// seventh face, where the part has 5717.173 (0.73.0, and `main` of 26 December 2026). Now the move is
+/// refused and the block stays as it was. Moved the other way, which gives the same part turned
+/// round, the seam is not in the way and the corner is the cylinder's.
+#[test]
+fn a_round_top_moved_past_its_seam_does_not_lose_a_corner() {
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let faces = |s: &mut Session| {
+        let faces = run(s, "model.faces", json!({"body": "B"}));
+        faces.as_array().or_else(|| faces["faces"].as_array()).unwrap().len()
+    };
+    for (x, y, want) in [(1.0, -1.0, Some(5_969.505_849_594)), (4.0, -4.0, None), (-4.0, 4.0, Some(5_717.172_838_130))] {
+        let mut s = block_under_a_cylinder(16.0, 16.0, 18.0, [half, half, 0.0]);
+        let before = volume(&mut s);
+        let moved = s.execute("solid.transform_face", &json!({"body": "B", "face": [0, 0, 24], "translate": [x, y, 0]}));
+        assert_eq!(moved.is_err(), want.is_none(), "({x}, {y}): {moved:?}");
+        assert_eq!(faces(&mut s), 6, "({x}, {y})");
+        let want = want.unwrap_or(before);
+        assert!(rel(volume(&mut s), want) < 1e-9, "({x}, {y}): {} not {want}", volume(&mut s));
+    }
+}
+
+/// `transform-face-round-top-bulb-0.71.0.sc`, saved by SolidCraft 0.71.0 (`solidcraft-cli run
+/// --save`): that wall with its top moved up 5, which 0.71.0 made 111.232 mm³ too large, the two
+/// parts of the cylinder outside the walls (#39008). It opens as saved, the rebuild says the wall
+/// came out differently, and Undo shows the right one.
+#[test]
+fn a_round_top_0_71_0_made_wider_than_its_wall_is_right_after_undo() {
+    let mut fresh = Session::default();
+    let right = round_topped_wall(&mut fresh) + 800.0;
+    // the circle's two parts beyond x = 8 and x = -8
+    let beyond = 20.0 * (81.0 * (8.0_f64 / 9.0).det_acos() - 8.0 * 17f64.sqrt());
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/transform-face-round-top-bulb-0.71.0.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    assert!(rel(volume(&mut s), right + beyond) < 1e-6, "shown as 0.71.0 saved it: {}", volume(&mut s));
+    let said = s.settle_recheck(true).join(" ");
+    assert!(said.contains("Wall came out differently") && said.contains("Undo"), "{said}");
+    assert!(rel(volume(&mut s), right + beyond) < 1e-6, "kept as saved: {}", volume(&mut s));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(rel(volume(&mut s), right) < 1e-9, "the rebuild: {} not {right}", volume(&mut s));
+    assert!(s.model.results.iter().all(|r| r.error.is_none()), "{:?}", s.model.results);
+}
+
+/// `transform-face-short-pin-far-up-0.73.0.sc`, saved by SolidCraft 0.73.0 (`solidcraft-cli run
+/// --save`): a pin of radius 8, 1 high, its top moved up 40, the seam of its side in two pieces
+/// (#41165), so that 0.73.0 refused every further move of the top. The rebuild has the seam in one
+/// piece, which is the same shape: nothing is said, and the top moves again.
+#[test]
+fn a_short_pin_0_73_0_moved_far_up_moves_again() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/transform-face-short-pin-far-up-0.73.0.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    let edges = |s: &mut Session| run(s, "model.edges", json!({"body": "Pin"}))["edges"].as_array().unwrap().len();
+    assert_eq!(edges(&mut s), 4, "shown as 0.73.0 saved it");
+    let said = s.settle_recheck(true);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(edges(&mut s), 3, "the rebuild");
+    for (from, up) in [(41.0, -5.0), (36.0, -35.0), (1.0, 60.0)] {
+        run(&mut s, "solid.transform_face", json!({"body": "Pin", "face": [3, 2, from], "translate": [0, 0, up]}));
+        assert!(s.model.results.iter().all(|r| r.error.is_none()), "{from} by {up}: {:?}", s.model.results);
+        let want = 64.0 * PI * (from + up);
+        assert!(rel(volume(&mut s), want) < 1e-9, "{from} by {up}: {} not {want}", volume(&mut s));
+        assert_eq!(edges(&mut s), 3, "{from} by {up}");
+    }
+}
+
+/// `construct-corners-of-a-seam-in-two-pieces-0.73.0.sc`, saved by SolidCraft 0.73.0: a pin of radius 8,
+/// 1 high, its top moved up 10.5, the seam of its side in two pieces (#41165), and a construction
+/// point on each end of the seam and on the vertex between the pieces, at z 1. The corners are
+/// saved by their edges' names, `F1:side~1` and `F1:side~2` among them. With the seam in one piece,
+/// the ends are still found and follow the top; the vertex between them is gone and asks for a new
+/// pick. Taken as the nearest corner, it went to z 0, and the top's point did when the top moved to
+/// 41, both without a message.
+#[test]
+fn the_ends_of_a_seam_0_73_0_cut_in_two_are_found_and_the_vertex_between_asks_again() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/construct-corners-of-a-seam-in-two-pieces-0.73.0.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    s.settle_recheck(true);
+    let height = |s: &Session, name: &str| {
+        s.model.state().construct.iter().find(|c| c.name == name).map(|c| match &c.geom {
+            solidcraft_doc::construct::ConstructGeom::Point(p) => p.z,
+            other => panic!("{name}: {other:?}"),
+        })
+    };
+    // 40 and 30 up, the old top at 11.5 is nearer to the bottom than to the new one
+    for up in [10.5, 40.0, 30.0, 5.0] {
+        run(&mut s, "timeline.edit", json!({"feature": "TransformFace1", "set": {"translate": ["0", "0", up.to_string()]}}));
+        let (bottom, top) = (height(&s, "Bottom").unwrap(), height(&s, "Top").unwrap());
+        assert!(bottom.abs() < 1e-9 && (top - 1.0 - up).abs() < 1e-9, "{up}: {bottom} and {top}");
+        assert_eq!(height(&s, "Between"), None, "{up}");
+        let failed: Vec<&str> = s.model.results.iter().filter_map(|r| r.error.as_deref()).collect();
+        assert!(matches!(failed[..], [e] if e.contains("`F1:side~1` no longer exists as it was picked; reselect it")), "{up}: {failed:?}");
+    }
+}
+
+/// #41165: a pin split in two, whose halves share the name of their seam, `F1:side`, with a bore
+/// through the seam of the lower half, `F1:side~1` and `F1:side~2` there. A construction point where
+/// the bore's rim crosses the seam goes with the bore: up 5, from z 12 to 17. The upper half, first
+/// in the design, has its seam whole, and that is not the piece: taken for it, the point went to the
+/// nearest corner, z 13.
+#[test]
+fn a_corner_on_a_cut_seam_is_not_looked_for_on_the_other_half_of_a_split_pin() {
+    // where the pin's seam runs
+    let (x, y) = (6.542_945_545_263_818_6, 4.603_244_898_081_391);
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 8, "height": 40, "body_name": "Pin"}));
+    run(&mut s, "solid.split_body", json!({"body": "Pin", "plane": {"origin": [0, 0, 20], "normal": [0, 0, 1]}}));
+    run(&mut s, "parameters.add", json!({"name": "up", "expression": "10 mm"}));
+    run(&mut s, "sketch.create", json!({"plane": {"origin": [0, 0, 0], "x_dir": [-y / 8.0, x / 8.0, 0], "y_dir": [0, 0, 1]}, "name": "H"}));
+    run(&mut s, "sketch.circle.center", json!({"center": [0, "up"], "radius": 2}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"sketch": "H", "distance": 40, "direction": "symmetric", "operation": "cut", "targets": ["Pin (1)"]}));
+    run(&mut s, "construct.point.vertex", json!({"point": {"vertex": [x, y, 12], "body": "Pin (1)"}, "name": "P"}));
+    let height = |s: &Session| match s.model.state().construct.iter().find(|c| c.name == "P").map(|c| &c.geom) {
+        Some(solidcraft_doc::construct::ConstructGeom::Point(p)) => p.z,
+        other => panic!("{other:?}"),
+    };
+    assert!((height(&s) - 12.0).abs() < 1e-6, "{}", height(&s));
+    run(&mut s, "parameters.change", json!({"name": "up", "expression": "15 mm"}));
+    assert!((height(&s) - 17.0).abs() < 1e-6, "{}", height(&s));
+}
+
 /// `transform-face-leaves-round-0.70.0.sc`, saved by SolidCraft 0.70.0: a 30 x 30 x 10 block, a
 /// boss of radius 3 up to 6 above its top, a fillet of 0.8 round the boss's foot, and a Transform
 /// Face that moves the top 3 up. 0.70.0 left the fillet behind, in a pit 3 deep between the boss
@@ -295,4 +567,25 @@ fn a_cut_fillet_0_69_0_left_behind_a_moved_top_follows_it_after_undo() {
     run(&mut s, "edit.undo", json!({}));
     assert!(rel(volume(&mut s), follows) < 1e-9, "the rebuild: {} not {follows}", volume(&mut s));
     assert!(s.model.results.iter().all(|r| r.error.is_none()), "{:?}", s.model.results);
+}
+/// The top of a wall 16 wide and 10 thick, a fitted spline that leaves both sides at 5 degrees to
+/// them, moved along the sides by a little (#40439): every move from -0.6 to 0.9 was refused. Each
+/// adds 160 mm³ a millimetre, for a groove and for the same spline as a crown.
+#[test]
+fn a_spline_top_that_leaves_steep_sides_moves_by_a_little() {
+    for up in [-1.0, 1.0] {
+        for by in [-0.5, -0.2, -0.05, 0.05, 0.2, 0.5] {
+            let mut s = Session::default();
+            run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Q"}));
+            run(&mut s, "sketch.line", json!({"points": [[-8, 60], [-8, 0], [8, 0], [8, 60]]}));
+            let (shoulder, middle) = (60.0 + 3.85 * up, 60.0 + 7.0 * up);
+            run(&mut s, "sketch.spline.fit_point", json!({"points": [[8, 60], [7.16, shoulder], [0, middle], [-7.16, shoulder], [-8, 60]]}));
+            run(&mut s, "sketch.finish", json!({}));
+            run(&mut s, "solid.extrude", json!({"sketch": "Q", "distance": 10, "body_name": "Wall"}));
+            let before = volume(&mut s);
+            run(&mut s, "solid.transform_face", json!({"body": "Wall", "face": [0, middle, 5], "translate": [0, by, 0]}));
+            assert!(s.model.results.iter().all(|r| r.error.is_none()), "{up}, {by}: {:?}", s.model.results);
+            assert!(rel(volume(&mut s), before + 160.0 * by) < 1e-9, "{up}, {by}: {} not {}", volume(&mut s), before + 160.0 * by);
+        }
+    }
 }
