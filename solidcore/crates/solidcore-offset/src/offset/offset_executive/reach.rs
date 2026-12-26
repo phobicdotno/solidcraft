@@ -59,7 +59,7 @@ use crate::nurbs::nurbs_crv::create_bez_segments;
 use crate::surface::extend::TorusForm;
 use crate::surface::extend::{round_the_axis, ExtendedSides, SideExtension};
 use crate::surface::implicit::{self, AnalyticSupport, Implicit};
-use crate::surface::recognise::analytic_of;
+use crate::surface::recognise::{analytic_of, revolved_arc_of};
 use crate::surface::side::BoxSide;
 use crate::surface::surface::{Surface, SurfaceKind};
 use crate::topology::edgeuse::{p1 as eu, p2 as eu2, p3 as eu3};
@@ -301,9 +301,12 @@ const TUBE_GAP: f64 = 1.0 - 2.0 * TUBE_SHARE;
 /// along its end tangent (#36429). So does a torus held as a revolution or a B-spline
 /// ([`as_torus`]), which is what an earlier move leaves it as. Its two ends share the turn its
 /// tube leaves open ([`TUBE_SHARE`]): an end that ran past the other would lap it, and the face
-/// moved to it would be cut twice. Not for a shell's walls, whose rounds end straight (#32441),
-/// and not where a moved face runs on smoothly into a face beside it (`round` false,
-/// [`carries_round`]): then as [`extended_by_margin`].
+/// moved to it would be cut twice; the ends of a part turn round the axis share what that leaves
+/// open the same way ([`turn_share`]). Not for a shell's walls, whose rounds end straight (#32441),
+/// and not a wall that `round` leaves out, as one a moved face runs on into smoothly
+/// ([`carries_round`]): then as [`extended_by_margin`]. An arc turned about an axis that is not
+/// proved a torus to its last bits, or whose centre is past the axis (a barrel's wall), carries on
+/// round its arc too ([`arc_carried_on`], #37284).
 ///
 /// # Errors
 ///
@@ -312,13 +315,20 @@ pub(super) fn carried_on_by_margin(
     k: &Kernel,
     base: &Surface,
     margin: f64,
-    round: bool,
+    round: &Rounds,
 ) -> Result<Surface> {
-    if margin == 0.0 || !round {
+    if margin == 0.0 || !round.takes(k, base)? {
         return extended_by_margin(k, base, margin);
     }
     let Some(torus) = as_torus(k, base)? else {
-        return extended_by_margin(k, base, margin);
+        return match arc_of(k, base, 0.0)? {
+            Some(arc) if !round.arcs_straight => arc_carried_on(k, base, &arc, margin),
+            _ => extended_by_margin(k, base, margin),
+        };
+    };
+    let turn = match arc_of(k, &torus, 0.0)? {
+        Some(arc) => turn_share(k, &torus, &arc)?,
+        None => f64::INFINITY,
     };
     let share = match torus_of(&torus) {
         Some((carrier, minor)) => {
@@ -326,22 +336,22 @@ pub(super) fn carried_on_by_margin(
             TUBE_SHARE * minor * (core::f64::consts::TAU - tube).max(0.0)
         }
         None => match TorusForm::read(k, &torus) {
-            Ok(Some(form)) => return carried_on_form(k, &torus, &form, margin),
+            Ok(Some(form)) => return carried_on_form(k, &torus, &form, margin, turn),
             Err(e) if e.is_cancelled() => return Err(e),
             _ => margin,
         },
     };
-    if margin <= share {
+    if margin <= share.min(turn) {
         return carried_round(k, &torus, &BoxSide::ALL, margin);
     }
     // the tube's ends as far as they may go, then the sides round the axis, if it is not a
-    // full turn, by the whole margin
+    // full turn, as far as those may
     let (axis, tube): (Vec<BoxSide>, Vec<BoxSide>) = BoxSide::ALL.iter().partition(|&&side| {
         torus_of(&torus).is_some_and(|(carrier, _)| round_the_axis(carrier, side) == Some(true))
     });
-    let grown = carried_round(k, &torus, &tube, share)?;
+    let grown = carried_round(k, &torus, &tube, margin.min(share))?;
     match as_torus(k, &grown)? {
-        Some(grown) => carried_round(k, &grown, &axis, margin),
+        Some(grown) => carried_round(k, &grown, &axis, margin.min(turn)),
         None => Ok(grown),
     }
 }
@@ -360,12 +370,19 @@ fn tube_share(form: &TorusForm) -> f64 {
 /// `margin` as a labelled one is ([`carried_on_by_margin`]). Extended as any B-spline it went a
 /// quarter of the open turn at each end of its tube, however far it was asked, and a face moved a
 /// second time could lie past that: the wall no longer met it on the inside of the lip (#38230).
-/// Where the ring refuses to go on at all, it is extended as any B-spline is.
+/// Where the ring refuses to go on at all, it is extended as any B-spline is. Round the axis it goes
+/// no farther than `turn` ([`turn_share`]).
 ///
 /// # Errors
 ///
 /// Only a cancellation.
-fn carried_on_form(k: &Kernel, torus: &Surface, form: &TorusForm, margin: f64) -> Result<Surface> {
+fn carried_on_form(
+    k: &Kernel,
+    torus: &Surface,
+    form: &TorusForm,
+    margin: f64,
+    turn: f64,
+) -> Result<Surface> {
     let (axis, tube): (Vec<BoxSide>, Vec<BoxSide>) = BoxSide::ALL
         .iter()
         .partition(|&&side| form.round_the_axis(side));
@@ -374,12 +391,326 @@ fn carried_on_form(k: &Kernel, torus: &Surface, form: &TorusForm, margin: f64) -
     };
     // (a wall left as it is meets nothing: the lip goes, with no refusal)
     let grown = match by(torus, &tube, margin.min(tube_share(form)))? {
-        Some(grown) => by(&grown, &axis, margin)?,
+        Some(grown) => by(&grown, &axis, margin.min(turn))?,
         None => None,
     };
     match grown {
         Some(grown) => Ok(grown),
-        None => carried_round(k, torus, &BoxSide::ALL, margin),
+        None => carried_round(k, torus, &BoxSide::ALL, margin.min(turn)),
+    }
+}
+
+/// How near two readings of one revolved arc are, and an arc carried on stays to its circle (mm).
+const ARC_TOL: f64 = 1e-6;
+
+/// How far toward the axis a revolved arc carries on, of the way there: short of the point where
+/// it would run through itself.
+const TO_AXIS: f64 = 0.98;
+
+/// The arc turned about an axis that `base`, or the surface it is the offset of, is
+/// ([`revolved_arc_of`], within `tol` of it). `None` for any other surface, and where the reading fails.
+///
+/// # Errors
+///
+/// Only a cancellation.
+fn arc_of(k: &Kernel, base: &Surface, tol: f64) -> Result<Option<Implicit>> {
+    let mut carrier = base;
+    while let SurfaceKind::OffsetSurface(o) = carrier.kind() {
+        carrier = o.base_surface();
+    }
+    if !matches!(
+        carrier.kind(),
+        SurfaceKind::Torus(_) | SurfaceKind::BSpline(_) | SurfaceKind::SurfOfRevolution(_)
+    ) {
+        return Ok(None);
+    }
+    match revolved_arc_of(k, carrier, tol) {
+        Err(e) if e.is_cancelled() => Err(e),
+        found => Ok(found.ok().flatten()),
+    }
+}
+
+/// Whether `a` and `b` are readings of one torus, whichever way their axes point.
+fn same_arc(a: &Implicit, b: &Implicit) -> bool {
+    let (
+        Implicit::Torus {
+            centre: c1,
+            axis: a1,
+            major: m1,
+            minor: r1,
+        },
+        Implicit::Torus {
+            centre: c2,
+            axis: a2,
+            major: m2,
+            minor: r2,
+        },
+    ) = (a, b)
+    else {
+        return false;
+    };
+    let tol = ARC_TOL.max(1e-6 * (m1.abs() + r1));
+    (*c1 - *c2).length() <= tol
+        && (m1 - m2).abs() <= tol
+        && (r1 - r2).abs() <= tol
+        && a1.cross(*a2).length() <= 1e-6
+}
+
+/// The turn from the angle `from` to `to`, the short way round.
+fn short_turn(from: f64, to: f64) -> f64 {
+    use core::f64::consts::{PI, TAU};
+    (to - from + PI).rem_euclid(TAU) - PI
+}
+
+/// Where on its circle the revolved `arc` that `base` is lies, `inward` of the way from its side
+/// `side` to the one across: the angle from straight away from the axis.
+///
+/// # Errors
+///
+/// Those of the evaluation.
+fn place_on_arc(
+    k: &Kernel,
+    base: &Surface,
+    arc: &Implicit,
+    side: BoxSide,
+    inward: f64,
+) -> Result<f64> {
+    let &Implicit::Torus {
+        centre,
+        axis,
+        major,
+        ..
+    } = arc
+    else {
+        return Ok(0.0);
+    };
+    let mut carrier = base;
+    while let SurfaceKind::OffsetSurface(o) = carrier.kind() {
+        carrier = o.base_surface();
+    }
+    let domain = carrier.natural_uv_domain_with_nurb(k)?;
+    let t = match side {
+        BoxSide::UMin | BoxSide::VMin => inward,
+        BoxSide::UMax | BoxSide::VMax => 1.0 - inward,
+    };
+    let uv = if side.is_u() {
+        domain.evaluate(t, 0.5)
+    } else {
+        domain.evaluate(0.5, t)
+    };
+    let d = carrier.evaluate_point(k, uv)? - centre;
+    let h = d.dot(axis);
+    Ok(det::atan2(h, (d - axis * h).length() - major))
+}
+
+/// The turn the side `side` of `base`, which is the revolved `arc`, may carry on by, signed: its
+/// share of what the arc leaves open ([`TUBE_SHARE`]), and never to the axis ([`TO_AXIS`]). `None`
+/// for a side round the axis.
+///
+/// # Errors
+///
+/// Those of the evaluations.
+fn arc_share(k: &Kernel, base: &Surface, arc: &Implicit, side: BoxSide) -> Result<Option<f64>> {
+    use core::f64::consts::TAU;
+    let &Implicit::Torus { major, minor, .. } = arc else {
+        return Ok(None);
+    };
+    let at = place_on_arc(k, base, arc, side, 0.0)?;
+    let middle = place_on_arc(k, base, arc, side, 0.5)?;
+    let far = place_on_arc(k, base, arc, side, 1.0)?;
+    let out = short_turn(middle, at);
+    if out.abs() < 1e-9 {
+        return Ok(None);
+    }
+    let held = out.abs() + short_turn(far, middle).abs();
+    let mut share = TUBE_SHARE * (TAU - held).max(0.0);
+    if major.abs() < minor {
+        let axis_at = det::acos(-major / minor);
+        for meets in [axis_at, -axis_at] {
+            let way = (out.signum() * (meets - at)).rem_euclid(TAU);
+            // (an end on the axis already goes nowhere)
+            share = share.min(if TAU - way < 1e-6 { 0.0 } else { TO_AXIS * way });
+        }
+    }
+    Ok(Some(share * out.signum()))
+}
+
+/// How far each end of `base`, the revolved `arc`, round its axis may carry on (a length at the
+/// middle of that end, the shorter of the two): its share of the turn left open ([`TUBE_SHARE`]).
+/// Two ends that ran past each other would lap, and a face moved to the wall would be cut twice
+/// (#38709). No limit for a full turn, which has no such ends.
+///
+/// # Errors
+///
+/// Those of the evaluations.
+fn turn_share(k: &Kernel, base: &Surface, arc: &Implicit) -> Result<f64> {
+    use core::f64::consts::TAU;
+    let &Implicit::Torus { centre, axis, .. } = arc else {
+        return Ok(f64::INFINITY);
+    };
+    let mut carrier = base;
+    while let SurfaceKind::OffsetSurface(o) = carrier.kind() {
+        carrier = o.base_surface();
+    }
+    let domain = carrier.natural_uv_domain_with_nurb(k)?;
+    // the direction from the axis, and how far from it
+    let away = |u: f64, v: f64| -> Result<(Vec3, f64)> {
+        let d = carrier.evaluate_point(k, domain.evaluate(u, v))? - centre;
+        let d = d - axis * d.dot(axis);
+        Ok((d, d.length()))
+    };
+    let (middle, _) = away(0.5, 0.5)?;
+    let turned = |d: Vec3| det::atan2(axis.dot(middle.cross(d)).abs(), middle.dot(d));
+    let mut share = f64::INFINITY;
+    for [one, other] in [[(0.0, 0.5), (1.0, 0.5)], [(0.5, 0.0), (0.5, 1.0)]] {
+        let ((d1, r1), (d2, r2)) = (away(one.0, one.1)?, away(other.0, other.1)?);
+        // (either half of the wall is at most half a turn)
+        let open = TAU - turned(d1) - turned(d2);
+        if open < TAU - 1e-9 && open > 1e-9 {
+            share = share.min(TUBE_SHARE * open * r1.min(r2));
+        }
+    }
+    Ok(share)
+}
+
+/// How many margins an arc is carried on by at most, each half the last ([`arc_carried_on`]).
+const ARC_TRIES: usize = 12;
+
+/// `base`, the revolved `arc`, carried on past its sides by `margin`, along the arc no farther than
+/// [`arc_share`]. The margin is far more than most moves need, and a wall moved before, whose last
+/// span is a sliver, leaves its arc by a little that far out: it is then carried on half as far, and
+/// so on. `base` itself where it doesn't stay on the arc at all: straight on is never the arc.
+///
+/// # Errors
+///
+/// Those of [`arc_share`]; for the extension only a cancellation.
+fn arc_carried_on(k: &Kernel, base: &Surface, arc: &Implicit, margin: f64) -> Result<Surface> {
+    let mut margin = margin;
+    for _ in 0..ARC_TRIES {
+        let grown = arc_carried_by(k, base, arc, margin)?;
+        if stays_on(k, &grown, arc, margin)? {
+            return Ok(grown);
+        }
+        margin *= 0.5;
+    }
+    Ok(base.clone())
+}
+
+/// `base` carried on along `arc` by `margin`, or as far as it goes ([`arc_carried_on`]); not held
+/// against the arc.
+///
+/// # Errors
+///
+/// Those of [`arc_carried_on`].
+fn arc_carried_by(k: &Kernel, base: &Surface, arc: &Implicit, margin: f64) -> Result<Surface> {
+    let &Implicit::Torus { minor, .. } = arc else {
+        return Ok(base.clone());
+    };
+    let turn = turn_share(k, base, arc)?;
+    let mut grown = base.clone();
+    for side in BoxSide::ALL {
+        let Some(share) = arc_share(k, base, arc, side)? else {
+            grown = carried_round(k, &grown, &[side], margin.min(turn))?;
+            continue;
+        };
+        // one step goes less than half a turn round (its weights), so on in steps
+        let mut left = (share.abs() * minor).min(margin);
+        let mut at = place_on_arc(k, base, arc, side, 0.0)?;
+        for _ in 0..ROUND_TRIES {
+            if left <= ARC_TOL {
+                break;
+            }
+            grown = carried_round(k, &grown, &[side], left)?;
+            let now = place_on_arc(k, &grown, arc, side, 0.0)?;
+            let gone = short_turn(at, now) * share.signum() * minor;
+            if gone <= ARC_TOL {
+                break;
+            }
+            left -= gone;
+            at = now;
+        }
+    }
+    Ok(grown)
+}
+
+/// How many steps each way of a surface are held against its arc ([`stays_on`]).
+const ARC_STEPS: u32 = 12;
+
+/// How far a nearly straight arc may be left ([`stays_on`]): a quarter of a body's usual tolerance.
+const FLAT_ENOUGH: f64 = 2.5e-6;
+
+/// Whether every point of a grid of `surface` lies on the revolved `arc` to a tenth of [`ARC_TOL`],
+/// and more by the rounding of an arc so flat that its radius is far larger. The points are held,
+/// not the centre and radius read off them, which so flat an arc does not give to that size. Where
+/// the arc is so flat that even running straight on by `margin` leaves it by no more than
+/// [`FLAT_ENOUGH`], the points may be that far off too.
+///
+/// # Errors
+///
+/// Those of the evaluations.
+fn stays_on(k: &Kernel, surface: &Surface, arc: &Implicit, margin: f64) -> Result<bool> {
+    let &Implicit::Torus { major, minor, .. } = arc else {
+        return Ok(false);
+    };
+    let mut tolerance = 0.1 * ARC_TOL + 16.0 * f64::EPSILON * (major.abs() + minor);
+    if margin * margin <= 2.0 * minor * FLAT_ENOUGH {
+        tolerance = tolerance.max(FLAT_ENOUGH);
+    }
+    let mut carrier = surface;
+    while let SurfaceKind::OffsetSurface(o) = carrier.kind() {
+        carrier = o.base_surface();
+    }
+    let domain = carrier.natural_uv_domain_with_nurb(k)?;
+    let part = |i: u32| f64::from(i) / f64::from(ARC_STEPS);
+    for i in 0..=ARC_STEPS {
+        for j in 0..=ARC_STEPS {
+            let at = carrier.evaluate_point(k, domain.evaluate(part(i), part(j)))?;
+            let off = arc.distance(at);
+            if off.is_nan() || off > tolerance {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Which of the walls that stay a local operation carries on round their arcs
+/// ([`carried_on_by_margin`]).
+#[derive(Debug, Clone, Default)]
+pub struct Rounds {
+    /// Every one of them.
+    all: bool,
+    /// Else those that are one of these.
+    only: Vec<Implicit>,
+    /// Whether the arcs that are not proved tori run on straight all the same
+    /// ([`Self::run_arcs_straight`]).
+    arcs_straight: bool,
+}
+
+impl Rounds {
+    /// Every wall that stays carries on round its arc.
+    const ALL: Self = Self {
+        all: true,
+        only: Vec::new(),
+        arcs_straight: false,
+    };
+
+    /// Runs the revolved arcs that are not proved tori on straight, as [`extended_by_margin`]
+    /// does; the tori still carry on round their tubes.
+    pub(super) fn run_arcs_straight(&mut self) {
+        self.arcs_straight = true;
+    }
+
+    /// Whether the wall `base` carries on round its arc.
+    ///
+    /// # Errors
+    ///
+    /// Only a cancellation.
+    fn takes(&self, k: &Kernel, base: &Surface) -> Result<bool> {
+        if self.all || self.only.is_empty() {
+            return Ok(self.all);
+        }
+        Ok(arc_of(k, base, 0.0)?.is_some_and(|arc| self.only.iter().any(|a| same_arc(a, &arc))))
     }
 }
 
@@ -390,9 +721,10 @@ const SMOOTH_DEG: f64 = crate::offset::offset_faces::TANGENCY_TOL_DEG;
 /// Where along an edge the two faces' normals are compared ([`carries_round`]).
 const SMOOTH_AT: [f64; 3] = [0.25, 0.5, 0.75];
 
-/// Whether a local operation that moves the faces `moved` of `b` carries a torus that stays on
-/// round its tube ([`carried_on_by_margin`]): only where each moved face meets every face beside
-/// it that stays at an angle. A round that is tangent to the moved face turns back into the part
+/// Which tori and other revolved arcs that stay a local operation that moves the faces `moved` of
+/// `b` carries on round their tubes ([`carried_on_by_margin`]): all, where each moved face meets
+/// every face beside it that stays at an angle, else only those beside a moved face that meet
+/// every one at an angle (a ring's wall round a flat with a filleted boss on it, #37284). A round that is tangent to the moved face turns back into the part
 /// past their edge, so carried on it cuts the moved face's new surface a second time inside, and
 /// a wall is built there (a block's top moved in below the rounds round it, their corners quarter
 /// tori). A torus that stands past the moved face ([`stands_past`]) is no such round, however
@@ -402,7 +734,8 @@ const SMOOTH_AT: [f64; 3] = [0.25, 0.5, 0.75];
 /// # Errors
 ///
 /// Those of the topology's queries; a cancellation.
-pub(super) fn carries_round(k: &Kernel, b: &mut Brep, moved: &[FaceId]) -> Result<bool> {
+pub(super) fn carries_round(k: &Kernel, b: &mut Brep, moved: &[FaceId]) -> Result<Rounds> {
+    let (mut at_an_angle, mut smooth) = (Vec::new(), Vec::new());
     for &face in moved {
         for e in crate::topology::face::p4::edges(b, face, None, false, None)? {
             for beside in edge::faces(b, e, None)? {
@@ -410,20 +743,225 @@ pub(super) fn carries_round(k: &Kernel, b: &mut Brep, moved: &[FaceId]) -> Resul
                     continue;
                 }
                 match meet_at_an_angle(k, b, e, [face, beside]) {
-                    Ok(true) => continue,
+                    Ok(true) => {
+                        at_an_angle.push(beside);
+                        continue;
+                    }
                     Err(e) if e.is_cancelled() => return Err(e),
                     Ok(false) => {}
-                    Err(_) => return Ok(false),
+                    Err(_) => {
+                        smooth.push(beside);
+                        continue;
+                    }
                 }
                 match stands_past(k, b, e, [face, beside]) {
-                    Ok(true) => {}
+                    Ok(true) => at_an_angle.push(beside),
                     Err(e) if e.is_cancelled() => return Err(e),
-                    Ok(false) | Err(_) => return Ok(false),
+                    Ok(false) | Err(_) => smooth.push(beside),
                 }
             }
         }
     }
-    Ok(true)
+    if smooth.is_empty() {
+        return Ok(Rounds::ALL);
+    }
+    let arcs = |faces: Vec<FaceId>| -> Result<Vec<Implicit>> {
+        let mut found: Vec<Implicit> = Vec::new();
+        for face in faces {
+            let Some(surface) = crate::topology::face::p2::surface(b, face)? else {
+                continue;
+            };
+            found.extend(arc_of(k, surface, 0.0)?);
+        }
+        Ok(found)
+    };
+    let (mut only, smooth) = (arcs(at_an_angle)?, arcs(smooth)?);
+    only.retain(|a| !smooth.iter().any(|s| same_arc(s, a)));
+    Ok(Rounds {
+        all: false,
+        only,
+        arcs_straight: false,
+    })
+}
+
+/// The edges where a local operation that gives the faces `moved` of `b` their new `surfaces`
+/// (every face's, kept or new) may not build the wall there to the meeting found on its net:
+///
+/// - beside a moved plane, unless the wall that stays is cut back along its own face
+///   ([`cut_back`]). Else it carries on past the edge, straight as its net does or not, or leans
+///   over the plane, which then meets it twice, once on each side of the lip. A net that is a torus
+///   is carried on round its tube ([`carried_on_by_margin`]) and not straight, so its edge is always
+///   one of these;
+/// - where a wall held as a net moves beside a flat face, moved or not, unless that face holds the
+///   line the wall is turned about ([`turned_in_plane`]). Any other may meet the wall again near the
+///   edge: one that leans over it, or that falls from the edge and rises again.
+///
+/// There only a meeting proved about a still root counts, as before #36371 ([`plane_net_piece`]),
+/// and a wall that is a torus is read as one where that proves nothing
+/// ([`exact_class_reading`]), its edges held to its circle ([`moved_edge_points`]).
+///
+/// # Errors
+///
+/// Those of the topology's queries; a cancellation.
+pub(super) fn walls_not_followed(
+    k: &Kernel,
+    b: &mut Brep,
+    moved: &[FaceId],
+    surfaces: &[(FaceId, &Surface)],
+) -> Result<BTreeSet<crate::topology::EdgeId>> {
+    let surface_of = |face: FaceId| surfaces.iter().find(|(f, _)| *f == face).map(|(_, s)| *s);
+    let analytic_at = |face: FaceId| surface_of(face).and_then(AnalyticSupport::of);
+    let plane_of = |face: FaceId| match analytic_at(face).map(|s| s.implicit()) {
+        Some(Implicit::Plane { origin, normal }) => Some((origin, normal)),
+        _ => None,
+    };
+    let mut found = BTreeSet::new();
+    for &face in moved {
+        let own = plane_of(face);
+        if own.is_none() && analytic_at(face).is_some() {
+            continue;
+        }
+        for e in crate::topology::face::p4::edges(b, face, None, false, None)? {
+            for beside in edge::faces(b, e, None)? {
+                let followed = match (own, plane_of(beside)) {
+                    // (two that move are taken where the wall is `face`)
+                    (Some(_), _) if moved.contains(&beside) => Ok(true),
+                    (Some(plane), _) => match surface_of(beside) {
+                        Some(net) => cut_back(k, b, e, beside, net, plane),
+                        None => Ok(false),
+                    },
+                    (None, Some(plane)) => turned_in_plane(k, b, e, face, plane),
+                    (None, None) => Ok(true),
+                };
+                match followed {
+                    Ok(true) => {}
+                    Err(e) if e.is_cancelled() => return Err(e),
+                    Ok(false) | Err(_) => {
+                        found.insert(e);
+                    }
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Whether the face `wall` is turned about a line in the plane `(origin, normal)` of the flat face
+/// beside it at its edge `e`, as at the end of a part turn: the plane holds the wall's profile there,
+/// and meets the wall again only across that line.
+///
+/// # Errors
+///
+/// Those of the topology's queries, of the net and its axis and of the edge's evaluation.
+fn turned_in_plane(
+    k: &Kernel,
+    b: &Brep,
+    e: crate::topology::EdgeId,
+    wall: FaceId,
+    (origin, normal): (Vec3, Vec3),
+) -> Result<bool> {
+    let tolerance = b.tolerance();
+    let (Some(surface), Some(curve)) = (
+        crate::topology::face::p2::surface(b, wall)?,
+        edge::curve(b, e)?,
+    ) else {
+        return Ok(false);
+    };
+    let ring = match analytic_of(k, surface, 0.0) {
+        Ok(Some(found)) if found.exact => match found.implicit {
+            Implicit::Torus { centre, axis, .. } => Some((centre, axis)),
+            _ => None,
+        },
+        Err(e) if e.is_cancelled() => return Err(e),
+        Ok(_) | Err(_) => None,
+    };
+    let turned = match ring {
+        Some(ring) => Some(ring),
+        None => match net::Net::of(k, surface, tolerance)? {
+            Some(net) => net.turned_about(k)?,
+            None => None,
+        },
+    };
+    let Some((centre, axis)) = turned else {
+        return Ok(false);
+    };
+    let at = curve.evaluate_point(k, edge::interval(b, e)?.evaluate(0.5))?;
+    // the line within the tolerance of the plane as far either way as the edge is from its point
+    let along = axis * (at - centre).length();
+    let off = |p: Vec3| (p - origin).dot(normal).abs();
+    Ok(off(centre + along) <= tolerance && off(centre - along) <= tolerance)
+}
+
+/// Whether the plane `(origin, normal)` cuts the face `wall`, held as a net that is no torus,
+/// back along itself from its edge `e`: `wall` leaves the edge towards one side of the plane at
+/// each of [`SMOOTH_AT`], the same one, and the whole edge lies on the other, to the body's
+/// tolerance. `false` for a wall held as anything else, and for one that would carry on, even from
+/// the end of its net (a sweep's flat end moved out): it may lean over the plane, which then meets it
+/// again on the far side of the lip. `false` too where the wall is not proved to run one way across
+/// the plane ([`net::Net::runs_one_way`]): one that falls and rises again meets it more than once, or,
+/// past the bottom of its dip, only beyond the crest, which would be cut away.
+///
+/// # Errors
+///
+/// Those of the topology's queries, of the binormals, of the edge's pieces, of the net and of the
+/// torus's recognition.
+fn cut_back(
+    k: &Kernel,
+    b: &mut Brep,
+    e: crate::topology::EdgeId,
+    wall: FaceId,
+    net: &Surface,
+    (origin, normal): (Vec3, Vec3),
+) -> Result<bool> {
+    if AnalyticSupport::of(net).is_some() {
+        return Ok(false);
+    }
+    let normal = normal.unitize()?;
+    let tolerance = b.tolerance();
+    let held = match net::Net::of(k, net, tolerance)? {
+        None => net::Net::of_kept_sweep(k, net, tolerance)?,
+        held => held,
+    };
+    // (a net closed round its turn is followed whatever is said of its edge)
+    if held.as_ref().is_some_and(net::Net::is_closed) {
+        return Ok(true);
+    }
+    let mut beside = None;
+    for edgeuse in edge::edgeuses(b, e, None, None)? {
+        if eu::face(b, edgeuse)? == Some(wall) {
+            beside = Some(edgeuse);
+            break;
+        }
+    }
+    let Some(beside) = beside else {
+        return Ok(false);
+    };
+    let interval = edge::interval(b, e)?;
+    let options = eu3::BinormalOptions::default();
+    let (mut rises, mut falls) = (true, true);
+    for t in SMOOTH_AT {
+        // (on the curve and the surface alone: no trim is made for it)
+        let at = eu3::evaluate_binormal(k, b, beside, interval.evaluate(t), true, &options)?;
+        let into = at.binormal.dot(normal);
+        rises &= into > 0.0;
+        falls &= into < 0.0;
+    }
+    let side = match (rises, falls) {
+        (true, false) => 1.0,
+        (false, true) => -1.0,
+        _ => return Ok(false),
+    };
+    // how far the edge lies on the side the wall runs to
+    let past = edge_maximum(b, e, &|x| (x - origin).dot(normal) * side, tolerance)?;
+    if past.is_none_or(|past| past > tolerance) {
+        return Ok(false);
+    }
+    let torus = analytic_of(k, net, 0.0)?
+        .is_some_and(|found| found.exact && matches!(found.implicit, Implicit::Torus { .. }));
+    if torus {
+        return Ok(false);
+    }
+    held.map_or(Ok(false), |held| held.runs_one_way(normal))
 }
 
 /// Whether the torus of the second of `faces` stands past the flat first one at their edge `e`,
@@ -638,8 +1176,10 @@ fn as_torus<'a>(k: &Kernel, base: &'a Surface) -> Result<Option<std::borrow::Cow
 
 /// Whether a move of the faces `moved` (each with its new surface) out of `b` would make a wall
 /// beside it run on straight where it ought to go on curving: a face that stays, held as a net,
-/// that is neither a plane, a quadric nor proved a torus ([`exact_class_reading`]), beside a face
-/// that does not move into the body as a plane. Moved in, such a wall only gets shorter.
+/// that is neither a plane, a quadric nor proved a revolved arc ([`exact_class_reading`]), beside a face
+/// that does not move into the body as a plane. Moved in, such a wall only gets shorter; moved out
+/// as a plane, it does not run on where its own surface still reaches the plane's new place
+/// ([`reaches_plane`]), as after an earlier move in.
 ///
 /// # Errors
 ///
@@ -647,19 +1187,20 @@ fn as_torus<'a>(k: &Kernel, base: &'a Surface) -> Result<Option<std::borrow::Cow
 pub fn lengthens_a_net(k: &Kernel, b: &Brep, moved: &[(FaceId, &Surface)]) -> Result<bool> {
     let tolerance = b.tolerance();
     for &(face, new) in moved {
-        let inward = match (
+        // (the plane's new place, its normal out of the body)
+        let plane = match (
             AnalyticSupport::of(new).map(|s| s.implicit()),
             crate::offset::offset_faces::outward_normal(k, b, face)?,
         ) {
             (Some(Implicit::Plane { origin, normal }), Some((at, out))) => {
                 let across = normal.dot(out);
-                across != 0.0 && (origin - at).dot(normal) / across <= 0.0
+                if across != 0.0 && (origin - at).dot(normal) / across <= 0.0 {
+                    continue;
+                }
+                (across != 0.0).then(|| (origin, normal * 1.0_f64.copysign(across)))
             }
-            _ => false,
+            _ => None,
         };
-        if inward {
-            continue;
-        }
         for e in crate::topology::face::p4::edges(b, face, None, false, None)? {
             for beside in edge::faces(b, e, None)? {
                 if moved.iter().any(|(f, _)| *f == beside) {
@@ -670,12 +1211,86 @@ pub fn lengthens_a_net(k: &Kernel, b: &Brep, moved: &[(FaceId, &Surface)]) -> Re
                 };
                 match exact_class_reading(k, surface, tolerance, true)? {
                     Some(Exact::Plane(_) | Exact::Quadric(_) | Exact::Torus(_)) => {}
-                    Some(Exact::Net(_)) | None => return Ok(true),
+                    Some(Exact::Net(_)) | None => {
+                        let reaches = match plane {
+                            Some(plane) => reaches_plane(k, b, e, surface, plane)?,
+                            None => false,
+                        };
+                        if !reaches {
+                            return Ok(true);
+                        }
+                    }
                 }
             }
         }
     }
     Ok(false)
+}
+
+/// How many steps a wall is followed in from its edge to the end of its surface
+/// ([`reaches_plane`]).
+const WALL_STEPS: u32 = 16;
+
+/// Whether `surface`, followed from the edge `e` of `b` along one of its parameters, comes to the
+/// plane `(origin, normal)`, whose normal points away from the edge, without turning back on the
+/// way: at both ends of the edge and at [`MOVED_AT`]. `false` where the edge has no curve or a
+/// point of it does not lie on the surface.
+///
+/// # Errors
+///
+/// Those of the topology's queries and the evaluations.
+fn reaches_plane(
+    k: &Kernel,
+    b: &Brep,
+    e: crate::topology::EdgeId,
+    surface: &Surface,
+    (origin, normal): (Vec3, Vec3),
+) -> Result<bool> {
+    use crate::surface::surface::p4::NoObject;
+    use crate::surface::surface::p5::DropPointOptions;
+    let Some(curve) = edge::curve(b, e)? else {
+        return Ok(false);
+    };
+    let interval = edge::interval(b, e)?;
+    let domain = surface.natural_uv_domain_with_nurb(k)?;
+    for t in [0.0, 1.0].into_iter().chain(MOVED_AT) {
+        let at = curve.evaluate_point(k, interval.evaluate(t))?;
+        let on = surface.drop_point::<NoObject>(k, at, &domain, &DropPointOptions::default())?;
+        if !on.success {
+            return Ok(false);
+        }
+        let uv = on.result_uv;
+        let ends = [
+            Point2::new(domain.min.x, uv.y),
+            Point2::new(domain.max.x, uv.y),
+            Point2::new(uv.x, domain.min.y),
+            Point2::new(uv.x, domain.max.y),
+        ];
+        let mut met = false;
+        for end in ends {
+            // (how far short of the plane)
+            let mut short = (origin - at).dot(normal);
+            for i in 1..=WALL_STEPS {
+                let step = uv + (end - uv) * (f64::from(i) / f64::from(WALL_STEPS));
+                let left = (origin - surface.evaluate_point(k, step)?).dot(normal);
+                if left.is_nan() || left >= short {
+                    break;
+                }
+                if left <= 0.0 {
+                    met = true;
+                    break;
+                }
+                short = left;
+            }
+            if met {
+                break;
+            }
+        }
+        if !met {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Where along each edge its place after the move is worked out ([`moved_edge_points`]).
@@ -986,6 +1601,16 @@ fn exact_class_reading(
         if let Some(found) = analytic_of(k, surface, 0.0)? {
             if found.exact && matches!(found.implicit, Implicit::Torus { .. }) {
                 return Ok(Some(Exact::Torus(found.implicit)));
+            }
+        }
+        // an arc whose centre is past the axis too, its `major` negative: the meeting is
+        // certified on its tube's own circle, or on the equation, which holds `major` squared.
+        // It is read off a dense grid, a moved wall holding more rounding than a proof of its
+        // patches allows; the reach then has the body's tolerance to spare over that gap
+        // (`record_extension_reach`)
+        if let Some(arc) = arc_of(k, surface, 0.0)? {
+            if !matches!(surface.kind(), SurfaceKind::OffsetSurface(_)) {
+                return Ok(Some(Exact::Torus(arc)));
             }
         }
     }
@@ -3437,10 +4062,15 @@ fn cylinder_section(
 /// The certified upper bound of the reach over a piece where a plane `(o, ν)` and a bare
 /// net meet in the edge's normal sections ([`local_extension_reach`]): the plane's trace
 /// `x0(s) + τ u(s)` there meets the net (or its extension) at a `τ` proved for every section
-/// of the piece (by linear-predictor Krawczyk [`net::line_meets_piece`] on closed nets and
-/// on a round that stays, and [`net::line_meets`] on open nets), `√(|x0 − p|² + τ²)` from the
-/// edge point; the same at the middle is the value that steers the halving. `guess` carries
-/// Newton's last root from piece to piece.
+/// of the piece, `√(|x0 − p|² + τ²)` from the edge point; the same at the middle is the value
+/// that steers the halving. `guess` carries Newton's last root from piece to piece.
+///
+/// `followed`: proved by [`net::line_meets_piece`], which takes the root's motion along the edge
+/// out of the proof. A box about the still root ([`net::line_meets`]) is as wide as that motion,
+/// and on a doubly curved net certifies only pieces so short that an edge has more of them than
+/// [`MAX_INTERVALS`]. Not `followed` where the wall may not be built to the meeting found on its
+/// net ([`walls_not_followed`]). A round that stays (solidcraft#39536) is tried so either way, and
+/// about the still root where that proves nothing.
 fn plane_net_piece(
     over: (Dv, Dv),
     mid: (Dv, Dv),
@@ -3448,6 +4078,7 @@ fn plane_net_piece(
     plane: Tangent,
     net: &net::Net,
     guess: &std::cell::Cell<Option<[f64; 3]>>,
+    followed: bool,
 ) -> PieceBound {
     let (Some(line), Some(mline)) = (
         plane_trace(over.0, over.1, plane.point, plane.raw),
@@ -3469,14 +4100,15 @@ fn plane_net_piece(
         let along = round_up(tau.mag() * net::length_bound(u));
         round_up(sqrt(round_up(foot2.hi.max(0.0) + round_up(along * along))))
     };
-    let predicted = || {
+    let u_over = centred(line.u, mline.u);
+    let x0_over = centred(line.x0, mline.x0);
+    let predicted = if followed || net.is_kept_round() {
         let derivs = |a: Dv| [a.x.d, a.y.d, a.z.d];
         let deriv_numbers = |a: Dv| Vec3::new(a.x.d.mid(), a.y.d.mid(), a.z.d.mid());
-        let u_over = centred(line.u, mline.u);
         let piece = net::LinePiece {
             x0_mid: values(mline.x0),
             u_mid: values(mline.u),
-            x0_over: centred(line.x0, mline.x0),
+            x0_over,
             dx0_over: derivs(line.x0),
             u_over,
             du_over: derivs(line.u),
@@ -3486,40 +4118,29 @@ fn plane_net_piece(
             mid_du: deriv_numbers(mline.u),
             dt,
         };
-        let Ok(Some((tau, tau_mid))) = net::line_meets_piece(net, &piece, guess) else {
-            return None;
-        };
-        let upper = reach(mean_value(line.foot2, mline.foot2, dt), tau, u_over);
-        let lower = match tau_mid {
-            Some(tau) => sqrt(mline.foot2.v.lo.max(0.0) + tau.mig() * tau.mig()),
-            None => 0.0,
-        };
-        Some((upper, lower))
+        net::line_meets_piece(net, &piece, guess).unwrap_or(None)
+    } else {
+        None
     };
-    // (solidcraft#39536) a round that stays too: along its arc the other enclosure narrows only
-    // as fast as the pieces, and runs out of them
-    let predicted = (net.is_closed() || net.is_kept_round())
-        .then(predicted)
-        .flatten();
-    let (upper, lower) = if let Some(found) = predicted {
-        found
-    } else if net.is_closed() {
+    let (tau, tau_mid) = if let Some(met) = predicted {
+        met
+    } else if net.is_closed() || (followed && !net.is_kept_round()) {
         return PieceBound::Unknown;
     } else {
         let at_middle = (numbers(mline.x0), numbers(mline.u));
-        let piece = (centred(line.x0, mline.x0), centred(line.u, mline.u));
-        let Ok(Some(tau)) = net::line_meets(net, piece, at_middle, guess) else {
+        let Ok(Some(tau)) = net::line_meets(net, (x0_over, u_over), at_middle, guess) else {
             return PieceBound::Unknown;
         };
-        let upper = reach(mean_value(line.foot2, mline.foot2, dt), tau, piece.1);
-        // a meeting at the middle, from its own box: its distance only steers the halving (it
-        // need not be the nearest meeting there, nor rounded down)
-        let lower =
-            match net::line_meets(net, (values(mline.x0), values(mline.u)), at_middle, guess) {
-                Ok(Some(tau)) => sqrt(mline.foot2.v.lo.max(0.0) + tau.mig() * tau.mig()),
-                _ => 0.0,
-            };
-        (upper, lower)
+        let middle = (values(mline.x0), values(mline.u));
+        let tau_mid = net::line_meets(net, middle, at_middle, guess);
+        (tau, tau_mid.unwrap_or(None))
+    };
+    let upper = reach(mean_value(line.foot2, mline.foot2, dt), tau, u_over);
+    // a meeting at the middle, from its own box: its distance only steers the halving (it
+    // need not be the nearest meeting there, nor rounded down)
+    let lower = match tau_mid {
+        Some(tau) => sqrt(mline.foot2.v.lo.max(0.0) + tau.mig() * tau.mig()),
+        None => 0.0,
     };
     if upper.is_finite() {
         PieceBound::Value {
@@ -5147,17 +5768,20 @@ pub fn local_extension_reach(
         &[],
         tangency_tol_radians,
         bounds,
-        true,
+        &Rounds::ALL,
         false,
+        &BTreeSet::new(),
     )
 }
 
 /// [`local_extension_reach`] where the move leaves out the faces `bands` (each with its two
 /// neighbours: a band the move closes, `set_eliminated_bands`): across an edge onto such a
 /// band, the surface met is the band's other neighbour's, which the face's new surface meets
-/// directly once the band is gone (solidcraft#19904). `round`: whether the operation carries
-/// tori on round their tubes ([`carries_round`]). `tori`: whether a face held as a net that is a
-/// torus is read as that torus ([`exact_class_reading`]).
+/// directly once the band is gone (solidcraft#19904). `round`: the tori and other revolved arcs
+/// the operation carries on round their tubes ([`carries_round`]). `tori`: whether a face held as
+/// a net that is a torus, or another revolved arc, is read as that ([`exact_class_reading`]).
+/// `not_followed`: the edges where a wall may not be built to the meeting found on its net
+/// ([`walls_not_followed`]).
 ///
 /// # Errors
 ///
@@ -5172,8 +5796,9 @@ pub fn local_extension_reach_across(
     bands: &[(FaceId, [FaceId; 2])],
     tangency_tol_radians: f64,
     bounds: &mut EdgeBounds,
-    round: bool,
+    round: &Rounds,
     tori: bool,
+    not_followed: &BTreeSet<crate::topology::EdgeId>,
 ) -> Result<Option<LocalReach>> {
     let tangent_sine = det::sin(tangency_tol_radians.abs().min(crate::math::PI / 2.0));
     let tolerance = b.tolerance();
@@ -5687,8 +6312,9 @@ pub fn local_extension_reach_across(
                 }
                 (&Exact::Plane(plane), Exact::Net(n)) | (Exact::Net(n), &Exact::Plane(plane)) => {
                     let guess = std::cell::Cell::new(None);
+                    let followed = n.is_closed() || !not_followed.contains(&e);
                     let piece = |over: (Dv, Dv), mid: (Dv, Dv), dt: Ivl| {
-                        Ok(plane_net_piece(over, mid, dt, plane, n, &guess))
+                        Ok(plane_net_piece(over, mid, dt, plane, n, &guess, followed))
                     };
                     let pair =
                         EdgeQuantity::Meeting(own_face.min(other_face), own_face.max(other_face));
@@ -5913,7 +6539,7 @@ fn extension_within(
     given: &[(FaceId, &Surface)],
     found: &LocalReach,
     tolerance: f64,
-    round: bool,
+    round: &Rounds,
 ) -> Result<Option<impl Fn(Vec3) -> f64>> {
     let Some(surface) = crate::topology::face::p2::surface(b, face)? else {
         return Ok(None);
@@ -6966,6 +7592,18 @@ mod tests {
     use crate::surface::surface::SurfaceKind;
     use crate::topology::brep::p1 as bp1;
     use crate::topology::EdgeId;
+
+    /// [`super::plane_net_piece`], the meeting followed along the edge.
+    fn plane_net_piece(
+        over: (Dv, Dv),
+        mid: (Dv, Dv),
+        dt: Ivl,
+        plane: Tangent,
+        net: &net::Net,
+        guess: &std::cell::Cell<Option<[f64; 3]>>,
+    ) -> PieceBound {
+        super::plane_net_piece(over, mid, dt, plane, net, guess, true)
+    }
 
     #[test]
     fn a_translated_rail_encloses_the_inserted_knot() {
@@ -10715,7 +11353,7 @@ mod tests {
             reach: 1.0,
             ..LocalReach::default()
         };
-        let within = extension_within(&k, &b, top, &[], &found, b.tolerance(), true)
+        let within = extension_within(&k, &b, top, &[], &found, b.tolerance(), &Rounds::ALL)
             .unwrap()
             .unwrap();
         let centre = Vec3::new(0.5, 1.0, 3.0);
@@ -10879,5 +11517,106 @@ mod tests {
             first_calls,
             "second plane-net lookup must hit EdgeBounds with 0 piece evaluations"
         );
+    }
+
+    /// #36371: a revolved top moved `d`, beside the end plane of its part turn. The plane holds
+    /// the axis, so it holds the meridian edge and the edge's normals: in every normal section
+    /// the moved net meets it `|d|` from the edge point, along the whole edge. The root moves
+    /// along the edge as fast as the edge point, so a box about the still root was as wide as
+    /// that motion; on these doubly curved nets it certified only pieces so short that the edge
+    /// ran past [`MAX_INTERVALS`] and had no bound. With the motion taken out, and each
+    /// piece's meeting looked for from its own edge point where the start carried from a distant
+    /// piece leads nowhere, it is bounded in a small part of them. The tops: the arc of radius 25 about (25, 0) from (40, 20) to
+    /// (10, 20), whose turn is the horn torus with no label, and a wavy cubic of two spans.
+    #[test]
+    #[allow(clippy::many_single_char_names)] // coordinates and weights
+    fn a_revolved_tops_meridian_on_its_end_plane_is_bounded_in_few_pieces() {
+        use crate::nurbs::b_spline_surface::BSplineSurface;
+        use crate::nurbs::srf_basic::Surface as Patch;
+        use crate::surface::offset_surface::OffsetSurface;
+        // the arc's middle control point is on both end tangents, 25 / cos from its centre
+        let cos = 0.8;
+        let arc = (
+            2,
+            vec![
+                [10.0, 20.0, 1.0],
+                [25.0, 25.0 / cos, cos],
+                [40.0, 20.0, 1.0],
+            ],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        );
+        let wave = (
+            3,
+            [
+                [10.0, 20.0],
+                [17.0, 26.0],
+                [25.0, 20.0],
+                [33.0, 25.0],
+                [40.0, 20.0],
+            ]
+            .map(|[r, z]| [r, z, 1.0])
+            .to_vec(),
+            vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0],
+        );
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let turn = [[1.0, 0.0, 1.0], [1.0, 1.0, half], [0.0, 1.0, 1.0]];
+        let k = Kernel::default();
+        let tolerance = 1e-5;
+        for (name, (degree, profile, knots)) in [("arc", arc), ("wave", wave)] {
+            let rows = profile
+                .iter()
+                .map(|&[r, z, w]| {
+                    turn.iter()
+                        .map(|&[x, y, t]| {
+                            CPoint::new(r * x * w * t, r * y * w * t, z * w * t, w * t)
+                        })
+                        .collect()
+                })
+                .collect();
+            let round = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+            let patch = Patch::new(rows, degree, 2, knots.clone(), round).unwrap();
+            let top = Surface::from(BSplineSurface::from_gw_nurb(&patch));
+            let edge = NurbsCurve {
+                p: degree,
+                n: profile.len(),
+                u: knots,
+                pw: profile
+                    .iter()
+                    .flat_map(|&[r, z, w]| [r * w, 0.0, z * w, w])
+                    .collect(),
+            };
+            let end = Tangent {
+                point: Vec3::ZERO,
+                normal: Vec3::Y,
+                raw: Vec3::Y,
+            };
+            for d in [1.0_f64, -1.0, 0.01] {
+                let moved = OffsetSurface::new(&k, d, top.clone(), true, 0).unwrap();
+                let Some(Exact::Net(net)) =
+                    exact_class(&k, &Surface::from(moved), tolerance).unwrap()
+                else {
+                    panic!("{name} {d}: a moved net");
+                };
+                let pieces = std::cell::Cell::new(0_usize);
+                let guess = std::cell::Cell::new(None);
+                let piece = |over: (Dv, Dv), mid: (Dv, Dv), dt: Ivl| {
+                    pieces.set(pieces.get() + 1);
+                    Ok(plane_net_piece(over, mid, dt, end, &net, &guess))
+                };
+                let whole = crate::geom::extent1d::Extent1d::from_raw(0.0, 1.0);
+                let found =
+                    interval_maximum(&k, &edge, whole, &piece, tolerance, Slack::Attained).unwrap();
+                let pieces = pieces.get();
+                let Some((reach, apart, _)) = found else {
+                    panic!("{name} {d}: no certified bound after {pieces} pieces");
+                };
+                assert!(!apart, "{name} {d}");
+                // at least the meeting's distance, and at most as much again
+                let by = d.abs();
+                let within = reach >= by - 1e-12 && reach <= 2.0 * by + tolerance;
+                assert!(within, "{name} {d}: {reach}");
+                assert!(pieces < MAX_INTERVALS / 16, "{name} {d}: {pieces} pieces");
+            }
+        }
     }
 }
