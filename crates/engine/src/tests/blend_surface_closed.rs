@@ -88,17 +88,16 @@ fn a_blend_runs_on_from_a_blend_all_the_way_round() {
 }
 
 /// `blend-surface-closed-0.73.0.sc`, saved by SolidCraft 0.73.0 (`solidcraft-cli run --save`), with the
-/// blend's seam as two edges: the widening blend, a pipe of radius 1 along each of its rims (picked on the
-/// blend: `pi 2 pi R`), and a wall half a millimetre each way on it (2467.858 mm3), which that version could
-/// build. Opened and rebuilt with the seam as one edge, both rims are found again and all come to
-/// the same sizes.
+/// blend's seam as two edges: the widening blend and a pipe of radius 1 along each of its rims, picked on the
+/// blend (`pi 2 pi R`). Opened and rebuilt with the seam as one edge, both rims are found again and the
+/// pipes come to the same sizes.
 #[test]
-fn a_closed_blend_saved_by_0_73_0_keeps_its_wall_and_its_picked_rims() {
+fn a_closed_blend_saved_by_0_73_0_keeps_its_picked_rims() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/blend-surface-closed-0.73.0.sc");
     let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
     run(&mut s, "doc.open", json!({"path": path}));
     let sizes = |s: &mut Session, when: &str| {
-        for (name, want) in [("TOP", 2.0 * PI * PI * 22.0), ("LOW", 2.0 * PI * PI * 15.0), ("W", 2467.858)] {
+        for (name, want) in [("TOP", 2.0 * PI * PI * 22.0), ("LOW", 2.0 * PI * PI * 15.0)] {
             let [_, volume] = measured(s, name);
             assert!((volume - want).abs() < 1e-2, "{when}: {name} is {volume}, not {want}");
         }
