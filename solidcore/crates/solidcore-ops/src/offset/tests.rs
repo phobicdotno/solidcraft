@@ -8292,12 +8292,9 @@ fn a_domed_pins_dome_moves_up_past_its_own_centre() {
     for (r, h) in [(8.2_f64, 8.0_f64), (9.0, 8.0), (14.0, 8.0), (20.0, 8.0)] {
         let c = (r * r - h * h).sqrt();
         let floor = 0.5 * c;
-        for step in [0.9, 1.1, 1.5, 2.0, 3.0, 5.0, 6.0, 8.0] {
-            // The pin's side is half a step high, and its seam is carried on by ten times its
-            // length: past 5 steps it no longer reaches the dome. The move is then refused, or a
-            // second piece of seam closes the rest (solidcraft#41165, not this issue): the part is
-            // right and valid, with an edge and a vertex more.
-            let in_reach = step <= 5.0;
+        for step in [0.9, 1.1, 1.5, 2.0, 3.0, 5.0, 6.0, 8.0, 40.0] {
+            // (solidcraft#41165: the pin's side is half a step high, and its seam was carried on by
+            // ten times its length, so that past 5 steps it did not reach the dome)
             let ball = make_sphere([0.0; 3], r).unwrap();
             let pin = make_cylinder([0.0, 0.0, floor], h, 3.0 * r).unwrap();
             let b = crate::boolean::boolean(ball, pin, crate::BooleanOp::Intersect)
@@ -8317,18 +8314,88 @@ fn a_domed_pins_dome_moves_up_past_its_own_centre() {
                 [0.0, 0.0, 1.0],
                 0.0,
             );
-            if !in_reach && moved.is_err() {
-                continue;
-            }
             assert!(moved.unwrap(), "r {r}, {step} c");
             let cap = PI * (r - c) * (r - c) * (2.0 * r + c) / 3.0;
             let want = PI * h * h * (c - floor + step * c) + cap;
             let got = volume(&b);
             assert!(rel(got, want) < 1e-9, "r {r}, {step} c: {got} vs {want}");
-            if in_reach {
-                assert_eq!(b.counts().unwrap(), counts, "r {r}, {step} c");
-            }
+            assert_eq!(b.counts().unwrap(), counts, "r {r}, {step} c");
             b.check_solid().unwrap();
+        }
+    }
+}
+
+/// solidcraft#41165: a short pin's flat top moved up by more than ten times the pin's height. The seam
+/// of its side was carried on by ten times its length, stayed where it was, and a second piece closed
+/// the rest: a fourth edge on a pin of three.
+#[test]
+fn a_short_pin_moved_far_up_keeps_its_seam_in_one_piece() {
+    all_fixes();
+    for up in [5.0, 9.5, 10.5, 40.0, 1000.0] {
+        let b = make_cylinder([0.0; 3], 8.0, 1.0).unwrap();
+        let o = order(&b);
+        let face = through(&b, &o, [3.0, 2.0, 1.0]);
+        let (still, z) = ([0.0; 3], [0.0, 0.0, 1.0]);
+        assert!(transform_face(&b, &o, face, [0.0, 0.0, up], still, z, 0.0).unwrap());
+        let (got, want) = (volume(&b), PI * 64.0 * (1.0 + up));
+        assert!(rel(got, want) < 1e-9, "{up}: {got} vs {want}");
+        assert_eq!(b.counts().unwrap(), [3, 3, 2], "{up}");
+        b.check_solid().unwrap();
+    }
+}
+
+/// solidcraft#41165: the same on a cone, whose seam runs into its tip: a frustum 1 high from radius 8
+/// to 7.5 with its tip 16 up, its top moved up to near the tip, and one that grows wider upwards.
+/// Past the tip there is no such part: refused, the body as it was.
+#[test]
+fn a_short_cone_moved_far_keeps_its_seam_in_one_piece() {
+    all_fixes();
+    for (top, up) in [
+        (7.5, 9.0),
+        (7.5, 12.0),
+        (7.5, 14.9),
+        (8.5, 12.0),
+        (8.5, 90.0),
+    ] {
+        let b = crate::make_cone([0.0; 3], 8.0, top, 1.0).unwrap();
+        let o = order(&b);
+        let face = through(&b, &o, [3.0, 2.0, 1.0]);
+        let (still, z) = ([0.0; 3], [0.0, 0.0, 1.0]);
+        assert!(transform_face(&b, &o, face, [0.0, 0.0, up], still, z, 0.0).unwrap());
+        let (high, r) = (1.0 + up, 8.0 + (top - 8.0) * (1.0 + up));
+        let (got, want) = (volume(&b), PI * high * (64.0 + 8.0 * r + r * r) / 3.0);
+        assert!(rel(got, want) < 1e-9, "{top} by {up}: {got} vs {want}");
+        assert_eq!(b.counts().unwrap(), [3, 3, 2], "{top} by {up}");
+        b.check_solid().unwrap();
+    }
+    let b = crate::make_cone([0.0; 3], 8.0, 7.5, 1.0).unwrap();
+    let (o, before) = (order(&b), volume(&b));
+    let face = through(&b, &o, [3.0, 2.0, 1.0]);
+    let past = [0.0, 0.0, 20.0];
+    assert!(transform_face(&b, &o, face, past, [0.0; 3], [0.0, 0.0, 1.0], 0.0).is_err());
+    assert!(rel(volume(&b), before) < 1e-12);
+}
+
+/// solidcraft#41165: the same pin's top moved up and then on, or back down: past ten times its height every second
+/// move was refused, as the seam was in two pieces.
+#[test]
+fn a_short_pin_moved_far_up_moves_again() {
+    all_fixes();
+    for up in [9.5, 10.5, 40.0] {
+        for then in [-up, -5.0, 5.0] {
+            let b = make_cylinder([0.0; 3], 8.0, 1.0).unwrap();
+            let mut top = 1.0;
+            for d in [up, then] {
+                let o = order(&b);
+                let face = through(&b, &o, [3.0, 2.0, top]);
+                let (still, z) = ([0.0; 3], [0.0, 0.0, 1.0]);
+                let moved = transform_face(&b, &o, face, [0.0, 0.0, d], still, z, 0.0);
+                assert!(moved.unwrap(), "{up}, then {then}");
+                top += d;
+                let (got, want) = (volume(&b), PI * 64.0 * top);
+                assert!(rel(got, want) < 1e-9, "{up}, then {then}: {got} vs {want}");
+                assert_eq!(b.counts().unwrap(), [3, 3, 2], "{up}, then {then}");
+            }
         }
     }
 }

@@ -325,6 +325,86 @@ fn a_round_top_0_71_0_made_wider_than_its_wall_is_right_after_undo() {
     assert!(s.model.results.iter().all(|r| r.error.is_none()), "{:?}", s.model.results);
 }
 
+/// `transform-face-short-pin-far-up-0.73.0.sc`, saved by SolidCraft 0.73.0 (`solidcraft-cli run
+/// --save`): a pin of radius 8, 1 high, its top moved up 40, the seam of its side in two pieces
+/// (#41165), so that 0.73.0 refused every further move of the top. The rebuild has the seam in one
+/// piece, which is the same shape: nothing is said, and the top moves again.
+#[test]
+fn a_short_pin_0_73_0_moved_far_up_moves_again() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/transform-face-short-pin-far-up-0.73.0.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    let edges = |s: &mut Session| run(s, "model.edges", json!({"body": "Pin"}))["edges"].as_array().unwrap().len();
+    assert_eq!(edges(&mut s), 4, "shown as 0.73.0 saved it");
+    let said = s.settle_recheck(true);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(edges(&mut s), 3, "the rebuild");
+    for (from, up) in [(41.0, -5.0), (36.0, -35.0), (1.0, 60.0)] {
+        run(&mut s, "solid.transform_face", json!({"body": "Pin", "face": [3, 2, from], "translate": [0, 0, up]}));
+        assert!(s.model.results.iter().all(|r| r.error.is_none()), "{from} by {up}: {:?}", s.model.results);
+        let want = 64.0 * PI * (from + up);
+        assert!(rel(volume(&mut s), want) < 1e-9, "{from} by {up}: {} not {want}", volume(&mut s));
+        assert_eq!(edges(&mut s), 3, "{from} by {up}");
+    }
+}
+
+/// `construct-corners-of-a-seam-in-two-pieces-0.73.0.sc`, saved by SolidCraft 0.73.0: a pin of radius 8,
+/// 1 high, its top moved up 10.5, the seam of its side in two pieces (#41165), and a construction
+/// point on each end of the seam and on the vertex between the pieces, at z 1. The corners are
+/// saved by their edges' names, `F1:side~1` and `F1:side~2` among them. With the seam in one piece,
+/// the ends are still found and follow the top; the vertex between them is gone and asks for a new
+/// pick. Taken as the nearest corner, it went to z 0, and the top's point did when the top moved to
+/// 41, both without a message.
+#[test]
+fn the_ends_of_a_seam_0_73_0_cut_in_two_are_found_and_the_vertex_between_asks_again() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/construct-corners-of-a-seam-in-two-pieces-0.73.0.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    s.settle_recheck(true);
+    let height = |s: &Session, name: &str| {
+        s.model.state().construct.iter().find(|c| c.name == name).map(|c| match &c.geom {
+            solidcraft_doc::construct::ConstructGeom::Point(p) => p.z,
+            other => panic!("{name}: {other:?}"),
+        })
+    };
+    // 40 and 30 up, the old top at 11.5 is nearer to the bottom than to the new one
+    for up in [10.5, 40.0, 30.0, 5.0] {
+        run(&mut s, "timeline.edit", json!({"feature": "TransformFace1", "set": {"translate": ["0", "0", up.to_string()]}}));
+        let (bottom, top) = (height(&s, "Bottom").unwrap(), height(&s, "Top").unwrap());
+        assert!(bottom.abs() < 1e-9 && (top - 1.0 - up).abs() < 1e-9, "{up}: {bottom} and {top}");
+        assert_eq!(height(&s, "Between"), None, "{up}");
+        let failed: Vec<&str> = s.model.results.iter().filter_map(|r| r.error.as_deref()).collect();
+        assert!(matches!(failed[..], [e] if e.contains("`F1:side~1` no longer exists as it was picked; reselect it")), "{up}: {failed:?}");
+    }
+}
+
+/// #41165: a pin split in two, whose halves share the name of their seam, `F1:side`, with a bore
+/// through the seam of the lower half, `F1:side~1` and `F1:side~2` there. A construction point where
+/// the bore's rim crosses the seam goes with the bore: up 5, from z 12 to 17. The upper half, first
+/// in the design, has its seam whole, and that is not the piece: taken for it, the point went to the
+/// nearest corner, z 13.
+#[test]
+fn a_corner_on_a_cut_seam_is_not_looked_for_on_the_other_half_of_a_split_pin() {
+    // where the pin's seam runs
+    let (x, y) = (6.542_945_545_263_818_6, 4.603_244_898_081_391);
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 8, "height": 40, "body_name": "Pin"}));
+    run(&mut s, "solid.split_body", json!({"body": "Pin", "plane": {"origin": [0, 0, 20], "normal": [0, 0, 1]}}));
+    run(&mut s, "parameters.add", json!({"name": "up", "expression": "10 mm"}));
+    run(&mut s, "sketch.create", json!({"plane": {"origin": [0, 0, 0], "x_dir": [-y / 8.0, x / 8.0, 0], "y_dir": [0, 0, 1]}, "name": "H"}));
+    run(&mut s, "sketch.circle.center", json!({"center": [0, "up"], "radius": 2}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"sketch": "H", "distance": 40, "direction": "symmetric", "operation": "cut", "targets": ["Pin (1)"]}));
+    run(&mut s, "construct.point.vertex", json!({"point": {"vertex": [x, y, 12], "body": "Pin (1)"}, "name": "P"}));
+    let height = |s: &Session| match s.model.state().construct.iter().find(|c| c.name == "P").map(|c| &c.geom) {
+        Some(solidcraft_doc::construct::ConstructGeom::Point(p)) => p.z,
+        other => panic!("{other:?}"),
+    };
+    assert!((height(&s) - 12.0).abs() < 1e-6, "{}", height(&s));
+    run(&mut s, "parameters.change", json!({"name": "up", "expression": "15 mm"}));
+    assert!((height(&s) - 17.0).abs() < 1e-6, "{}", height(&s));
+}
+
 /// `transform-face-leaves-round-0.70.0.sc`, saved by SolidCraft 0.70.0: a 30 x 30 x 10 block, a
 /// boss of radius 3 up to 6 above its top, a fillet of 0.8 round the boss's foot, and a Transform
 /// Face that moves the top 3 up. 0.70.0 left the fillet behind, in a pit 3 deep between the boss
