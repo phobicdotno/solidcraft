@@ -3,6 +3,10 @@
 //! wall ([`RoomReason::EndOverflowsSideEdge`]), built as the part is drawn: the round on the
 //! part before the opening was cut, the opening then cut through it.
 //!
+//! So is one the kernel fails to build beside such an opening, after every other answer
+//! (solidcraft#41243): a round just as high as a cross hole's top touches the hole's rim in one
+//! point.
+//!
 //! The kernel plans it ([`solidcore::blend::past_opening`]: the opening's column, the
 //! material of the round's two faces carried on across it, and of the faces the opening's walls
 //! rise to); here the steps are built with the booleans: the part filled with that material
@@ -166,7 +170,9 @@ fn within(column: &Body, s: Support) -> Result<Option<Body>> {
 /// `body` takes the result; the faces the round made, by index in its face list. `None`,
 /// `body` untouched, where the kernel plans no such end, a boolean gives nothing, the edges are
 /// not found again on the filled part, one of them runs on past the openings there into an edge
-/// that was not picked, or the round there is refused.
+/// that was not picked, or the round there is refused. With `one_piece`, neither is it built where
+/// an opening's column comes out again behind the opening's floor: what is cut away at the end would
+/// take a piece of the round on the part's far side with it (#41236).
 ///
 /// # Errors
 /// The round's cancellation, the session running out of fuel, and [`Error::ChangedMeanwhile`]
@@ -178,6 +184,7 @@ pub(super) fn round_past_opening(
     each: &[f64],
     options: BlendOptions,
     split: SplitEnds,
+    one_piece: bool,
 ) -> Result<Option<Vec<usize>>> {
     let Some(&radius) = each.first() else {
         return Ok(None);
@@ -258,6 +265,9 @@ pub(super) fn round_past_opening(
         else {
             return Ok(None);
         };
+        if one_piece && tool.solid_count()? != 1 {
+            return Ok(None);
+        }
         columns.push(col);
         tools.push(tool);
     }
