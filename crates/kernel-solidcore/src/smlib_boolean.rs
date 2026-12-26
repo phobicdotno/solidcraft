@@ -167,8 +167,9 @@ mod smlib {
     /// Where a drawn outline of one dips a little through a flat face of the other, the dip is cut as
     /// drawn ([`solidcore_ops::session::taking_drawn_dips`], #41200). An outline that weaves about the
     /// face may give no sound body so: then all of it is done again with the dips put on the outline's
-    /// edge, and that answer is taken where it is one. A result with nothing left is none either: two
-    /// bodies of which one dips into the other have something in common, and neither holds the other.
+    /// edge, and that answer is taken where it is one. So it is where nothing is left the first time:
+    /// where that is right, as the outline leaves the plane beside the face, the second time gives
+    /// nothing either.
     pub(crate) fn boolean(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
         let dips = solidcore_ops::session::DrawnDips::cut();
         let first = boolean_with_dips(a, b, op, &dips);

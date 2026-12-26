@@ -291,20 +291,19 @@ fn trying_again<R>(f: impl FnOnce() -> R) -> R {
 }
 
 /// Runs `f` with this thread's calls reading contacts by `readings` ([`ContactReadings`]), and
-/// points near poles as before, putting back the thread's own after it, also when `f` panics.
+/// points near poles and the dips of drawn outlines as before, putting back the thread's own after it, also when `f` panics.
 fn reading_contacts<R>(readings: ContactReadings, f: impl FnOnce() -> R) -> R {
     let own = CONTACTS.with(|c| c.borrow().clone());
     let readings = readings
         .with_poles(own.poles().clone())
-        .with_kept_short(own.kept_short().clone());
+        .with_kept_short(own.kept_short().clone())
+        .with_drawn_dips(own.drawn_dips());
     with_readings(readings, f)
 }
 
 /// Runs `f` with this thread's booleans taking the shallow dips of a drawn outline through a flat
 /// face as `dips` says and noting them there ([`DrawnDips`], tangency-labs/solidcraft#41200), and
-/// everything else as before, putting back the thread's own after it, also when `f` panics. It goes
-/// round each single attempt, inside the other `settling_` functions, which start from readings of
-/// their own.
+/// everything else as before, putting back the thread's own after it, also when `f` panics.
 pub fn taking_drawn_dips<R>(dips: &DrawnDips, f: impl FnOnce() -> R) -> R {
     let readings = CONTACTS.with(|c| c.borrow().with_drawn_dips(dips));
     with_readings(readings, f)

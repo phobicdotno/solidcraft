@@ -809,6 +809,12 @@ impl ContactReadings {
         }
     }
 
+    /// What these do with the dips of drawn outlines.
+    #[must_use]
+    pub const fn drawn_dips(&self) -> &DrawnDips {
+        &self.drawn_dips
+    }
+
     /// Whether a dip of a drawn outline is cut as drawn ([`DrawnDips`]).
     pub(crate) const fn cuts_drawn_dips(&self) -> bool {
         self.drawn_dips.cut
