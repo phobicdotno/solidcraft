@@ -2971,3 +2971,27 @@ fn a_round_wider_than_a_notchs_chamfer_on_a_spline_side_builds() {
         assert!((v - 13_968.616_885).abs() < 1e-4, "{v}");
     });
 }
+
+/// #41243: a disc of radius 40, 12 high, with a boss of radius 20, 30 high, and a cross hole along x from
+/// the axis out. A round of the boss's foot that is just as high as the hole's top was refused, while
+/// 0.01 mm less or more built. The volumes of the exact ones are the issue's, and worked out by hand
+/// (the round summed level by level, less what the hole takes out of it).
+#[test]
+fn a_bosss_foot_is_rounded_just_as_high_as_a_cross_holes_top() {
+    for (radius, z, round, want) in [
+        (5.0, 9.0, 2.0, 95_210.475_685),
+        (5.0, 9.0, 1.999_99, 95_210.474_627),
+        (5.0, 9.0, 2.01, 95_211.536_341),
+        (5.0, 10.0, 3.0, 95_514.376_334),
+        (4.0, 10.0, 2.0, 96_311.344_955),
+    ] {
+        let mut s = Session::default();
+        run(&mut s, "solid.cylinder", json!({"base": [0, 0, 0], "radius": 40, "height": 12}));
+        run(&mut s, "solid.cylinder", json!({"base": [0, 0, 12], "radius": 20, "height": 30, "operation": "join"}));
+        run(&mut s, "solid.cylinder", json!({"base": [0, 0, z], "axis": [1, 0, 0], "radius": radius, "height": 60, "operation": "cut"}));
+        run(&mut s, "solid.fillet", json!({"edges": [[-20, 0, 12]], "radius": round}));
+        assert!(s.model.results.iter().all(|r| r.error.is_none()), "{:?}", s.model.results);
+        let got = volume(&mut s);
+        assert!((got - want).abs() < 1e-3, "hole {radius} at {z}, round {round}: {got}, want {want}");
+    }
+}

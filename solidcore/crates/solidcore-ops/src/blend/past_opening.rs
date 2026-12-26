@@ -3,6 +3,10 @@
 //! wall ([`RoomReason::EndOverflowsSideEdge`]), built as the part is drawn: the round on the
 //! part before the opening was cut, the opening then cut through it.
 //!
+//! So is one the kernel fails to build beside such an opening, after every other answer
+//! (solidcraft#41243): a round just as high as a cross hole's top touches the hole's rim in one
+//! point.
+//!
 //! The kernel plans it ([`solidcore::blend::past_opening`]: the opening's column, the
 //! material of the round's two faces carried on across it, and of the faces the opening's walls
 //! rise to); here the steps are built with the booleans: the part filled with that material

@@ -6812,7 +6812,7 @@ fn blend_routes(
         }
         other => other,
     };
-    match blended {
+    let blended = match blended {
         // (not upstream) an outside and an inside round that overrun each other, one side
         // first. Bands that overlap on the wall between two edges closed on themselves (a low
         // round step's top edge and its foot) have no free ends to cross past, so
@@ -6905,6 +6905,48 @@ fn blend_routes(
                 Ok(Some(made)) => Ok(made),
                 Err(e) => Err(e),
                 Ok(None) => Err(refused),
+            }
+        }
+        other => other,
+    };
+    match blended {
+        // (not upstream, tangency-labs/solidcraft#41243) last of all, a concave round that ends on
+        // an opening's wall and that the kernel fails to build: the round on the part before the
+        // opening was cut, as where the end overflows its side edge above. A round just as high as
+        // a cross hole's top touches the hole's rim in one point, and the executive finds no
+        // surface for it. On the filled part there is no such touch
+        Err(refused)
+            if matches!(
+                refused,
+                Error::BlendFailed {
+                    class: solidcore::error::ErrorKind::Failed,
+                    ..
+                }
+            ) && kind == Blend::Round
+                && in_turn == InTurn::No
+                && corners == Corners::Filled
+                && setbacks.is_empty()
+                && edge_turns.is_empty()
+                && !estimated_sizes() =>
+        {
+            let note = crate::session::note();
+            let failed = crate::session::failed_so_far();
+            match crate::attempts::run_opt("ops.blend.round_past_opening", || {
+                past_opening::round_past_opening(body, order, edges, &each, options, split)
+            }) {
+                Ok(Some(made)) => Ok(Blended {
+                    dropped: vec![false; edges.len()],
+                    holes: Vec::new(),
+                    made,
+                }),
+                Err(e @ (Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile)) => {
+                    Err(e)
+                }
+                Ok(None) | Err(_) => {
+                    crate::session::note_back(note);
+                    crate::session::failure_back(failed);
+                    Err(refused)
+                }
             }
         }
         other => other,
