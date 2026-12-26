@@ -370,3 +370,34 @@ fn a_shell_to_the_outside_has_walls_on_every_face_of_touching_solids() {
         }
     }
 }
+
+/// #41481: the low box opened at the wall it shares with the other, the walls outside, and the pick at
+/// the centre of a triangle of the other's wall, where that wall's own sample would be: the opened face
+/// is still the low box's. By hand: outside, the low box is 11 x 12 x 12 and the other 12 x 12 x 12,
+/// which share 1 x 9 x 9. Inside, both are taken out, and 3 further through the opening, where of the
+/// 8 x 8 beside the other's outer walls 7 x 7 is its own hollow. The kernel may refuse to make it.
+#[test]
+fn an_opened_face_between_touching_solids_is_no_other_solids_wall() {
+    let beside: Cuboid = [[10.0, 3.0, 3.0], [20.0, 13.0, 13.0]];
+    let want = 11.0 * 144.0 + 1728.0 - 81.0 - 2000.0 - 3.0 * (64.0 - 49.0);
+    for order in [[LOW, beside], [beside, LOW]] {
+        let mut s = inserted(&order);
+        let faces = run(&mut s, "model.faces", json!({"body": "Import"}));
+        // (both walls hold 100: the low box's has its middle at y = 5)
+        let of_low = |f: &&Value| {
+            let at = |k: usize| f["centroid"][k].as_f64().unwrap();
+            (at(0) - 10.0).abs() < 1e-9 && (at(1) - 5.0).abs() < 1e-9 && (at(2) - 5.0).abs() < 1e-9
+        };
+        let name = faces["faces"].as_array().unwrap().iter().find(of_low).unwrap()["name"].clone();
+        let third = 1.0 / 3.0;
+        let ends = [(3.0 + 3.0 + 13.0) * third, (3.0 + 13.0 + 13.0) * third];
+        for (y, z) in ends.into_iter().flat_map(|y| ends.map(|z| (y, z))) {
+            let mut s = inserted(&order);
+            let pick = json!({"point": [10.0, y, z], "name": name});
+            let made = s.execute("solid.shell", &json!({"faces": [pick], "body": "Import", "thickness": 1, "direction": "outside"}));
+            let got = volume_of_all(&mut s);
+            let want = if made.is_ok() { want } else { 2000.0 };
+            assert!((got - want).abs() < 1e-6, "{order:?} at {y}, {z}: {got} for {want}, {made:?}");
+        }
+    }
+}

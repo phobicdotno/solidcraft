@@ -2168,8 +2168,8 @@ pub fn is_inner_shell_of_tri(
 /// the next sample is tried. (Not upstream, SolidCraft#39525) A face use's ray that starts close
 /// to another face ([`starts_on_sliver`]) answers only where no other ray does, as in
 /// [`crate::topology::topology_traverser::is_inner_shell`]. (Not upstream, solidcraft#41481) So
-/// does a ray that says no and crosses the walls of two touching solids in one place
-/// ([`crosses_touching_shells`]).
+/// does a ray that crosses the walls of two touching solids in one place
+/// ([`crosses_touching_shells`]) and says no, or says yes without an `outer`.
 /// Returns [`SM_TRUE`], [`SM_FALSE`] or [`SM_UNSURE`] (no ray decided).
 ///
 /// The random directions and the face samples' dithers come from one generator the call
@@ -2593,8 +2593,9 @@ fn is_inner_shell_of_holding(
             };
             let answer = if inside { SM_TRUE } else { SM_FALSE };
             // (not upstream, solidcraft#41481) a "no" that may come of the crossing lost where two
-            // solids touch: it answers only where no other ray does
-            if at_touching_shells && !inside {
+            // solids touch: it answers only where no other ray does. So does a "yes" to no outer
+            // shell, an empty stack, where the shell left is lost and the one entered is left again
+            if at_touching_shells && (!inside || outer.is_none()) {
                 *doubtful = doubtful.or(Some(answer));
                 found_solution = false;
                 continue;

@@ -37961,8 +37961,9 @@ fn face_triangles(b: &ModelBody) -> Vec<(usize, [Vec3; 3])> {
 /// [`face_samples`] with the face of each, and which way the face looks at those of the points where
 /// another lies on it, for [`kernel::meant_faces_scope`]. Where two solids of one body touch, a point
 /// on the wall of the one can lie on the wall of the other too, and names the first of the two
-/// (#41481). No two of the points are the same, so each has one answer.
-fn face_samples_told_apart(b: &ModelBody) -> (Vec<(usize, Vec3)>, Vec<(Vec3, Vec3)>) {
+/// (#41481). No two of the points are the same, and none is one of `picks`, which name faces of their
+/// own, so each has one answer.
+fn face_samples_told_apart(b: &ModelBody, picks: &[Vec3]) -> (Vec<(usize, Vec3)>, Vec<(Vec3, Vec3)>) {
     // On the faces themselves where those are curved, `k` steps beside the triangles' centres.
     let beside = |triangles: &[(usize, [Vec3; 3])], k: u32| -> Vec<(usize, Vec3)> {
         let aside = f64::from(k) / 30.0;
@@ -37976,7 +37977,7 @@ fn face_samples_told_apart(b: &ModelBody) -> (Vec<(usize, Vec3)>, Vec<(Vec3, Vec
     let triangles = face_triangles(b);
     let mut samples: Vec<(usize, Vec3)> = Vec::new();
     for (triangle, first) in triangles.iter().zip(beside(&triangles, 0)) {
-        let taken = |(_, at): &(usize, Vec3)| samples.iter().any(|(_, other)| other.dist(*at) <= b.body.tolerance());
+        let taken = |(_, at): &(usize, Vec3)| samples.iter().map(|(_, other)| other).chain(picks).any(|other| other.dist(*at) <= b.body.tolerance());
         let elsewhere = || (1..8).flat_map(|k| beside(&[*triangle], k)).find(|at| !taken(at));
         let sample = if taken(&first) { elsewhere().unwrap_or(first) } else { first };
         samples.push(sample);
@@ -39828,7 +39829,7 @@ fn eval_feature_kind(
                             let opened = |p: &Vec3| open_faces.contains(&crate::appearance::face_index_at(&mb, *p));
                             (face_samples(&mb).into_iter().filter(|p| !opened(p)).collect(), Vec::new())
                         } else {
-                            let (samples, meant) = face_samples_told_apart(&mb);
+                            let (samples, meant) = face_samples_told_apart(&mb, &open);
                             let walls = samples.into_iter().filter(|(face, _)| !open_faces.contains(&Some(*face)));
                             (walls.map(|(_, p)| p).collect(), meant)
                         };
