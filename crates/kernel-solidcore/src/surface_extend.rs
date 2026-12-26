@@ -680,6 +680,45 @@ fn keeps_corner(r: &brep::Brep, at: u32, longer: &Body, alone: &Body) -> Result<
     Ok(longer.record().vertices.iter().any(|v| v.point.iter().zip(p).all(|(a, b)| (a - b).abs() <= tol)))
 }
 
+/// How much shorter an extension that came round onto the sheet is built again
+/// ([`continued_open`]): this share of its length at least,
+const OPEN_BY: f64 = 1e-3;
+/// this many times what tells its far end from the sheet ([`far_tolerance`]), as the gap round a
+/// cone is narrower at the thin end than at the middle, where it is measured,
+const OPEN_TOLERANCES: f64 = 50.0;
+/// and this share of its length at most.
+const OPEN_BY_AT_MOST: f64 = 0.1;
+
+/// [`continued`] for an extension built `length` long to be cut back at a target, its far end
+/// kept off the sheet. The search for the length ([`searched`]) tries the longest the kernel
+/// names, which round a cylinder, a cone, a sphere or a torus is all the turn the sheet leaves
+/// open: there the far end closes on the sheet's other side. The target crosses such a tube twice,
+/// and the piece past the second crossing hangs on to the sheet by that side: it was kept as well,
+/// and nothing told that the far end was still there, as it is an edge of the sheet (#41326). So an
+/// extension that closed ([`joins`]) is built again a little shorter ([`OPEN_BY`]), far enough from
+/// the sheet for [`keeps_far_edge`]. A target met only in that gap is not reached.
+fn continued_open(
+    body: &Body,
+    at: &[Vec3],
+    picked: &[(usize, usize)],
+    length: f64,
+    mode: ExtendMode,
+) -> Attempted<(Body, Vec<usize>, BTreeSet<usize>, Vec<ExtendNote>, Vec<Grew>)> {
+    let long = continued(body, at, picked, length, mode, false)?;
+    if joins(long.0.record()) <= joins(body.record()) {
+        return Ok(long);
+    }
+    let gap = (length * OPEN_BY).max(OPEN_TOLERANCES * far_tolerance(body.size(), length)).min(length * OPEN_BY_AT_MOST);
+    continued(body, at, picked, length - gap, mode, false)
+}
+
+/// How often a side of a face of `r` lies on another side, of the same face or the next: once
+/// where two faces share an edge or a tube has its seam. More of them on an extension than on its
+/// sheet: it closed. (A shared edge that got a corner on it counts twice, and is as good open.)
+fn joins(r: &brep::Brep) -> usize {
+    r.edges.iter().map(|e| e.uses.len().saturating_sub(1)).sum()
+}
+
 /// Refuses `distance` where the edges of `body` nearest `at`, continued naturally, would wrap
 /// round their cylinder past a full turn onto the sheet itself: solidcore's room to a turn, read
 /// off the sheet's own boundary before anything is built (#38414). `at` names every edge that
@@ -2032,7 +2071,7 @@ fn up_to(body: &Body, at: &[Vec3], picked: &[(usize, usize)], tool: &SplitTool, 
     let mut shortened = false;
     let attempt = |length: f64| -> Attempted<Option<(Body, BTreeSet<usize>)>> {
         // built long to be cut back to the target: no distance to say anything about
-        let (long, grown, free, _, _) = continued(body, at, picked, length, mode, false).inspect_err(|r| shortened |= too_long(r))?;
+        let (long, grown, free, _, _) = continued_open(body, at, picked, length, mode).inspect_err(|r| shortened |= too_long(r))?;
         let cut = match cut_back(body, &long, &grown, tool) {
             Ok(cut) => cut,
             Err(e @ KernelError::Invalid(_)) => {
@@ -2232,7 +2271,7 @@ fn up_to_body(body: &Body, at: &[Vec3], picked: &[(usize, usize)], target: &Body
     // stop it
     let mut longest: Option<(f64, Body, Vec<usize>, BTreeSet<usize>, KernelError)> = None;
     let attempt = |length: f64| -> Attempted<Option<((Body, Vec<usize>), BTreeSet<usize>)>> {
-        let (long, grown, free, _, _) = continued(body, at, picked, length, mode, false).inspect_err(|r| shortened |= too_long(r))?;
+        let (long, grown, free, _, _) = continued_open(body, at, picked, length, mode).inspect_err(|r| shortened |= too_long(r))?;
         match crate::surface_trim::stop_extension(&long, body, &inside, target) {
             Ok(cut) => Ok(Some(((crate::record::after(cut, &long, &crate::record::counts(&[body])), Vec::new()), free))),
             // a shortened extension, or one short of the longest, that misses part of the body
@@ -3717,6 +3756,81 @@ mod tests {
         assert_eq!(built.len(), 3, "{built:?}");
         assert!(built[2] <= 10.0 * PI && 10.0 * PI - built[2] < 1e-3, "{built:?}");
         assert_eq!(refused, 1);
+    }
+
+    /// The strip of the cylinder of radius 10 about Z from angle 0 to `sweep`, `height` tall.
+    fn tall_strip(sweep: f64, height: f64) -> Body {
+        let arc = vec![Seg2::Arc { center: Vec2::new(0.0, 0.0), radius: 10.0, start: 0.0, sweep }];
+        crate::extrude_sheet(&Plane::XY, &[arc], 0.0, height).unwrap()
+    }
+
+    /// #41326: a strip `sweep` round extended up to a plane that crosses its cylinder at two
+    /// angles ends at the first of them, `first`: the area is 10 · height · `first`. The quarter
+    /// strip and x = -6 (first at π - acos 0.6): it was doubled from a height of 471 on, where a
+    /// tenth of its diagonal is more than the 15 π of the turn it leaves open. The strip of 240°
+    /// and the plane through 315° and 345°: wrong at any height, as the search came to a full
+    /// turn by doubling. The sheet starts where it did: nothing is left beside (10, 0).
+    #[test]
+    fn an_extension_up_to_a_plane_stops_at_the_first_crossing_whatever_the_height() {
+        let quarter = (FRAC_PI_2, Vec3::new(-6.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0), PI - 0.6f64.det_acos());
+        let (middle, half) = (330f64.to_radians(), 15f64.to_radians());
+        let out = Vec3::new(middle.det_cos(), middle.det_sin(), 0.0);
+        let far = (240f64.to_radians(), out * (10.0 * half.det_cos()), out, middle - half);
+        for (height, (sweep, origin, normal, first)) in
+            [20.0, 470.0, 472.0, 1000.0, 5000.0, 20000.0].into_iter().flat_map(|h| [(h, quarter), (h, far)])
+        {
+            let what = format!("{height} high, {sweep} round");
+            let strip = tall_strip(sweep, height);
+            let tool = SplitTool::Plane(Plane::from_normal(origin, normal).unwrap());
+            let at = [Vec3::new(10.0 * sweep.det_cos(), 10.0 * sweep.det_sin(), 0.5 * height)];
+            let got = extend_surface(&strip, &at, &with(ExtendMode::Natural, ExtendLimit::UpTo(&tool), true)).unwrap();
+            let want = 10.0 * height * first;
+            assert!(rel(area(&got), want) < 1e-6, "{what}: {} vs {want}", area(&got));
+            assert_eq!((got.face_count(), edges(&got)), (1, 4), "{what}");
+            let beside = Vec3::new(10.0 * 0.05f64.det_cos(), -10.0 * 0.05f64.det_sin(), 0.5 * height);
+            assert!(got.face_at(beside, 0.1).is_none(), "{what}: a piece on the far side");
+        }
+    }
+
+    /// The same strip, 1000 high, up to the face x = -6 of a block and up to the whole block.
+    #[test]
+    fn an_extension_up_to_a_block_stops_at_the_first_crossing_of_a_tall_sheet() {
+        let strip = tall_strip(FRAC_PI_2, 1000.0);
+        let block = crate::box_solid(Vec3::new(-30.0, -30.0, -5.0), Vec3::new(-6.0, 30.0, 1005.0)).unwrap();
+        let face = crate::surfaces::nearest_face(&block, Vec3::new(-6.0, 0.0, 500.0)).unwrap();
+        let tool = SplitTool::Face { body: &block, face };
+        let want = 1e4 * (PI - 0.6f64.det_acos());
+        for (what, limit) in [("face", ExtendLimit::UpTo(&tool)), ("body", ExtendLimit::UpToBody(&block))] {
+            let got = extend_surface(&strip, &[Vec3::new(0.0, 10.0, 500.0)], &with(ExtendMode::Natural, limit, true)).unwrap();
+            assert!(rel(area(&got), want) < 1e-6, "{what}: {} vs {want}", area(&got));
+            assert_eq!(got.face_count(), 1, "{what}");
+        }
+    }
+
+    /// An extension built to be cut back stays open: the quarter strip by the 15 π of the turn it
+    /// leaves open closes to a tube with a seam, and is built with a gap instead, at one end and
+    /// with both ends out together by half of it each. A shorter one is built as asked, and so is a
+    /// tube lengthened at its rim, whose seam was there.
+    #[test]
+    fn an_extension_to_be_cut_back_does_not_close_on_its_sheet() {
+        let strip = tall_strip(FRAC_PI_2, 20.0);
+        let (side, other) = (Vec3::new(0.0, 10.0, 10.0), Vec3::new(10.0, 0.0, 10.0));
+        for (at, whole) in [(vec![side], 15.0 * PI), (vec![side, other], 7.5 * PI)] {
+            let picked = picked_edges(strip.record(), strip.size(), &at).unwrap();
+            let closed = continued(&strip, &at, &picked, whole, ExtendMode::Natural, false).unwrap().0;
+            assert_eq!(joins(closed.record()), 1, "{at:?}");
+            let open = continued_open(&strip, &at, &picked, whole, ExtendMode::Natural).unwrap().0;
+            assert_eq!(joins(open.record()), 0, "{at:?}");
+            let left = 1.0 - area(&open) / (400.0 * PI);
+            assert!(left > 5e-4 && left < 2e-3, "{at:?}: {left} of the turn left open");
+            let short = continued_open(&strip, &at, &picked, 5.0, ExtendMode::Natural).unwrap().0;
+            assert!(rel(area(&short), 20.0 * (5.0 * PI + 5.0 * at.len() as f64)) < 1e-6, "{at:?}: {}", area(&short));
+        }
+        let (tube, rim) = (tube(), [Vec3::new(-5.0, 0.0, 10.0)]);
+        let picked = picked_edges(tube.record(), tube.size(), &rim).unwrap();
+        let taller = continued_open(&tube, &rim, &picked, 5.0, ExtendMode::Natural).unwrap().0;
+        assert_eq!(joins(taller.record()), joins(tube.record()));
+        assert!(rel(area(&taller), 150.0 * PI) < 1e-6, "{}", area(&taller));
     }
 
     /// Arc length of z = x²/20 from 0 to x.
