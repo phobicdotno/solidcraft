@@ -66,6 +66,7 @@ use crate::topology::edgeuse::{p1 as eu, p2 as eu2, p3 as eu3};
 use crate::topology::{edge, loopuse, Brep, EdgeuseId, FaceId, FaceuseId};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod band;
 mod crossing;
 mod net;
 mod opening;
@@ -1026,44 +1027,61 @@ fn stands_past(
 ///
 /// # Errors
 ///
-/// Those of the evaluations and drops.
+/// Those of [`cosines_along`].
 fn meet_at_an_angle(
     k: &Kernel,
     b: &Brep,
     e: crate::topology::EdgeId,
     faces: [FaceId; 2],
 ) -> Result<bool> {
+    let limit = det::cos(SMOOTH_DEG.to_radians());
+    Ok(cosines_along(k, b, e, faces)?.is_some_and(|cos| cos < limit))
+}
+
+/// The largest cosine, whichever way they point, between the normals of the surfaces of the faces
+/// `faces` at [`SMOOTH_AT`] along their edge `e`; `None` where one is not found.
+///
+/// # Errors
+///
+/// Those of the evaluations and drops.
+fn cosines_along(
+    k: &Kernel,
+    b: &Brep,
+    e: crate::topology::EdgeId,
+    faces: [FaceId; 2],
+) -> Result<Option<f64>> {
     use crate::surface::surface::p4::NoObject;
     use crate::surface::surface::p5::DropPointOptions;
-    let limit = det::cos(SMOOTH_DEG.to_radians());
     let Some(curve) = edge::curve(b, e)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let interval = edge::interval(b, e)?;
+    let mut largest = 0.0_f64;
     for t in SMOOTH_AT {
         let p = curve.evaluate_point(k, interval.evaluate(t))?;
         let mut normals = Vec::new();
         for face in faces {
             let Some(surface) = crate::topology::face::p2::surface(b, face)? else {
-                return Ok(false);
+                return Ok(None);
             };
             let domain = surface.natural_uv_domain_with_nurb(k)?;
             let on = surface.drop_point::<NoObject>(k, p, &domain, &DropPointOptions::default())?;
             if !on.success {
-                return Ok(false);
+                return Ok(None);
             }
             normals.push(surface.evaluate_normal(k, on.result_uv, Side::Left, Side::Left)?);
         }
         let [a, c] = normals.as_slice() else {
-            return Ok(false);
+            return Ok(None);
         };
         // (a cosine that is not a number is not an angle)
         let cos = a.dot(*c).abs() / (a.length() * c.length());
-        if cos.is_nan() || cos >= limit {
-            return Ok(false);
+        if cos.is_nan() {
+            return Ok(None);
         }
+        largest = largest.max(cos);
     }
-    Ok(true)
+    Ok(Some(largest))
 }
 
 /// The torus `surface` is, or is the offset of, and its minor radius; `None` where it is held as
@@ -3581,14 +3599,18 @@ fn ring_clear_of(k: &Kernel, ring: &Implicit, others: &[Exact], tolerance: f64) 
 /// or a sphere, is proved clear of the faces that are not its neighbours: farther than
 /// `tolerance` from the surface, taken whole, of every face that shares no edge with a
 /// face on `new` (a ring's or a ball's face split along its seams is one surface in two
-/// faces). A ring by [`ring_clear_of`]; a sphere by its centre's distance from the surface
-/// ([`surface_gap`]) against its radius, and only beside a torus, where its move was
-/// refused before and no edge's bound is asked otherwise. A face with no exact class is
-/// not proved clear.
+/// faces). A ring's face from each such surface by the whole ring ([`ring_clear_of`]) or,
+/// where that meets it, by the part of the tube the face can lie in or pass over, `found` its
+/// neighbours' reach ([`band::Band`]): the rest of a wide tube runs through a flat ring's
+/// bottom, which the face never comes near (solidcraft#38288). A sphere by its centre's
+/// distance from the surface ([`surface_gap`]) against its radius, and only beside a torus,
+/// where its move was refused before and no edge's bound is asked otherwise. A face with no
+/// exact class is not proved clear.
 ///
 /// # Errors
 ///
 /// Those of [`exact_class`]; a cancel; [`SolidError::NotFound`] for a dangling id.
+#[allow(clippy::too_many_arguments)] // the face, the move and its reach
 fn moved_face_clear(
     k: &Kernel,
     b: &Brep,
@@ -3596,6 +3618,7 @@ fn moved_face_clear(
     new: &Exact,
     moved: &[(FaceId, &Surface)],
     kept: &[(FaceId, &Surface)],
+    found: &LocalReach,
     tolerance: f64,
 ) -> Result<bool> {
     let class = |g: FaceId| -> Result<Option<Exact>> {
@@ -3608,7 +3631,7 @@ fn moved_face_clear(
             },
         }
     };
-    moved_face_clear_by(k, b, own, new, &class, tolerance)
+    moved_face_clear_by(k, b, own, new, &class, found, tolerance)
 }
 
 /// [`moved_face_clear`], the faces' classes read by `class`. A ball's neighbours are read
@@ -3619,6 +3642,7 @@ fn moved_face_clear_by(
     own: FaceId,
     new: &Exact,
     class: &dyn Fn(FaceId) -> Result<Option<Exact>>,
+    found: &LocalReach,
     tolerance: f64,
 ) -> Result<bool> {
     let same = |c: &Exact| match (new, c) {
@@ -3683,7 +3707,26 @@ fn moved_face_clear_by(
         }
     }
     match new {
-        Exact::Torus(ring) => ring_clear_of(k, ring, &far, tolerance),
+        Exact::Torus(ring) => {
+            let mut met = Vec::new();
+            for c in far {
+                if !ring_clear_of(k, ring, std::slice::from_ref(&c), tolerance)? {
+                    met.push(c);
+                }
+            }
+            if met.is_empty() {
+                return Ok(true);
+            }
+            let Some(band) = band::Band::of(k, b, own, ring, found, tolerance)? else {
+                return Ok(false);
+            };
+            for c in &met {
+                if !band.clear_of(k, c, tolerance)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
         Exact::Quadric(Implicit::Sphere { centre, radius }) if beside_a_torus => {
             let reach = round_up(radius.abs() + tolerance);
             let at = Dv::constant(*centre);
@@ -4122,6 +4165,17 @@ fn cylinder_section(
     Ok(along_line(radical.quadric(), &line).map(|along| (axis, line, along)))
 }
 
+/// How [`plane_net_piece`] proves the meeting of a plane and a net over a piece of their edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Meeting {
+    /// About the still root ([`net::line_meets`]) on an open net; a closed one is followed.
+    Still,
+    /// With the root's motion along the edge taken out ([`net::line_meets_piece`]).
+    Followed,
+    /// Followed, and tightened about the still root where that is proved too.
+    Tightened,
+}
+
 /// The certified upper bound of the reach over a piece where a plane `(o, ν)` and a bare
 /// net meet in the edge's normal sections ([`local_extension_reach`]): the plane's trace
 /// `x0(s) + τ u(s)` there meets the net (or its extension) at a `τ` proved for every section
@@ -4134,6 +4188,11 @@ fn cylinder_section(
 /// [`MAX_INTERVALS`]. Not `followed` where the wall may not be built to the meeting found on its
 /// net ([`walls_not_followed`]). A round that stays (solidcraft#39536) is tried so either way, and
 /// about the still root where that proves nothing.
+///
+/// [`Meeting::Tightened`]: followed, and bounded about the still root as well where that is proved
+/// from the root just found, so the same meeting. That enclosure is the narrower one by far on short
+/// pieces: about 190 searches bound a revolved wall's edge on its flat end to the tolerance, which
+/// the followed one alone needs about 12,000 for (#36371).
 fn plane_net_piece(
     over: (Dv, Dv),
     mid: (Dv, Dv),
@@ -4141,8 +4200,9 @@ fn plane_net_piece(
     plane: Tangent,
     net: &net::Net,
     guess: &std::cell::Cell<Option<[f64; 3]>>,
-    followed: bool,
+    meeting: Meeting,
 ) -> PieceBound {
+    let followed = meeting != Meeting::Still;
     let (Some(line), Some(mline)) = (
         plane_trace(over.0, over.1, plane.point, plane.raw),
         plane_trace(mid.0, mid.1, plane.point, plane.raw),
@@ -4185,8 +4245,21 @@ fn plane_net_piece(
     } else {
         None
     };
-    let (tau, tau_mid) = if let Some(met) = predicted {
-        met
+    let (tau, tau_mid) = if let Some((tau, tau_mid)) = predicted {
+        let still = if meeting == Meeting::Tightened {
+            let at_middle = (numbers(mline.x0), numbers(mline.u));
+            let found = guess.get();
+            let still = net::line_meets(net, (x0_over, u_over), at_middle, guess).unwrap_or(None);
+            // (the next piece starts from the meeting followed, wherever this one ended)
+            guess.set(found);
+            still
+        } else {
+            None
+        };
+        (
+            still.filter(|still| still.mag() < tau.mag()).unwrap_or(tau),
+            tau_mid,
+        )
     } else if net.is_closed() || (followed && !net.is_kept_round()) {
         return PieceBound::Unknown;
     } else {
@@ -5984,19 +6057,6 @@ pub fn local_extension_reach_across(
         return Ok(None);
     }
     let own_moved = is_moved(own_face);
-    // (solidcraft#32412) a moved ring, or a ball moved beside a ring, that reaches a face
-    // which is not its neighbour grows onto that face between its edges, which no edge's
-    // bound sees. Its new surface is proved clear of every such face's surface
-    // ([`moved_face_clear`]), or the move stays refused, as it was.
-    if let Some((own, s)) = own_face.and_then(|face| moved.iter().find(|(f, _)| *f == face)) {
-        if let Some(new @ (Exact::Torus(_) | Exact::Quadric(Implicit::Sphere { .. }))) =
-            exact_class(k, s, tolerance)?
-        {
-            if !moved_face_clear(k, b, *own, &new, moved, kept, tolerance)? {
-                return Err(uncertified());
-            }
-        }
-    }
     let mut found = LocalReach::default();
     // the balls the near-parallel pairs' decisions hold in, checked against the face's
     // extension once its margin is known
@@ -6470,9 +6530,19 @@ pub fn local_extension_reach_across(
                 }
                 (&Exact::Plane(plane), Exact::Net(n)) | (Exact::Net(n), &Exact::Plane(plane)) => {
                     let guess = std::cell::Cell::new(None);
-                    let followed = n.is_closed() || !not_followed.contains(&e);
+                    // (a moved net's bound stops within the move, so it needs no tightening; a
+                    // closed net's and a kept round's are as they were)
+                    let meeting = if n.is_closed() {
+                        Meeting::Followed
+                    } else if not_followed.contains(&e) {
+                        Meeting::Still
+                    } else if net_moved || n.is_kept_round() {
+                        Meeting::Followed
+                    } else {
+                        Meeting::Tightened
+                    };
                     let piece = |over: (Dv, Dv), mid: (Dv, Dv), dt: Ivl| {
-                        Ok(plane_net_piece(over, mid, dt, plane, n, &guess, followed))
+                        Ok(plane_net_piece(over, mid, dt, plane, n, &guess, meeting))
                     };
                     let pair =
                         EdgeQuantity::Meeting(own_face.min(other_face), own_face.max(other_face));
@@ -6648,6 +6718,19 @@ pub fn local_extension_reach_across(
             // each meeting lies on the moved net: no farther from the edge point than it
             if net_moved {
                 found.shift = found.shift.max(reach);
+            }
+        }
+    }
+    // (solidcraft#32412) a moved ring, or a ball moved beside a ring, that reaches a face
+    // which is not its neighbour grows onto that face between its edges, which no edge's
+    // bound sees. What it can cover, from the edges' reaches, is proved clear of every such
+    // face's surface ([`moved_face_clear`]), or the move stays refused, as it was.
+    if let Some((own, s)) = own_face.and_then(|face| moved.iter().find(|(f, _)| *f == face)) {
+        if let Some(new @ (Exact::Torus(_) | Exact::Quadric(Implicit::Sphere { .. }))) =
+            exact_class(k, s, tolerance)?
+        {
+            if !moved_face_clear(k, b, *own, &new, moved, kept, &found, tolerance)? {
+                return Err(uncertified());
             }
         }
     }
@@ -8024,7 +8107,7 @@ mod tests {
         net: &net::Net,
         guess: &std::cell::Cell<Option<[f64; 3]>>,
     ) -> PieceBound {
-        super::plane_net_piece(over, mid, dt, plane, net, guess, true)
+        super::plane_net_piece(over, mid, dt, plane, net, guess, Meeting::Followed)
     }
 
     #[test]
@@ -10147,6 +10230,87 @@ mod tests {
         assert!(!ring_clear_of(&k, &lemon, &[wall(14.0)], 1e-6).unwrap());
     }
 
+    /// (solidcraft#38288) The round top of a ring, to 41.8° either side of straight up on the
+    /// torus `(25, 12)` about z, against the plane its ring stands on: the whole torus reaches past
+    /// it, the band of the tube the moved top can lie in does not. The band is checked against
+    /// points of the new torus: each within the reach of the old edges is in it. A plane that the
+    /// moved top would cross, or that it would pass, is not proved clear.
+    #[test]
+    fn a_moved_part_of_a_ring_is_proved_clear_by_the_band_it_can_lie_in() {
+        use crate::surface::torus::{Torus, TorusOptions};
+        let mut k = Kernel::default();
+        let flat = |z: f64| {
+            Exact::Plane(Tangent {
+                point: Vec3::new(0.0, 0.0, z),
+                normal: Vec3::Z,
+                raw: Vec3::Z,
+            })
+        };
+        for inside_out in [false, true] {
+            let (low, high) = (48.2_f64, 131.8_f64);
+            let frame = crate::geom::axis2_placement::Axis2Placement::IDENTITY;
+            let options = TorusOptions {
+                inside_out,
+                ..TorusOptions::default()
+            };
+            let domain = Extent2d::from_bounds(0.0, low, 90.0, high);
+            let torus =
+                Torus::create_canonical(&k, &frame, 25.0, 12.0, options, Some(&domain)).unwrap();
+            let sheet = crate::topology::brep::sheet::sheet_on(&mut k, torus.into(), 1e-6);
+            let (b, own) = sheet.unwrap();
+            for d in [1.0, -1.0, 0.0] {
+                let r = 12.0 + d;
+                let new = Implicit::Torus {
+                    centre: Point3::ZERO,
+                    axis: Vec3::Z,
+                    major: 25.0,
+                    minor: r,
+                };
+                let reach = |reach: f64| LocalReach {
+                    reach,
+                    ..LocalReach::default()
+                };
+                let of = |by: f64| {
+                    band::Band::of(&k, &b, own, &new, &reach(by), 1e-6)
+                        .unwrap()
+                        .unwrap()
+                };
+                let clear = |by: f64, z: f64| of(by).clear_of(&k, &flat(z), 1e-6).unwrap();
+                // the lowest point of the band: at the lowest angle at which the new torus is within
+                // the reach of the old edge, on the nearer to the centre circle of the old and the new
+                let lowest = |by: f64| {
+                    let (sin, cos) = det::sin_cos(low.to_radians());
+                    let edge = (12.0 * cos, 12.0 * sin);
+                    (0..=36_000)
+                        .map(|i| det::sin_cos(f64::from(i) * 0.0025_f64.to_radians()))
+                        .filter(|(s, c)| {
+                            let (x, z) = (r * c - edge.0, r * s - edge.1);
+                            x * x + z * z <= by * by
+                        })
+                        .map(|(s, _)| r.min(12.0) * s)
+                        .fold(f64::INFINITY, f64::min)
+                };
+                for by in [1.1, 1.5, 3.0] {
+                    let z = lowest(by);
+                    assert!(clear(by, z - 0.01), "{inside_out} {d} {by}: {z}");
+                    assert!(!clear(by, z + 0.01), "{inside_out} {d} {by}: {z}");
+                    assert!(clear(by, 12.0 + d.max(0.0) + 0.01), "{inside_out} {d} {by}");
+                    assert!(!clear(by, 12.0 + d.min(0.5 * d)), "{inside_out} {d} {by}");
+                    // passed over on the way, out or in
+                    assert!(!clear(by, 12.0 + 0.5 * d), "{inside_out} {d} {by}");
+                }
+                // an edge that no longer meets its neighbour bounds nothing
+                let apart = LocalReach {
+                    apart: b.edges().ids().take(1).collect(),
+                    ..reach(1.5)
+                };
+                assert!(band::Band::of(&k, &b, own, &new, &apart, 1e-6)
+                    .unwrap()
+                    .is_none());
+            }
+        }
+    }
+
     /// The half torus's ring face offset by `d` builds the half torus of tube radius `8 + d`,
     /// `π² R (8 + d)²` (Pappus), on its flat face as it stands.
     #[test]
@@ -10422,7 +10586,8 @@ mod tests {
                 }
                 exact_class(&k, surface(g), tol)
             };
-            assert!(moved_face_clear_by(&k, &b, own, &new, &class, tol).unwrap());
+            let reach = LocalReach::default();
+            assert!(moved_face_clear_by(&k, &b, own, &new, &class, &reach, tol).unwrap());
             let flat = |g: &&FaceId| !caps.contains(g);
             assert_eq!(read.borrow().iter().filter(flat).count(), 1);
         }
@@ -11949,6 +12114,76 @@ mod tests {
             first_calls,
             "second plane-net lookup must hit EdgeBounds with 0 piece evaluations"
         );
+    }
+
+    /// #36371: the flat end of a quarter turn moved into its curved wall, which stays: a plane across
+    /// the axis meets the wall as far from the edge all round, so every piece is halved until the
+    /// bound is within the tolerance. Followed alone that took about 12,000 searches (1.4 to 3.2 s
+    /// on such parts); tightened about the still root it takes a few hundred, for the same bound.
+    #[test]
+    fn a_flat_end_moved_into_a_part_turns_wall_is_bounded_in_few_pieces() {
+        use crate::nurbs::b_spline_surface::BSplineSurface;
+        use crate::nurbs::srf_basic::Surface as Patch;
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let turn = [[1.0, 0.0, 1.0], [1.0, 1.0, half], [0.0, 1.0, 1.0]];
+        let round = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let k = Kernel::default();
+        let tolerance = 1e-5;
+        // the profile z = 3 u, r = 10 + 2 u - u^2, as its quadratic's control points
+        let rows = [[10.0, 0.0], [11.0, 1.5], [11.0, 3.0]]
+            .iter()
+            .map(|&[r, z]| {
+                turn.iter()
+                    .map(|&[x, y, t]| CPoint::new(r * x * t, r * y * t, z * t, t))
+                    .collect()
+            })
+            .collect();
+        let patch = Patch::new(rows, 2, 2, round.clone(), round.clone()).unwrap();
+        let wall = Surface::from(BSplineSurface::from_gw_nurb(&patch));
+        let Some(Exact::Net(net)) = exact_class(&k, &wall, tolerance).unwrap() else {
+            panic!("the wall is a net");
+        };
+        let edge = NurbsCurve {
+            p: 2,
+            n: 3,
+            u: round,
+            pw: turn
+                .iter()
+                .flat_map(|&[x, y, t]| [10.0 * x * t, 10.0 * y * t, 0.0, t])
+                .collect(),
+        };
+        for d in [0.6_f64, 0.09] {
+            let end = Tangent {
+                point: Vec3::new(0.0, 0.0, d),
+                normal: Vec3::Z,
+                raw: Vec3::Z,
+            };
+            let u = d / 3.0;
+            let across = u * (2.0 - u);
+            let want = (d * d + across * across).sqrt();
+            let pieces = std::cell::Cell::new(0_usize);
+            let guess = std::cell::Cell::new(None);
+            let piece = |over: (Dv, Dv), mid: (Dv, Dv), dt: Ivl| {
+                pieces.set(pieces.get() + 1);
+                let how = Meeting::Tightened;
+                Ok(super::plane_net_piece(
+                    over, mid, dt, end, &net, &guess, how,
+                ))
+            };
+            let whole = crate::geom::extent1d::Extent1d::from_raw(0.0, 1.0);
+            let found =
+                interval_maximum(&k, &edge, whole, &piece, tolerance, Slack::Tolerance).unwrap();
+            let pieces = pieces.get();
+            let Some((reach, apart, _)) = found else {
+                panic!("{d}: no certified bound after {pieces} pieces");
+            };
+            assert!(!apart, "{d}");
+            assert!(
+                reach >= want - 1e-12 && reach <= want + 1.1 * tolerance,
+                "{d}: {reach} for {want}"
+            );
+            assert!(pieces < MAX_INTERVALS / 16, "{d}: {pieces} pieces");
+        }
     }
 
     /// #36371: a revolved top moved `d`, beside the end plane of its part turn. The plane holds

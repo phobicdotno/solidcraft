@@ -201,6 +201,17 @@ pub(crate) fn offset_faces_by_index(
     Ok((w, rounds_kept))
 }
 
+/// The one of `faces` (indices in the body's own order) of the least radius that a move by `distance`
+/// [`offset_faces_by_index`] refused would take to its axis or centre or past it, if there is one.
+pub(crate) fn faces_fold_by_index(body: &Body, faces: &[usize], distance: f64) -> Result<Option<solidcore_ops::offset::FaceFold>> {
+    if faces.len() > crate::MAX_POINTS || !distance_ok(distance) {
+        return Err(Error::Argument);
+    }
+    const CALL: &str = "smlib_offset_faces_fold";
+    require_finished(CALL, body)?;
+    ops_as(CALL, &[("brep", body)], offset_error, || solidcore_ops::offset::faces_fold(body, &body.own_order(), faces, distance))
+}
+
 /// Retrim the face numbered `face` in the tagged operand, carrying that order through the copy.
 pub(crate) fn transform_face(body: &Body, face: usize, translate: [f64; 3], origin: [f64; 3], axis: [f64; 3], angle: f64) -> Result<(Body, bool)> {
     const CALL: &str = "smlib_transform_face";

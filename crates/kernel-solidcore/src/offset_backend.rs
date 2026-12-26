@@ -17,6 +17,7 @@ use solidcraft_geom::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use solidcore_record::Vec3;
+use solidcraft_kernel_api::error::moved_fold_words;
 use solidcraft_smlib::history::Order;
 use solidcraft_smlib::{Brep, Error as SmError, ShellRules};
 
@@ -754,14 +755,21 @@ pub(crate) fn offset_faces(b: &Body, at: &[Vec3], distance: f64) -> Result<(Body
         // An import whose topology was shared again has no numbering to name them by: they roll past.
         None => Vec::new(),
     };
-    let (r, extended) = match tagged.offset_faces_keeping_rounds(&picked.smlib, &kept, distance).map_err(|e| refused(NAME, None, e)) {
+    let (r, extended) = match tagged.offset_faces_keeping_rounds(&picked.smlib, &kept, distance) {
         Ok(r) => r,
-        Err(e) if solidcraft_smlib::stop::current().is_some_and(|s| s.is_stopped()) => return Err(e),
-        // (no round is told of here: the kernel extended none)
         Err(e) => {
-            let moved = crate::swept_face::instead(NAME, b, &picked.input, distance)?.ok_or(e)?;
-            one_meant(&moved)?;
-            return Ok((moved, picked.input));
+            let limit = own_limit(&e);
+            let error = refused(NAME, None, e);
+            if solidcraft_smlib::stop::current().is_some_and(|s| s.is_stopped()) {
+                return Err(error);
+            }
+            let code = crate::failure::code_for(&error);
+            // (no round is told of here: the kernel extended none)
+            if let Some(moved) = crate::swept_face::instead(NAME, b, &picked.input, distance)? {
+                one_meant(&moved)?;
+                return Ok((moved, picked.input));
+            }
+            return Err(naming_the_radius(NAME, &tagged, &picked.smlib, distance, limit, crate::failure::with_code(error, code)));
         }
     };
     let (r, h) = finish_run(NAME, b, &sb, order, r)?;
@@ -773,6 +781,50 @@ pub(crate) fn offset_faces(b: &Body, at: &[Vec3], distance: f64) -> Result<(Body
     // (on the settled body too: the same faces moved, beside the same rounds)
     moved.rounds_extended = (!extended.is_empty()).then(|| std::sync::Arc::new(extended));
     Ok((moved, picked.input))
+}
+
+/// The refusal `error` of the move of `faces` of `tagged` by `distance`, naming how far the move can
+/// go where it would take one of the faces, a part of a cylinder, a ball or a ring's tube, to its axis
+/// or centre or past it (#36371): no such move builds, whatever the kernel's move met first, so that
+/// says more than a neighbour that could not be extended, a body that failed its check or room that
+/// could not be shown. A refusal that names a limit of its own, `limit`, keeps its words unless that is
+/// more than the radius (to 1e-6 mm, as the words show it), and so does one with no such face. No
+/// smaller move is tried, as for a shell's fold ([`shell_with_walls`]): each is a whole move.
+fn naming_the_radius(op: &str, tagged: &Brep, faces: &[usize], distance: f64, limit: Option<f64>, error: KernelError) -> KernelError {
+    if crate::smlib_boolean::stopped(&error) {
+        return error;
+    }
+    let code = crate::failure::code_for(&error);
+    let fold = tagged.faces_fold_by_index(faces, distance).ok().flatten();
+    let error = match fold.filter(|f| limit.is_none_or(|own| own - f.radius > 1e-6)).and_then(|f| moved_fold_words(f.radius, f.at)) {
+        Some(words) => KernelError::Invalid(format!("{op}: {words}")),
+        None => error,
+    };
+    crate::failure::with_code(error, code)
+}
+
+/// The largest move a refusal names itself: a round's radius, a curved neighbour's side, a face
+/// that closes between its neighbours, a thread's land that closes, two walls that meet, an edge
+/// that closes.
+fn own_limit(e: &SmError) -> Option<f64> {
+    use solidcore_ops::{Error as Ops, OffsetRefusal as Why};
+    if let SmError::WallFolds { largest, .. } = e {
+        return *largest;
+    }
+    let (SmError::Refused(Ops::OffsetRefused { why, .. }) | SmError::RefusedWithDiagnostic { refusal: Ops::OffsetRefused { why, .. }, .. }) = e
+    else {
+        return None;
+    };
+    match why {
+        Why::Collapses { radius: limit, .. }
+        | Why::PastSide { largest: limit }
+        | Why::FaceCloses { largest: limit }
+        | Why::WallsMeetAcross { largest: limit, .. }
+        | Why::BossInsetsPart { below: limit, .. } => Some(limit.abs()),
+        Why::EdgeVanishes { closes: Some(closes) } => Some(closes.moved[0]),
+        Why::SectionOrderLost { limit: [under, _], .. } => Some(under.abs()),
+        _ => None,
+    }
 }
 
 /// `r` with `history`, the picked faces recorded as moved (Modified).
