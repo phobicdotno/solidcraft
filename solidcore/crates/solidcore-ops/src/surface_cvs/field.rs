@@ -50,11 +50,7 @@ pub fn offset_field(
     }
     let rows = vectors
         .chunks(nv)
-        .map(|r| {
-            r.iter()
-                .map(|&[x, y, z]| solidcore::math::Vec3::new(x, y, z))
-                .collect()
-        })
+        .map(|r| r.iter().map(|&[x, y, z]| Vec3::new(x, y, z)).collect())
         .collect();
     let [u_knots, v_knots] = knots;
     Ok(OffsetField {
@@ -76,9 +72,7 @@ pub fn field_plus(
     moves: &[((usize, usize), f64)],
     [x, y, z]: [f64; 3],
 ) -> Result<OffsetField> {
-    field
-        .plus(moves, solidcore::math::Vec3::new(x, y, z))
-        .map_err(status)
+    field.plus(moves, Vec3::new(x, y, z)).map_err(status)
 }
 
 /// The points a move of `picks` takes on a net of `count` points (u and v), each with its weight:
@@ -183,9 +177,9 @@ pub fn field_of_moves(
     let sheet = face_sheet(body, face)?;
     let ((u, v), points) = untrimmed(&sheet)?;
     let base = kernel_surface(u, v, points)?;
-    let moves: Vec<((usize, usize), solidcore::math::Vec3)> = moves
+    let moves: Vec<((usize, usize), Vec3)> = moves
         .iter()
-        .map(|&(at, [x, y, z])| (at, solidcore::math::Vec3::new(x, y, z)))
+        .map(|&(at, [x, y, z])| (at, Vec3::new(x, y, z)))
         .collect();
     OffsetField::from_moves(&base, &moves, locks).map_err(status)
 }
