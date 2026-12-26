@@ -181,6 +181,10 @@ const SHARED_LIMIT: f64 = 0.1 * LARGE_SMALL_SIZE_RATIO;
 /// ([`drawn_edge_leaves`]).
 const DRAWN_EDGE_PARTS: u8 = 32;
 
+/// How deep a dip of a drawn edge is, in body tolerances, for the answer of the boolean to be held
+/// against a point in it ([`points_in_dips`]): the point halfway down is then ten of them from both.
+const CLEAR_DIP: f64 = 20.0;
+
 /// The edge a classification object names (an edge or its use), with its B-rep.
 fn edge_of<O: ClassObject>(g: &impl ClassGeometry<O>, o: O) -> Option<(&Brep, EdgeId)> {
     match g.topology_entity(o)? {
@@ -205,6 +209,33 @@ fn side_classes<O>(pair: &FacePairIntersection<O>, second: bool) -> &[CurveClass
     } else {
         &pair.3.cc1
     }
+}
+
+/// The point halfway between `curve`, in the middle of each of `runs`, and each of `planes`, where
+/// the two are more than `deep` apart.
+///
+/// # Errors
+///
+/// Those of the curve evaluations.
+fn points_in_dips(
+    k: &Kernel,
+    curve: &Curve,
+    runs: &[Run],
+    planes: &[PlanePos],
+    deep: f64,
+) -> Result<Vec<[f64; 3]>> {
+    let mut within = Vec::new();
+    for (_, _, _, [s0, s1]) in runs {
+        let point = curve.evaluate_point(k, 0.5 * (s0 + s1))?;
+        for plane in planes {
+            let (distance, rounding) = plane.signed_distance(point);
+            if distance.abs() - rounding > deep {
+                let halfway = point - plane.unit_normal * (0.5 * distance);
+                within.push([halfway.x, halfway.y, halfway.z]);
+            }
+        }
+    }
+    Ok(within)
 }
 
 /// The planes of the flat faces of the other operand that cut `runs`.
@@ -456,7 +487,8 @@ pub(super) fn merge_runs_beside_edges<O: ClassObject + Ord>(
             let planes = planes_cutting(&*brep, intersections, second, &runs)?;
             if let Some(curve) = edge::curve(eb, id)? {
                 if drawn_edge_leaves(k, (eb, id), curve, &planes, limit)? {
-                    k.contact_readings().note_drawn_dip();
+                    let within = points_in_dips(k, curve, &runs, &planes, CLEAR_DIP * body_tol)?;
+                    k.contact_readings().note_drawn_dips(&within);
                     continue;
                 }
             }

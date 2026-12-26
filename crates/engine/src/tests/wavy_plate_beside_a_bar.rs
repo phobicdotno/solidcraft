@@ -122,7 +122,7 @@ fn a_weaving_side_that_cannot_be_cut_as_drawn_is_cut_as_before() {
 }
 
 /// The issue's plate, cut by its bar: both its dips are cut off, `0.0123784` in all from the spline.
-/// The first, 0.0002 deep, was left standing.
+/// The first, 0.0002 deep, was left standing, and missing from the intersection without a message.
 #[test]
 fn the_issue_s_plate_is_cut_by_its_bar() {
     let mut s = Session::default();
@@ -143,6 +143,15 @@ fn the_issue_s_plate_is_cut_by_its_bar() {
     run(&mut s, "sketch.finish", json!({}));
     run(&mut s, "solid.extrude", json!({"sketch": "B", "distance": 4, "operation": "new", "body_name": "T"}));
     let whole = volume_of_plate(&mut s);
+    // the two dips all but touch, and the merge may lose the small one: that is said, not returned
+    match s.execute("solid.combine", &json!({"target": "P", "tools": ["T"], "operation": "intersect"})) {
+        Ok(_) => {
+            let common = volume_of_plate(&mut s);
+            assert!((common - 0.012_378_436).abs() < 1e-6, "{common}");
+            run(&mut s, "edit.undo", json!({}));
+        }
+        Err(e) => assert!(e.to_string().contains("an intersection was missed"), "{e}"),
+    }
     run(&mut s, "solid.combine", json!({"target": "P", "tools": ["T"], "operation": "cut"}));
     let off = whole - volume_of_plate(&mut s);
     assert!((off - 0.012_378_436).abs() < 1e-6, "{off}");

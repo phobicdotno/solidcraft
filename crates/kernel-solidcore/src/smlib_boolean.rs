@@ -170,17 +170,31 @@ mod smlib {
     /// edge, and that answer is taken where it is one. So it is where nothing is left the first time:
     /// where that is right, as the outline leaves the plane beside the face, the second time gives
     /// nothing either.
+    ///
+    /// A merge can lose a dip that was cut, where the outline all but touches the plane between two
+    /// of them: the body is sound and a piece is missing. Such an answer is refused where the other
+    /// way has no right one, by a point in the dip ([`refuted`]).
     pub(crate) fn boolean(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
         let dips = solidcore_ops::session::DrawnDips::cut();
         let first = boolean_with_dips(a, b, op, &dips);
         if !dips.any() {
             return first;
         }
-        solidcore_ops::session::settling_by(
-            first,
-            || boolean_with_dips(a, b, op, &solidcore_ops::session::DrawnDips::default()),
-            |r| !matches!(r, Ok(None)) && passes(r.as_ref().map(Option::as_ref), &[a, b]),
-        )
+        let as_before = || boolean_with_dips(a, b, op, &solidcore_ops::session::DrawnDips::default());
+        let sound = |r: &Result<Option<Body>>| !matches!(r, Ok(None)) && passes(r.as_ref().map(Option::as_ref), &[a, b]);
+        let lost_one = |r: &Result<Option<Body>>| match r {
+            Ok(Some(made)) => refuted(a, b, op, Some(made), &dips.within()),
+            _ => None,
+        };
+        // a body that lost a dip it was to cut is no answer, however sound
+        let Some(lost) = lost_one(&first) else {
+            return solidcore_ops::session::settling_by(first, as_before, sound);
+        };
+        if stopped(&lost) {
+            return Err(lost);
+        }
+        let second = as_before();
+        if sound(&second) && lost_one(&second).is_none() { second } else { Err(lost) }
     }
 
     /// [`boolean`] with the dips of drawn outlines taken as `dips` says.

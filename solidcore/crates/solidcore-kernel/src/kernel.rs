@@ -399,6 +399,7 @@ pub struct ContactReadings {
 pub struct DrawnDips {
     cut: bool,
     met: Arc<AtomicBool>,
+    within: Arc<Mutex<Vec<[f64; 3]>>>,
 }
 
 impl DrawnDips {
@@ -415,6 +416,16 @@ impl DrawnDips {
     #[must_use]
     pub fn any(&self) -> bool {
         self.met.load(Ordering::Relaxed)
+    }
+
+    /// A point in each such dip that is clear of the tolerances, halfway between the outline and
+    /// the plane: for the answer to be held against, as a merge can lose a dip that was cut.
+    #[must_use]
+    pub fn within(&self) -> Vec<[f64; 3]> {
+        self.within
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -820,9 +831,14 @@ impl ContactReadings {
         self.drawn_dips.cut
     }
 
-    /// Notes that one was.
-    pub(crate) fn note_drawn_dip(&self) {
+    /// Notes that some were, with the points in them ([`DrawnDips::within`]).
+    pub(crate) fn note_drawn_dips(&self, within: &[[f64; 3]]) {
         self.drawn_dips.met.store(true, Ordering::Relaxed);
+        self.drawn_dips
+            .within
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(within);
     }
 }
 
