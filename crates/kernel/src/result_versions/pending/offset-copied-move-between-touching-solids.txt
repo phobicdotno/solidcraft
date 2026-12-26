@@ -1,0 +1,1 @@
+offset: a patterned or mirrored Offset Face or Transform Face between two solids of one body that touch moves the same one of the two faces there as the original, where it took the first in the file (#41255)

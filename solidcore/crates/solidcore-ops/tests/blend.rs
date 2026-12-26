@@ -8907,6 +8907,89 @@ fn a_face_beside_a_round_says_where_it_ends_and_what_closes_its_holes() {
     }
 }
 
+/// tangency-labs/solidcraft#41489: a hole of radius 1 through the floor beside a wall and a boss of
+/// radius 1 on the floor, 1 apart, so that the boss covers part of the hole. Two such circles share
+/// 2 pi / 3 - sqrt(3) / 2; the rest of the hole is open, whether the boss goes down into the hole or
+/// stands on the floor's plane. A boss that widens upwards shares the same loop, but its foot over
+/// the hole is no edge to read: where it stands is unsure. A bore through the boss down past the floor
+/// is open too, and one that ends in the boss is not.
+#[test]
+fn a_hole_partly_under_a_boss_is_open_beside_it() {
+    all_fixes();
+    let join = |a, b| {
+        solidcore_ops::boolean::boolean(a, b, solidcore_ops::BooleanOp::Union)
+            .unwrap()
+            .unwrap()
+    };
+    let cut = |a, b| {
+        solidcore_ops::boolean::boolean(a, b, solidcore_ops::BooleanOp::Subtract)
+            .unwrap()
+            .unwrap()
+    };
+    let make_cylinder = solidcore_ops::make_cylinder;
+    let floor = || {
+        let floor = make_box([0.0, -40.0, -20.0], [60.0, 60.0, 20.0]).unwrap();
+        let step = join(
+            floor,
+            make_box([0.0, 0.0, -20.0], [60.0, 20.0, 26.0]).unwrap(),
+        );
+        cut(step, make_cylinder([30.0, -3.0, -30.0], 1.0, 70.0).unwrap())
+    };
+    let read = |b: &Body| {
+        let foot = nearest_edge(b, [30.0, 0.0, 0.0]);
+        let found = solidcore_ops::carried_faces(b, foot, 9.0).unwrap();
+        let floor = found
+            .iter()
+            .find(|c| c.across[2].abs() < 0.5)
+            .expect("the floor carries on");
+        solidcore_ops::raised_ordered(b, &b.own_order(), floor, foot).unwrap()
+    };
+    let area = |r: &solidcore_record::Region2| {
+        solidcore_convert::region2(r)
+            .signed_area()
+            .unwrap()
+            .value
+            .abs()
+    };
+    let crescent = std::f64::consts::PI / 3.0 + det::sqrt(3.0) / 2.0;
+    for deep in [0.0, 1.0] {
+        let boss = make_cylinder([31.0, -3.0, -deep], 1.0, 0.5 + deep).unwrap();
+        let raised = read(&join(floor(), boss));
+        assert_eq!(
+            (raised.feet.len(), raised.unopened),
+            (1, false),
+            "{raised:?}"
+        );
+        assert_eq!((raised.lids.len(), raised.unsure.len()), (1, 0));
+        assert_eq!(raised.open, raised.bores);
+        let areas: Vec<f64> = raised.open.iter().map(area).collect();
+        assert!(
+            areas.len() == 1 && (areas[0] - crescent).abs() < 1e-6,
+            "{areas:?}"
+        );
+    }
+    // a bore of radius 0.2 in the boss, clear of the hole: through the part, and to its foot alone
+    let boss = || make_cylinder([31.5, -3.0, -1.0], 1.0, 1.5).unwrap();
+    for (from, open) in [(-30.0, 2), (0.1, 1)] {
+        let bored = cut(
+            join(floor(), boss()),
+            make_cylinder([32.0, -3.0, from], 0.2, 40.0).unwrap(),
+        );
+        let raised = read(&bored);
+        assert_eq!((raised.open.len(), raised.unopened), (open, false));
+    }
+    // a tube whose bore ends on the floor and half over the hole: open there in part
+    let tube = cut(
+        make_cylinder([31.2, -3.0, 0.0], 0.9, 0.5).unwrap(),
+        make_cylinder([31.2, -3.0, -1.0], 0.5, 3.0).unwrap(),
+    );
+    let raised = read(&join(floor(), tube));
+    assert!(!raised.unsure.is_empty() && raised.feet.is_empty());
+    let cone = solidcore_ops::make_cone([31.0, -3.0, 0.0], 1.0, 1.5, 0.5).unwrap();
+    let raised = read(&join(floor(), cone));
+    assert!(!raised.unsure.is_empty() && raised.feet.is_empty());
+}
+
 /// The L of legs 40 and width 20, `height` high, less what lies above the plane through
 /// (`x0`, `z0`) and (`x1`, `z1`) in the side view (x across, z up), from `x0` to `x1`.
 fn l_cut_by_a_slope(height: f64, [x0, z0]: [f64; 2], [x1, z1]: [f64; 2]) -> Body {
@@ -46359,4 +46442,136 @@ fn a_shell_whose_end_wall_holds_the_last_piece_of_a_round_builds() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The volume of a disc of radius 40, 12 high, with a boss of radius 20, 30 high, on it, its foot
+/// rounded at `r`, less a hole of radius `a` along x at height `z`, from x = `from` out: by hand.
+/// The round is summed level by level. The hole takes, at each height, what lies between its
+/// start and the part's outside, across the hole's width there.
+fn boss_with_a_cross_hole(a: f64, z: f64, from: f64, r: f64) -> f64 {
+    let (boss, disc, top) = (20.0, 40.0, 12.0);
+    let out = |h: f64| {
+        if h < top {
+            disc
+        } else if h < top + r {
+            boss + r - (r * r - (top + r - h) * (top + r - h)).max(0.0).sqrt()
+        } else {
+            boss
+        }
+    };
+    let steps = 200_000_u32;
+    let part = |i: u32| (f64::from(i) + 0.5) / f64::from(steps);
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let round: f64 = (0..steps)
+        .map(|i| {
+            let t = part(i) * quarter;
+            let at = out(top + r - r * det::cos(t));
+            PI * (at * at - boss * boss) * r * det::sin(t) * quarter / f64::from(steps)
+        })
+        .sum();
+    // the heights where the outside bends, as angles about the hole's axis
+    let bend = |h: f64| det::asin(((h - z) / a).clamp(-1.0, 1.0));
+    let bounds = [-quarter, bend(top), bend(top + r), quarter];
+    let mut taken = 0.0;
+    for (&lo, &hi) in bounds.iter().zip(bounds.iter().skip(1)) {
+        for i in 0..steps {
+            let t = lo + (hi - lo) * part(i);
+            let (w, q) = (a * det::cos(t), out(z + a * det::sin(t)));
+            let across = w * (q * q - w * w).sqrt() + q * q * det::asin(w / q) - 2.0 * w * from;
+            taken += across * w * (hi - lo) / f64::from(steps);
+        }
+    }
+    PI * (disc * disc * top + boss * boss * 30.0) + round - taken
+}
+
+/// tangency-labs/solidcraft#41243: a boss's foot with a cross hole through it was refused where the
+/// round is just as high as the hole's top (`BlendFailed`, "Fillet Surface Computation Failure"), while
+/// 0.01 mm less or more built. The hole is made as the application makes it, a circle extruded, as
+/// are the disc and the boss. The last two radii of each are to either side of the touch.
+#[test]
+fn a_foot_round_just_as_high_as_a_cross_hole_s_top_builds() {
+    all_fixes();
+    let seam = 0.6131;
+    let round_bar =
+        |center: [f64; 3], axis: [f64; 3], reference: [f64; 3], radius: f64, length: f64| {
+            let circle = Curve::Arc {
+                center,
+                axis,
+                reference,
+                radius,
+                start: seam,
+                end: seam + 2.0 * PI,
+            };
+            extrude(&[circle], axis, length, 0.0, DraftCorner::default(), true).unwrap()
+        };
+    let up = |z: f64, radius: f64, length: f64| {
+        round_bar(
+            [0.0, 0.0, z],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            radius,
+            length,
+        )
+    };
+    let with = |a: Body, b: Body, op| solidcore_ops::boolean::boolean(a, b, op).unwrap().unwrap();
+    // the hole's radius, its height, where it starts
+    for (a, z, from) in [
+        (5.0, 9.0, 0.0),
+        (5.0, 10.0, 0.0),
+        (4.0, 10.0, 0.0),
+        (5.0, 9.0, 5.0),
+    ] {
+        let level = z + a - 12.0;
+        for r in [
+            level,
+            level - 1e-5,
+            level + 1e-5,
+            level - 0.01,
+            level + 0.01,
+        ] {
+            let part = with(
+                up(0.0, 40.0, 12.0),
+                up(12.0, 20.0, 30.0),
+                solidcore_ops::BooleanOp::Union,
+            );
+            let hole = round_bar([from, 0.0, z], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], a, 60.0);
+            let b = with(part, hole, solidcore_ops::BooleanOp::Subtract);
+            let foot = edge_at(&b, [-20.0, 0.0, 12.0]);
+            let case = format!("hole {a} at {z} from {from}, round {r}");
+            blend(&b, Blend::Round, &[foot], &[r], &[], Corners::Filled)
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            let report = b.check(CheckLevel::All).unwrap();
+            assert!(report.is_valid(), "{case}: {}", report.text);
+            let (got, want) = (volume(&b), boss_with_a_cross_hole(a, z, from, r));
+            assert!((got - want).abs() < 1e-3, "{case}: {got}, want {want}");
+        }
+    }
+    // where the hole's column would come out behind the hole's end, on the far side of the boss, the
+    // round is refused rather than built with a piece missing there (#41236)
+    let part = with(
+        up(0.0, 40.0, 12.0),
+        up(12.0, 20.0, 30.0),
+        solidcore_ops::BooleanOp::Union,
+    );
+    let hole = round_bar(
+        [5.0, 0.0, 12.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        8.0,
+        60.0,
+    );
+    let b = with(part, hole, solidcore_ops::BooleanOp::Subtract);
+    let before = volume(&b);
+    let foot = edge_at(&b, [-20.0, 0.0, 12.0]);
+    let made = blend(&b, Blend::Round, &[foot], &[8.0], &[], Corners::Filled);
+    let want = if made.is_ok() {
+        boss_with_a_cross_hole(8.0, 12.0, 5.0, 8.0)
+    } else {
+        before
+    };
+    assert!(
+        (volume(&b) - want).abs() < 1e-3,
+        "{made:?}: {} for {want}",
+        volume(&b)
+    );
 }
