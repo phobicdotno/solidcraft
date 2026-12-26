@@ -8876,7 +8876,7 @@ fn a_face_beside_a_round_says_where_it_ends_and_what_closes_its_holes() {
                 (radius - level - 0.014_141_8 * radius).abs() < 1e-6 * radius,
                 "{c:?}"
             );
-            let raised = solidcore_ops::raised_ordered(&b, &order, c, inner).unwrap();
+            let raised = solidcore_ops::raised_ordered(&b, &order, c, inner, false).unwrap();
             let wall = Vec3::new(c.along[0], c.along[1], c.along[2])
                 .cross(Vec3::new(c.across[0], c.across[1], c.across[2]))
                 .x
@@ -8942,7 +8942,7 @@ fn a_hole_partly_under_a_boss_is_open_beside_it() {
             .iter()
             .find(|c| c.across[2].abs() < 0.5)
             .expect("the floor carries on");
-        solidcore_ops::raised_ordered(b, &b.own_order(), floor, foot).unwrap()
+        solidcore_ops::raised_ordered(b, &b.own_order(), floor, foot, false).unwrap()
     };
     let area = |r: &solidcore_record::Region2| {
         solidcore_convert::region2(r)
