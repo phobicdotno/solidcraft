@@ -967,13 +967,9 @@ pub(crate) fn point(ctx: &Ctx, g: &GeoRef) -> Result<Vec3> {
             if let Some(v) = edges.as_deref().and_then(|names| named_vertex(ctx.st, *at, names)) {
                 return Ok(v);
             }
-            // Where a seam is whole again, the vertex between its pieces is gone, and no corner is
-            // it: the nearest one is the seam's end (#41165).
-            if let Some(names) = edges.as_deref().filter(|names| divided_a_seam(ctx.st, names))
-                && let Some(name) = names.first()
-            {
-                return Err(DocError::reselect(name));
-            }
+            // Where a seam is whole again, the vertex between its pieces is gone, and the nearest
+            // corner is the seam's end (#41165): there too only one at the very place is taken.
+            let whole = edges.as_deref().is_some_and(|names| divided_a_seam(ctx.st, names));
             // The nearest corner is no more than a guess at where the corner went, so with the names
             // of its edges it is taken only on a body that still has something of what they name. On
             // any other body it is another part's corner, however near (#40473): only one that
@@ -983,7 +979,7 @@ pub(crate) fn point(ctx: &Ctx, g: &GeoRef) -> Result<Vec3> {
             for b in bodies(ctx.st) {
                 let tol = (b.body.size() * 1e-3).max(1e-3);
                 let Ok(ends) = b.body.edge_ends(tol) else { continue };
-                let named = makers.as_ref().is_none_or(|m| has_face_of(b, m));
+                let named = !whole && makers.as_ref().is_none_or(|m| has_face_of(b, m));
                 for v in ends.into_iter().flatten() {
                     let d = v.dist(*at);
                     if (named || d <= point_tolerance(*at)) && best.is_none_or(|(bd, _)| d < bd) {
@@ -992,7 +988,7 @@ pub(crate) fn point(ctx: &Ctx, g: &GeoRef) -> Result<Vec3> {
                 }
             }
             best.map(|(_, v)| v).ok_or_else(|| match edges.as_deref().and_then(<[String]>::first) {
-                Some(name) if makers.is_some() => DocError::reselect(name),
+                Some(name) if whole || makers.is_some() => DocError::reselect(name),
                 _ => bad("there is no vertex"),
             })
         }
