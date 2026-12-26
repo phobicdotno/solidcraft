@@ -1111,6 +1111,48 @@ fn nearest(near: impl IntoIterator<Item = (usize, f64)>) -> Option<(f64, usize)>
     near.into_iter().map(|(f, d)| (d, f)).min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
+thread_local! {
+    static MEANT: std::cell::RefCell<Vec<(Vec3, Vec3)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The picks [`meant_faces_scope`] named, until it is dropped, when those before it are back.
+#[must_use = "the faces are named only while the scope is kept"]
+#[derive(Debug)]
+pub struct MeantFaces {
+    before: Vec<(Vec3, Vec3)>,
+}
+
+impl Drop for MeantFaces {
+    fn drop(&mut self) {
+        MEANT.with(|m| m.replace(std::mem::take(&mut self.before)));
+    }
+}
+
+/// Until the returned scope is dropped, a pick this thread makes at one of the points of `picks`
+/// takes the face that looks the way given beside it, of those that lie equally near there. Where two
+/// solids of one body touch, each has a face at a point of the wall between them, and the two look
+/// opposite ways: the point alone gives the first in the body's face order (#41255). Everywhere else,
+/// and where none of them looks that way, a pick is as without it.
+///
+/// It is this thread's alone: work handed to other threads (`crate::par`) does not take it along, so a
+/// feature finds its faces before it hands anything on.
+pub fn meant_faces_scope(picks: Vec<(Vec3, Vec3)>) -> MeantFaces {
+    MeantFaces { before: MEANT.with(|m| m.replace(picks)) }
+}
+
+/// The way the face meant at `p` looks ([`meant_faces_scope`]).
+fn meant_at(p: Vec3) -> Option<Vec3> {
+    MEANT.with(|m| m.borrow().iter().find(|(at, _)| *at == p).map(|(_, looks)| *looks))
+}
+
+/// Whether a face was named at `p` ([`meant_faces_scope`]).
+pub(crate) fn is_meant(p: Vec3) -> bool {
+    meant_at(p).is_some()
+}
+
+/// The least cosine between a face's normal and the way the face meant looks.
+const LOOKS_THAT_WAY: f64 = 0.99;
+
 /// The face holding a point within `tolerance`, from the faces answered near it
 /// ([`Body::face_at_point`]).
 fn holding(near: Vec<(usize, f64)>, tolerance: f64) -> Option<usize> {
@@ -2929,13 +2971,66 @@ impl Body {
     /// every face (or a mesh body) holds no B-rep face.
     pub fn face_at_point(&self, p: Vec3) -> Result<Option<usize>> {
         let tolerance = self.tolerance();
-        Ok(holding(self.face_distances_near(p, tolerance)?, tolerance))
+        let near = self.face_distances_near(p, tolerance)?;
+        if let Some((d, face)) = self.meant_of(p, &near)
+            && d <= tolerance
+        {
+            return Ok(Some(face));
+        }
+        Ok(holding(near, tolerance))
+    }
+
+    /// The face named at `p` ([`meant_faces_scope`]), `None` where none was: for a pick that is not read
+    /// by [`Body::face_at_point`] otherwise.
+    pub fn face_meant_at(&self, p: Vec3) -> Option<usize> {
+        if !is_meant(p) {
+            return None;
+        }
+        self.face_at_point(p).ok().flatten()
+    }
+
+    /// Of the faces answered `near` `p`, the one named there ([`meant_faces_scope`]) and how far it
+    /// is: as near as the nearest, within the body's tolerance, and looking the way given.
+    fn meant_of(&self, p: Vec3, near: &[(usize, f64)]) -> Option<(f64, usize)> {
+        let looks = meant_at(p)?;
+        let (least, _) = nearest(near.iter().copied())?;
+        let within = least + self.tolerance();
+        near.iter().filter(|(_, d)| *d <= within).find_map(|&(face, d)| {
+            let normal = self.face_normal_at(face, p).ok().flatten()?;
+            solidcore_ops::measure::directions_aligned(normal.into(), looks.into(), LOOKS_THAT_WAY, false).then_some((d, face))
+        })
+    }
+
+    /// The faces that lie on each other at each of `pts`, in face order: those within the body's
+    /// tolerance of it that another of them faces, looking the opposite way, as where two of its solids
+    /// touch. None at a point of one face, or on an edge or corner. Each with its outward normal there.
+    ///
+    /// # Errors
+    ///
+    /// The kernel's refusal to measure the points.
+    pub fn faces_on_each_other(&self, pts: &[Vec3]) -> Result<Vec<Vec<(usize, Vec3)>>> {
+        let tolerance = self.tolerance();
+        let there = self.face_distances_near_each(pts, tolerance, |near| -> Vec<usize> {
+            near.into_iter().filter(|(_, d)| *d <= tolerance).map(|(face, _)| face).collect()
+        })?;
+        let opposite = |a: Vec3, b: Vec3| solidcore_ops::measure::cosine_between(a.into(), b.into()) <= -LOOKS_THAT_WAY;
+        let on_each_other = |(&p, there): (&Vec3, Vec<usize>)| {
+            if there.len() < 2 {
+                return Vec::new();
+            }
+            let looks: Vec<(usize, Vec3)> = there.into_iter().filter_map(|f| Some((f, self.face_normal_at(f, p).ok().flatten()?))).collect();
+            looks.iter().filter(|(_, n)| looks.iter().any(|(_, m)| opposite(*n, *m))).copied().collect()
+        };
+        Ok(pts.iter().zip(there).map(on_each_other).collect())
     }
 
     /// [`Body::face_at_point`] of each of `pts`, in order, from one kernel pass for many points
     /// instead of one per point. `Err` where the pass fails, as [`Body::faces_and_dists_at`], and
     /// for a point that is not finite, as `face_at_point` fails for it.
     pub fn faces_at_points(&self, pts: &[Vec3]) -> Result<Vec<Option<usize>>> {
+        if pts.iter().any(|p| is_meant(*p)) {
+            return pts.iter().map(|p| self.face_at_point(*p)).collect();
+        }
         let tolerance = self.tolerance();
         self.face_distances_near_each(pts, tolerance, |near| holding(near, tolerance))
     }
@@ -3144,7 +3239,8 @@ impl Body {
     }
 
     fn nearest_face_query(&self, p: Vec3, reach: f64) -> Result<Option<(f64, usize)>> {
-        Ok(nearest(self.face_distances_near(p, reach)?))
+        let near = self.face_distances_near(p, reach)?;
+        Ok(self.meant_of(p, &near).or_else(|| nearest(near)))
     }
 
     /// Where the rim of `faces` cuts `outline`, a curve over `interval` lying in the plane through
