@@ -9,6 +9,8 @@ use std::f64::consts::PI;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use solidcore::SolidError;
+use solidcore::error::{Failure, Reason};
 use solidcore::geom::axis2_placement::Axis2Placement;
 use solidcore::geom::vector3d::Vec3;
 use solidcore::mass::integrator::properties::brep_area;
@@ -672,9 +674,6 @@ mod history {
 /// chain fails when `answer` reads only the error on top.)
 #[test]
 fn a_status_error_with_a_port_failure_or_cancellation_as_cause_fails_the_call() {
-    use solidcore::SolidError;
-    use solidcore::error::{Failure, Reason};
-
     use super::answer;
 
     let wrap = |cause: SolidError| Failure::new("test::stage", Reason::Failed("a stage failed")).caused_by(cause).into_error();
@@ -702,9 +701,6 @@ fn a_status_error_with_a_port_failure_or_cancellation_as_cause_fails_the_call() 
 /// its message.
 #[test]
 fn a_boolean_failure_from_another_operation_keeps_its_status() {
-    use solidcore::SolidError;
-    use solidcore::error::{Failure, Reason};
-
     use super::blend::status;
 
     let boolean = |cause: Option<SolidError>| {
