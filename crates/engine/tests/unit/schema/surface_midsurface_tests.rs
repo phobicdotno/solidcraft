@@ -1781,6 +1781,105 @@ fn an_offset_of_a_midsurface_does_not_go_to_a_shorter_rib() {
     assert!(!doubtful(&s, "Off"), "its walls tell");
 }
 
+/// The area and the centre of the Offset `name`, a body of one face.
+fn offset_sheet(s: &Session, name: &str) -> (f64, Vec3) {
+    let state = s.model.state();
+    let body = state.body(name).unwrap_or_else(|| panic!("no body {name}"));
+    assert_eq!(body.body.face_count(), 1, "{name}");
+    body.body.face_centroid(0).unwrap_or_else(|e| panic!("{e}")).unwrap_or_else(|| panic!("no face"))
+}
+
+/// #39456: a rib moved to where another's Offset was picked does not take that Offset. A plate
+/// 110 x 60 x 4 with two ribs 2 thick and 20 high from its edge, 40 long at x = 30 and 50 long at
+/// x = 70; the first goes past the second, to x = 90, and then the second to x = 30. Each Offset
+/// by 5 stays beside its own rib's sheet, the rib's length by 22.
+#[test]
+fn offsets_of_a_midsurface_stay_when_a_rib_goes_to_where_another_was_picked() {
+    let rib = |x: &str, long: f64| json!({"corner": [x, 0, 4], "length": 2, "width": long, "height": 20, "operation": "join", "targets": ["P"]});
+    let mut s = design(&[
+        ("parameters.add", json!({"name": "X0", "value": "30"})),
+        ("parameters.add", json!({"name": "X1", "value": "70"})),
+        ("solid.box", json!({"corner": [0, 0, 0], "length": 110, "width": 60, "height": 4, "body_name": "P"})),
+        ("solid.box", rib("X0", 40.0)),
+        ("solid.box", rib("X1", 50.0)),
+        ("surface.midsurface", json!({"body": "P", "body_name": "Mid", "max_thickness": 7})),
+        ("surface.offset", json!({"faces": [[31, 20, 10]], "distance": 5, "body_name": "Off40"})),
+        ("surface.offset", json!({"faces": [[71, 20, 10]], "distance": 5, "body_name": "Off50"})),
+    ]);
+    for (name, value, x0, x1) in [("X0", "90", 90.0, 70.0), ("X1", "30", 90.0, 30.0)] {
+        s.execute("parameters.change", &json!({"name": name, "value": value})).unwrap_or_else(|e| panic!("{e}"));
+        for (off, long, x) in [("Off40", 40.0, x0), ("Off50", 50.0, x1)] {
+            let (area, at) = offset_sheet(&s, off);
+            assert!((area - long * 22.0).abs() < 1e-6, "{name} = {value}: {off} is {area} mm²");
+            assert!(((at.x - x - 1.0).abs() - 5.0).abs() < 1e-6, "{name} = {value}: {off} is at {at:?}");
+            assert!(!doubtful(&s, off), "{name} = {value}: {off} is told by its walls");
+        }
+    }
+}
+
+/// #39456: the sheets under two pockets have the plate's underside in common, and only the floors
+/// of the pockets tell them apart. In a plate 110 x 60 x 4, a pocket 20 x 40 and 2 deep at x = 20
+/// (its sheet at z = 1) and one 12 x 40 and 3 deep at x = 60 (z = 0.5); the first goes past the
+/// second, to x = 80, and then the second to x = 20. Each Offset by 5 stays with its own pocket.
+#[test]
+fn offsets_of_the_sheets_under_two_pockets_stay_when_these_trade_places() {
+    let pocket = |x: &str, floor: f64, long: f64| json!({"corner": [x, 10, floor], "length": long, "width": 40, "height": 4.0 - floor, "operation": "cut", "targets": ["P"]});
+    let mut s = design(&[
+        ("parameters.add", json!({"name": "X0", "value": "20"})),
+        ("parameters.add", json!({"name": "X1", "value": "60"})),
+        ("solid.box", json!({"corner": [0, 0, 0], "length": 110, "width": 60, "height": 4, "body_name": "P"})),
+        ("solid.box", pocket("X0", 2.0, 20.0)),
+        ("solid.box", pocket("X1", 1.0, 12.0)),
+        ("surface.midsurface", json!({"body": "P", "body_name": "Mid", "max_thickness": 7, "include_review_pairs": true})),
+        ("surface.offset", json!({"faces": [[30, 30, 1]], "distance": 5, "body_name": "Off20"})),
+        ("surface.offset", json!({"faces": [[66, 30, 0.5]], "distance": 5, "body_name": "Off12"})),
+    ]);
+    let check = |s: &Session, x0: f64, x1: f64| {
+        for (off, long, x, z) in [("Off20", 20.0, x0, 1.0), ("Off12", 12.0, x1, 0.5)] {
+            let (area, at) = offset_sheet(s, off);
+            assert!((area - long * 40.0).abs() < 1e-6, "pockets at {x0} and {x1}: {off} is {area} mm²");
+            let beside = (at.x - x - long / 2.0).abs().max(((at.z - z).abs() - 5.0).abs());
+            assert!(beside < 1e-6, "pockets at {x0} and {x1}: {off} is at {at:?}");
+            assert!(!doubtful(s, off), "pockets at {x0} and {x1}: {off} is told by its walls");
+        }
+    };
+    check(&s, 20.0, 60.0);
+    for (name, value, x0, x1) in [("X0", "80", 80.0, 60.0), ("X1", "20", 80.0, 20.0)] {
+        s.execute("parameters.change", &json!({"name": name, "value": value})).unwrap_or_else(|e| panic!("{e}"));
+        check(&s, x0, x1);
+    }
+}
+
+/// #39456: a rib right across a plate parts its sheet in two, at one height and over one underside.
+/// The rib, 2 thick and 20 high on a plate 110 x 60 x 4, goes from x = 30 to x = 70, past where the
+/// Offset of the farther part was picked (x = 60), and then to x = 10, past the nearer part's
+/// (x = 20). Each Offset by 5 stays on its own part, which reaches to the middle of the rib, and
+/// the rib's on the rib.
+#[test]
+fn offsets_of_a_midsurface_stay_on_their_parts_when_the_rib_between_goes_past_them() {
+    let mut s = design(&[
+        ("parameters.add", json!({"name": "X", "value": "30"})),
+        ("solid.box", json!({"corner": [0, 0, 0], "length": 110, "width": 60, "height": 4, "body_name": "P"})),
+        ("solid.box", json!({"corner": ["X", 0, 4], "length": 2, "width": 60, "height": 20, "operation": "join", "targets": ["P"]})),
+        ("surface.midsurface", json!({"body": "P", "body_name": "Mid", "max_thickness": 7})),
+        ("surface.offset", json!({"faces": [[20, 20, 2]], "distance": 5, "body_name": "OffNear"})),
+        ("surface.offset", json!({"faces": [[60, 40, 2]], "distance": 5, "body_name": "OffFar"})),
+        ("surface.offset", json!({"faces": [[31, 30, 13]], "distance": 5, "body_name": "OffRib"})),
+    ]);
+    for x in [70.0, 10.0] {
+        s.execute("parameters.change", &json!({"name": "X", "value": x.to_string()})).unwrap_or_else(|e| panic!("{e}"));
+        let middle = x + 1.0;
+        for (off, long, centre) in [("OffNear", middle, middle / 2.0), ("OffFar", 110.0 - middle, (110.0 + middle) / 2.0)] {
+            let (area, at) = offset_sheet(&s, off);
+            assert!((area - long * 60.0).abs() < 1e-6, "X = {x}: {off} is {area} mm²");
+            assert!((at.x - centre).abs() < 1e-6 && ((at.z - 2.0).abs() - 5.0).abs() < 1e-6, "X = {x}: {off} is at {at:?}");
+            assert!(!doubtful(&s, off), "X = {x}: {off} is told by its upper wall");
+        }
+        let (area, at) = offset_sheet(&s, "OffRib");
+        assert!((area - 60.0 * 22.0).abs() < 1e-6 && ((at.x - middle).abs() - 5.0).abs() < 1e-6, "X = {x}: OffRib is {area} mm² at {at:?}");
+    }
+}
+
 /// #39192: `midsurface-swapped-offset-0.70.0.sc` is that plate with its rib cut from 40 to 30 long
 /// by the 0.70.0 release CLI, which put the plate's Offset on the rib's sheet (30 x 22) and saved
 /// it so, the pick still at its point on the plate. It opens as it was saved and says that the
