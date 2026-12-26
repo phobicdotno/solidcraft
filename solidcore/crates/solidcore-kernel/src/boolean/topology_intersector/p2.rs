@@ -1519,6 +1519,9 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
 
         // Resolve Intersections; if that didn't work, quit before we mess up the Breps.
         deleted.extend(self.resolve_intersections(k, brep)?);
+        if let Some(mgr) = &self.proto_topo_mgr {
+            super::rim_diag::protos(k, &*brep, mgr, "resolved");
+        }
 
         // Imprint Intersections, now we'll modify the Breps. If that didn't work and a
         // failing imprint edited a Brep, the Breps are partly imprinted and no longer
@@ -1985,37 +1988,45 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         // docs of `curved_strip`).
         #[cfg(test)]
         super::curved_strip::probe(k, &*brep, &intersections)?;
+        super::rim_diag::pairs(k, &*brep, &intersections, "found");
         drop_strip_crossings(k, &*brep, &mut intersections, approx_tol)?;
+        super::rim_diag::pairs(k, &*brep, &intersections, "1 strip");
 
         // Not upstream (#29376): an edge that lies along a face of the other operand within
         // the error of its own construction takes the curves that face cuts beside it
         // (module docs of `edge_along_face`).
         merge_runs_beside_edges(k, brep, &mut intersections)?;
+        super::rim_diag::pairs(k, &*brep, &intersections, "2 beside edges");
 
         // Not upstream (tangency-labs/solidcraft#36677): where the operands share an edge, the
         // curve of two faces at it that weaves beside it is that edge (same module docs).
         drop_runs_beside_shared_edges(k, brep, &mut intersections)?;
+        super::rim_diag::pairs(k, &*brep, &intersections, "3 shared edges");
 
         // Not upstream (tangency-labs/solidcraft#29265): a run along an edge that the
         // classification splits where it enters a neighbour edge's zone is one run along
         // that edge (module docs of `duplicate_edge_run`).
         merge_runs_read_on_neighbour_edges(k, &*brep, &mut intersections)?;
+        super::rim_diag::pairs(k, &*brep, &intersections, "4 neighbour edges");
 
         // Not upstream (WR-647): a curve's run along part of an edge that another curve of
         // the same pair is from end to end is a second copy of that edge, no event
         // (module docs of `duplicate_edge_run`).
         drop_duplicate_edge_runs(k, &*brep, &mut intersections)?;
+        super::rim_diag::pairs(k, &*brep, &intersections, "5 duplicate runs");
 
         // Not upstream (tangency-labs/solidcore#3655): a curve's run along an edge whose
         // other face is the same analytic surface as the pair's other face, and copied onto
         // it by their coincident pair, is a second copy of that edge (module docs of
         // `coincident_copy_run`).
         drop_runs_along_coincident_copies(k, &*brep, &mut intersections, approx_tol)?;
+        super::rim_diag::pairs(k, &*brep, &intersections, "6 coincident copies");
 
         // Not upstream (tangency-labs/solidcraft#30355): a grazing stub along a boundary edge E
         // whose UV piece is certified outside E's trim on the face right before E's vertex V,
         // unsupported by E's other faces Z or any other event at its free end, is no edge.
         drop_grazing_edge_spurs(k, brep, &mut intersections)?;
+        super::rim_diag::pairs(k, &*brep, &intersections, "7 spurs");
 
         // Not upstream: the contact points the strip rule proves (module docs of
         // `coincident_strip`), declared before any proto vertex of a face pair is made.
@@ -2075,6 +2086,17 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
                             .into_error())
                         }
                     };
+                    if super::rim_diag::on() {
+                        let pair = format!(
+                            "made from {} x {} c{kk}.{ll}, new {_was_created}",
+                            super::rim_diag::name(&*brep, Some(f1)),
+                            super::rim_diag::name(&*brep, Some(f2))
+                        );
+                        match found {
+                            Some(pe) => super::rim_diag::proto(k, &*brep, mgr, pe, &pair),
+                            None => eprintln!("PROTO {pair}: none"),
+                        }
+                    }
                     *cc1.at_mut(ll)? = ci1;
                     *cc2.at_mut(ll)? = ci2;
 
@@ -2147,6 +2169,7 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         // Not upstream: proto vertices that a point's uncertainty region does not tell
         // apart are one (docs/booleans.md, "One point or two")
         mgr.combine_proto_vertices_with_incidence(k, &*brep)?;
+        super::rim_diag::protos(k, &*brep, mgr, "combined");
         // Not upstream: a proto vertex on a face on both sides of its seam is on the seam
         // (module docs of `seam_straddle`)
         super::seam_straddle::define_proto_vertices_on_seams(k, brep, mgr)?;
@@ -2155,6 +2178,7 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         // (the list is re-read after each split: splitting appends proto edges).
         let (split_deleted, pe_boxes) = split_proto_edge_pairs(k, brep, mgr)?;
         deleted.extend(split_deleted);
+        super::rim_diag::protos(k, &*brep, mgr, "split");
 
         // 2. for every ProtoEdge/ProtoVertex pair - remove edge-less proto vertices
         // coincident with a proto edge (count backward: they are removed from the list;

@@ -18,6 +18,7 @@ mod edge_touch;
 pub mod p1;
 pub mod p2;
 pub mod p3;
+mod rim_diag;
 mod seam_straddle;
 
 pub use p1::{

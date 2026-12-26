@@ -2639,6 +2639,12 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         failure_edited: &mut bool,
         dropped: &mut Option<SolidError>,
     ) -> Result<()> {
+        let diag_breps = [
+            self.brep.ok_or(dangling("no B-rep"))?,
+            self.other.ok_or(dangling("no other B-rep"))?,
+        ];
+        let mut diag_rim = [Vec::new(), Vec::new()];
+        super::rim_diag::rim(&*brep, diag_breps, &mut diag_rim, "before");
         let mgr = self
             .proto_topo_mgr
             .as_mut()
@@ -2677,6 +2683,12 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
                 if !record(mgr.imprint_vertex_definition(k, brep, vd), ret)? {
                     *failure_edited = true;
                 }
+                super::rim_diag::rim(
+                    &*brep,
+                    diag_breps,
+                    &mut diag_rim,
+                    &format!("vertex {pv:?} {vd:?}"),
+                );
             }
         }
 
@@ -2716,6 +2728,12 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
                 if !record(imprint, ret)? {
                     *failure_edited = true;
                 }
+                super::rim_diag::rim(
+                    &*brep,
+                    diag_breps,
+                    &mut diag_rim,
+                    &format!("late vertex {vd:?}"),
+                );
             }
         }
 
@@ -2730,6 +2748,24 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
             {
                 k.check_cancelled("boolean::topology_intersector::p1::imprint_intersections")?;
                 let (result, edited) = mgr.imprint_edge_definition_reporting_edits(k, brep, ed);
+                if super::rim_diag::on() {
+                    let step = format!("edge {pe:?} {ed:?}");
+                    if let Some(d) = mgr.edge_def(ed) {
+                        eprintln!(
+                            "IMPRINT {step} from {} and {}: {} {} edited {edited} {}",
+                            super::rim_diag::name(&*brep, d.src_topo(1)),
+                            super::rim_diag::name(&*brep, d.src_topo(2)),
+                            super::rim_diag::name(&*brep, d.final_edge(1)),
+                            super::rim_diag::name(&*brep, d.final_edge(2)),
+                            result
+                                .as_ref()
+                                .err()
+                                .map(|e| format!("{e}"))
+                                .unwrap_or_default()
+                        );
+                    }
+                    super::rim_diag::rim(&*brep, diag_breps, &mut diag_rim, &step);
+                }
                 let left_out = match &result {
                     Err(e) if !edited => Some(e.clone()),
                     _ => None,
@@ -2853,6 +2889,7 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
             o_to_b: self.o_to_b.take(),
         };
         let glued = mgr.glue_coincident_brep_vertices(k, brep, &mut mates);
+        super::rim_diag::rim(&*brep, diag_breps, &mut diag_rim, "glued");
         self.b_to_o = mates.b_to_o;
         self.o_to_b = mates.o_to_b;
         match glued {
