@@ -6,11 +6,19 @@ use solidcore_ops::{make_box, make_cylinder, Body, BooleanOp};
 fn part(step: f64) -> Body {
     let cut = |a: Body, b: Body, op| boolean(a, b, op).unwrap().unwrap();
     let block = make_box([-20.0, -20.0, -30.0], [40.0, 40.0, 60.0]).unwrap();
-    let bored = cut(
-        block,
-        make_cylinder([0.0, 0.0, -60.0], 8.0, 120.0).unwrap(),
-        BooleanOp::Subtract,
-    );
+    // BORE: the bore's seam that many degrees round from the touch at (8, 0). The app's stands off it.
+    let bore: f64 = std::env::var("BORE").map_or(0.0, |t| t.parse::<f64>().unwrap());
+    let (sin, cos) = bore.to_radians().sin_cos();
+    let bored = make_cylinder([0.0, 0.0, -60.0], 8.0, 120.0).unwrap();
+    bored
+        .transform(&[
+            [cos, sin, 0.0, 0.0],
+            [-sin, cos, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ])
+        .unwrap();
+    let bored = cut(block, bored, BooleanOp::Subtract);
     let lip = make_box([6.8, step, -30.0], [2.2, 3.0 - step, 60.0]).unwrap();
     cut(bored, lip, BooleanOp::Union)
 }
@@ -32,6 +40,11 @@ fn tool() -> Body {
 
 #[test]
 fn one_hole() {
+    // As the app runs, unless FIXES=0.
+    if std::env::var("FIXES").map_or(true, |f| f != "0") {
+        let names = solidcore::kernel::UpstreamFixes::NAMES.iter().copied();
+        solidcore_ops::session::set_thread_fixes(names).unwrap();
+    }
     let step: f64 = std::env::var("STEP").unwrap().parse().unwrap();
     let made = boolean(part(step), tool(), BooleanOp::Subtract);
     match made {
