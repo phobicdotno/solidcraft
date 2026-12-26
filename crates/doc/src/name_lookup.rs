@@ -1306,18 +1306,24 @@ pub fn locate_vertex(b: &ModelBody, name: &str, near: Vec3) -> Result<VertexHit,
 }
 
 /// The face whose seam `name` names a numbered piece of (`F1:side` of `F1:side~2`). A seam is named
-/// by its one face; an edge between two faces is not one.
+/// by its one face, as an open edge of a sheet is; an edge between two faces is not one.
 pub(crate) fn seam_of_piece(name: &str) -> Option<&str> {
     let seam = strip_edge_number(name);
     (seam.len() != name.len() && split_top_level_bars(seam).len() == 1).then_some(seam)
 }
 
 /// The seam of `b` that `name` was a numbered piece of, where the seam is in one piece now: the
-/// edge named by the face alone, with no edge of the old number left (#41165).
+/// edge named by the face alone, with that face on both its sides, and no edge of the old number
+/// left (#41165).
 pub(crate) fn seam_whole_again(b: &ModelBody, name: &str) -> Option<usize> {
     let seam = seam_of_piece(name)?;
     let edges = naming::edge_name_index(b);
-    if edges.find_exact(name).is_some() { None } else { edges.find_exact(seam) }
+    if edges.find_exact(name).is_some() {
+        return None;
+    }
+    let whole = edges.find_exact(seam)?;
+    let sides = b.body.topology().edge_uses(whole).into_iter().flatten().count();
+    (sides == 2).then_some(whole)
 }
 
 /// Find a saved Sketch Project vertex in its body, recovering numbered face pieces when the

@@ -258,6 +258,33 @@ fn the_ends_of_a_seam_0_73_0_cut_in_two_are_found_and_the_vertex_between_asks_ag
     }
 }
 
+/// #41165: a pin split in two, whose halves share the name of their seam, `F1:side`, with a bore
+/// through the seam of the lower half, `F1:side~1` and `F1:side~2` there. A construction point where
+/// the bore's rim crosses the seam goes with the bore: up 5, from z 12 to 17. The upper half, first
+/// in the design, has its seam whole, and that is not the piece: taken for it, the point went to the
+/// nearest corner, z 13.
+#[test]
+fn a_corner_on_a_cut_seam_is_not_looked_for_on_the_other_half_of_a_split_pin() {
+    // where the pin's seam runs
+    let (x, y) = (6.542_945_545_263_818_6, 4.603_244_898_081_391);
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 8, "height": 40, "body_name": "Pin"}));
+    run(&mut s, "solid.split_body", json!({"body": "Pin", "plane": {"origin": [0, 0, 20], "normal": [0, 0, 1]}}));
+    run(&mut s, "parameters.add", json!({"name": "up", "expression": "10 mm"}));
+    run(&mut s, "sketch.create", json!({"plane": {"origin": [0, 0, 0], "x_dir": [-y / 8.0, x / 8.0, 0], "y_dir": [0, 0, 1]}, "name": "H"}));
+    run(&mut s, "sketch.circle.center", json!({"center": [0, "up"], "radius": 2}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"sketch": "H", "distance": 40, "direction": "symmetric", "operation": "cut", "targets": ["Pin (1)"]}));
+    run(&mut s, "construct.point.vertex", json!({"point": {"vertex": [x, y, 12], "body": "Pin (1)"}, "name": "P"}));
+    let height = |s: &Session| match s.model.state().construct.iter().find(|c| c.name == "P").map(|c| &c.geom) {
+        Some(solidcraft_doc::construct::ConstructGeom::Point(p)) => p.z,
+        other => panic!("{other:?}"),
+    };
+    assert!((height(&s) - 12.0).abs() < 1e-6, "{}", height(&s));
+    run(&mut s, "parameters.change", json!({"name": "up", "expression": "15 mm"}));
+    assert!((height(&s) - 17.0).abs() < 1e-6, "{}", height(&s));
+}
+
 /// A 20 x 10 x 8 box whose top is given a freeform net with one corner `raised`.
 fn box_with_freeform_top(raised: f64) -> Session {
     let mut s = Session::default();
