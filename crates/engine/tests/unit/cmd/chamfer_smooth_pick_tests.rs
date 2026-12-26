@@ -326,6 +326,9 @@ fn a_blend_beside_a_post_whose_seam_ends_0_13_degrees_past_the_rim_is_still_refu
             let got = post_joined_second(1.0, 55.0, op, params.clone(), chain);
             assert!(got.is_err(), "{op} {params}, tangent chain {chain}: {got:?}");
         }
+    }
+}
+
 /// The wedge of #39433 (`examples/regressions/chamfer_along_a_patched_rim.json`) with `command` on
 /// `edges` of its rim: the volume and the number of faces it comes out with.
 fn on_the_patched_rim(s: &mut Session, command: &str, edges: &[[f64; 3]], sizes: &Value) -> (f64, usize) {

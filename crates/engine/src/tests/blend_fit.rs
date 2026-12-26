@@ -4595,6 +4595,8 @@ fn a_round_between_a_cylinder_and_a_leaning_flat_builds_beside_the_seam() {
     run(&mut s, "solid.fillet", json!({"body": "P", "edges": [[17.9991, 0.18, 12.95]], "radius": 3}));
     let got = volume(&mut s);
     assert!((got - 15214.3059).abs() < 0.01, "{got}");
+}
+
 /// #40552: `round-beside-a-dimple-0.72.0.sc` is a strip 40 x 30 x 12 with a dimple of a ball of 2 in its
 /// end and a long top edge asked for a round of 200 with fit reduce. SolidCraft 0.71.0 saved it, and
 /// 0.72.0 opened it and saved it again: the design holds the round's 68.8 mm with the areas and centres of
