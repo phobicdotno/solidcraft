@@ -742,6 +742,8 @@ fn a_round_over_a_hole_partly_under_a_boss_is_whole_over_the_boss() {
         ("within the hole's edge", CoveredHoles { holes: hole, bosses: &[[30.6, -3.0, 0.6, 0.5, 1.0]] }),
         ("two bosses", CoveredHoles { holes: hole, bosses: &[[31.2, -3.0, 1.0, 0.5, 1.0], [28.9, -3.2, 0.9, 0.3, 2.0]] }),
         ("two holes", CoveredHoles { holes: &[[30.0, -3.0, 1.0], [33.0, -2.8, 0.8]], bosses: &[[31.6, -3.0, 1.0, 0.4, 1.0]] }),
+        // (within the lid that closes the first hole)
+        ("a second hole in the notch", CoveredHoles { holes: &[[30.0, -3.0, 1.0], [30.8, -2.15, 0.15]], bosses: &[[31.6, -3.0, 1.0, 0.5, 1.0]] }),
     ] {
         let mut s = part.part();
         let before = volume(&mut s);
@@ -749,6 +751,21 @@ fn a_round_over_a_hole_partly_under_a_boss_is_whole_over_the_boss() {
         let added = volume(&mut s) - before;
         assert!((added - part.added()).abs() < 1e-4, "{what}: {added} against {}", part.added());
     }
+}
+
+/// #41469 where it can't be told how much of the hole the boss covers, since it narrows from its foot on: the
+/// round reaches the hole and stays clear of the boss, so it is open over the hole, as without the boss.
+#[test]
+fn a_round_over_a_hole_s_open_side_is_built_beside_a_boss_that_narrows() {
+    let part = CoveredHoles { holes: &[[30.0, -8.2, 1.0]], bosses: &[] };
+    let mut s = part.part();
+    let boss =
+        json!({"base": [30, -9.6, 0], "axis": [0, 0, 1], "radius": 1.0, "top_radius": 0.6, "height": 2.0, "operation": "join", "targets": ["B"]});
+    run(&mut s, "solid.cone", boss);
+    let before = volume(&mut s);
+    run(&mut s, "solid.fillet", json!({"edges": [[2, 0, 0]], "radius": CoveredHoles::ROUND}));
+    let added = volume(&mut s) - before;
+    assert!((added - part.added()).abs() < 1e-4, "{added} against {}", part.added());
 }
 
 /// [`COVERED_HOLE`] saved by SolidCraft 0.73.0 (`solidcraft-cli run --save`), its round open over the boss

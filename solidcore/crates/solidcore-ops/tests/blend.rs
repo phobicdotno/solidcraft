@@ -8974,6 +8974,13 @@ fn a_hole_partly_under_a_boss_is_open_beside_it() {
         let raised = read(&bored);
         assert_eq!((raised.open.len(), raised.unopened), (open, 0));
     }
+    // a tube whose bore ends on the floor and half over the hole: open there in part
+    let tube = cut(
+        make_cylinder([31.2, -3.0, 0.0], 0.9, 0.5).unwrap(),
+        make_cylinder([31.2, -3.0, -1.0], 0.5, 3.0).unwrap(),
+    );
+    let raised = read(&join(floor(), tube));
+    assert!(!raised.unsure.is_empty() && raised.feet.is_empty());
     let cone = solidcore_ops::make_cone([31.0, -3.0, 0.0], 1.0, 1.5, 0.5).unwrap();
     let raised = read(&join(floor(), cone));
     assert!(!raised.unsure.is_empty() && raised.feet.is_empty());
