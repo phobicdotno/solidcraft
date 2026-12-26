@@ -163,12 +163,47 @@ mod smlib {
     /// sphere read another way ([`settled`]). A union of a body with a spherical face that holds
     /// less than one of its pieces is tried again too, and refused where no try holds them
     /// ([`lost_a_piece`]).
+    ///
+    /// Where a drawn outline of one dips a little through a flat face of the other, the dip is cut as
+    /// drawn ([`solidcore_ops::session::taking_drawn_dips`], #41200). An outline that weaves about the
+    /// face may give no sound body so: then all of it is done again with the dips put on the outline's
+    /// edge, and that answer is taken where it is one. So it is where nothing is left the first time:
+    /// where that is right, as the outline leaves the plane beside the face, the second time gives
+    /// nothing either.
+    ///
+    /// A merge can lose a dip that was cut, where the outline all but touches the plane between two
+    /// of them: the body is sound and a piece is missing. Such an answer is refused where the other
+    /// way has no right one, by a point in the dip ([`refuted`]).
     pub(crate) fn boolean(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
+        let dips = solidcore_ops::session::DrawnDips::cut();
+        let first = boolean_with_dips(a, b, op, &dips);
+        if !dips.any() {
+            return first;
+        }
+        let as_before = || boolean_with_dips(a, b, op, &solidcore_ops::session::DrawnDips::default());
+        let sound = |r: &Result<Option<Body>>| !matches!(r, Ok(None)) && passes(r.as_ref().map(Option::as_ref), &[a, b]);
+        let lost_one = |r: &Result<Option<Body>>| match r {
+            Ok(Some(made)) => refuted(a, b, op, Some(made), &dips.within()),
+            _ => None,
+        };
+        // a body that lost a dip it was to cut is no answer, however sound
+        let Some(lost) = lost_one(&first) else {
+            return solidcore_ops::session::settling_by(first, as_before, sound);
+        };
+        if stopped(&lost) {
+            return Err(lost);
+        }
+        let second = as_before();
+        if sound(&second) && lost_one(&second).is_none() { second } else { Err(lost) }
+    }
+
+    /// [`boolean`] with the dips of drawn outlines taken as `dips` says.
+    fn boolean_with_dips(a: &Body, b: &Body, op: BoolOp, dips: &solidcore_ops::session::DrawnDips) -> Result<Option<Body>> {
         let guarded = op == BoolOp::Union && [a, b].into_iter().any(has_ball_face);
         let lost = |r: &Result<Option<Body>>| guarded && r.as_ref().is_ok_and(|made| made.as_ref().is_some_and(|m| lost_a_piece(m, &[a, b])));
         let contacts = || {
             solidcore_ops::session::settling_splits_held(
-                || boolean_as_read(a, b, op),
+                || solidcore_ops::session::taking_drawn_dips(dips, || boolean_as_read(a, b, op)),
                 |r| stands(r.as_ref().map(Option::as_ref)) && !lost(r),
                 |r| whole(r.as_ref().ok().and_then(Option::as_ref), a),
                 |r, dips| refuted(a, b, op, r.as_ref().ok()?.as_ref(), dips).map(Err),

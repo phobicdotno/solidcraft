@@ -5617,6 +5617,55 @@ fn a_bead_whose_edges_weave_about_a_cylinder_joins_to_it() {
     );
 }
 
+/// solidcraft#41200: a plate whose side is a parabola, 0.1 clear of the flat at both ends and `s`
+/// through it in the middle, less and in common with a bar up to that flat. The dip is
+/// `4 / 3 s w` in area, `w = 10 sqrt(s / (0.1 + s))` its half width. The side's edges lie in the
+/// plate's flat ends as drawn, so the dip is no error of a fit, however shallow: under 0.005 deep
+/// the cut left it standing and the intersection was empty.
+#[test]
+fn a_dip_in_a_drawn_side_through_a_flat_face_is_cut_however_shallow() {
+    all_fixes();
+    let clear = 0.1;
+    for s in [0.0005, 0.002, 0.004, 0.006, 0.02] {
+        let line = |start: [f64; 3], end: [f64; 3]| Curve::Line { start, end };
+        let (from, to) = ([0.0, clear, 0.0], [20.0, clear, 0.0]);
+        let (over_from, over_to) = ([0.0, 2.0, 0.0], [20.0, 2.0, 0.0]);
+        let outline = [
+            Curve::Nurbs {
+                degree: 2,
+                points: vec![
+                    [0.0, clear, 0.0, 1.0],
+                    [10.0, -clear - 2.0 * s, 0.0, 1.0],
+                    [20.0, clear, 0.0, 1.0],
+                ],
+                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            },
+            line(to, over_to),
+            line(over_to, over_from),
+            line(over_from, from),
+        ];
+        let up = [0.0, 0.0, 1.0];
+        let plate = extrude(&outline, up, 1.0, 0.0, DraftCorner::Curvature, true).unwrap();
+        let hair = 4.0 / 3.0 * s * 10.0 * (s / (clear + s)).sqrt();
+        let whole = volume(&plate);
+        for (op, want) in [
+            (BooleanOp::Intersect, hair),
+            (BooleanOp::Subtract, whole - hair),
+        ] {
+            let bar = sized([-1.0, -2.0, -1.0], [22.0, 2.0, 3.0]);
+            let dips = session::DrawnDips::cut();
+            let got = session::taking_drawn_dips(&dips, || {
+                boolean(plate.copy().unwrap(), bar, op).unwrap().unwrap()
+            });
+            // (from 0.005 on the rule for fitted edges never took it)
+            assert_eq!(dips.any(), s < 0.005, "{op:?} {s}");
+            assert!(got.check(CheckLevel::All).unwrap().is_valid(), "{op:?} {s}");
+            let v = volume(&got);
+            assert!((v - want).abs() < 1e-7, "{op:?} {s}: {v} for {want}");
+        }
+    }
+}
+
 /// #16237's cut as SolidCraft passed it: the block less a stadium sketched with its bottom
 /// 3.756e-11 below z = 12, less the rectangle cut from z = 12 up, flush with the block's top and
 /// back. It failed in the merge; it is the closed form of the block, the stadium and the cut.
