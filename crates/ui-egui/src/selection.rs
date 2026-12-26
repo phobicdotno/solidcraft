@@ -134,6 +134,9 @@ pub const OCCURRENCES: Accept = 131072;
 pub const CLOUD_POINTS: Accept = 262144;
 /// The place on a sketch curve where it is clicked, picked as a point of no body (#37017).
 pub const CURVE_PLACES: Accept = 524288;
+/// Dimensions of annotation planes, picked by their value text in the view: a `SketchConstraint`
+/// named `"<plane id>:<dimension id>"`, as a constraint's id is its own sketch's.
+pub const DIMENSIONS: Accept = 2_097_152;
 /// Cut faces of the section on show (#6620): no faces of a body, so only what measures takes them.
 pub const CUT_FACES: Accept = 1_048_576;
 /// What a 3D axis input takes (Revolve, Circular Pattern, Plane at Angle, Move's Rotate): an
@@ -749,6 +752,7 @@ mod shared_geometry_baseline_tests {
             CONSTRUCTION_POINTS,
             SNAP_POINTS,
             CURVE_PLACES,
+            DIMENSIONS,
             CUT_FACES,
         ];
         assert!(bits.iter().all(|b| b.count_ones() == 1));
