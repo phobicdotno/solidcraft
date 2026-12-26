@@ -388,6 +388,7 @@ mod tests {
             let pocket = crate::make_box([11.4, -4.0, 11.5], [2.0, 1.5, 2.0]).unwrap();
             part = cut(part, pocket);
         }
+        #[allow(clippy::disallowed_methods)] // (the expected value, worked out by hand)
         let x = f64::sqrt(14.03 * 14.03 - 5.71 * 5.71);
         let edge = crate::pick::edges(&part, &[[x, 5.71, 12.485]], 1e-6)
             .unwrap()
