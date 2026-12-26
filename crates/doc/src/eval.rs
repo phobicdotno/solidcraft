@@ -1944,10 +1944,11 @@ fn append_warning(warning: &mut Option<String>, note: String) {
 /// feature itself and by a pattern or mirror that repeats it. A thread's flank is moved exactly,
 /// as a sweep, only when its thread runs along a world axis and its groove starts in a world plane
 /// (#14683). Any other swept face is moved as a spline fitted to its offset, and so fewer faces are
-/// sweeps: `warning` then says so, once.
+/// sweeps: `warning` then says so, once. The kernel is told which rounds keep edges, and which
+/// faces a Fillet made ([`crate::naming::fillet_faces`]).
 fn offset_faces_noting(doc: &Document, mb: &ModelBody, faces: &[Vec3], d: f64, warning: &mut Option<String>) -> Result<Body> {
     let body = &mb.body;
-    let _kept = kernel::kept_rounds_scope(rounds_keeping_edges(doc, mb));
+    let _kept = kernel::kept_rounds_scope(rounds_keeping_edges(doc, mb), crate::naming::fillet_faces(doc, mb));
     let moved = kernel::offset_faces(body, faces, d)?;
     if kernel::sweep_face_count(&moved) < kernel::sweep_face_count(body) && !warning.as_deref().is_some_and(|w| w.contains(APPROXIMATE_FLANK)) {
         append_warning(
@@ -32557,8 +32558,11 @@ impl FaceMotion {
         }
     }
 
-    fn apply(self, owner: &mut ModelBody) -> Result<()> {
+    /// Moves the face of `owner`. The kernel is told which faces a Fillet made, as Offset Face tells it
+    /// ([`offset_faces_noting`]): past the moved edge such a round is refused (#41279).
+    fn apply(self, doc: &Document, owner: &mut ModelBody) -> Result<()> {
         let _meant = self.looks.map(|looks| kernel::meant_faces_scope(vec![(self.at, looks)]));
+        let _told = kernel::kept_rounds_scope(Vec::new(), crate::naming::fillet_faces(doc, owner));
         let result = kernel::transform_face(&owner.body, self.at, self.translate, self.origin, self.axis, self.angle)?;
         if !result.same_shape(&owner.body) {
             *owner = owner.remade(Traced::step(result, &[&owner.traced()]));
@@ -35430,7 +35434,7 @@ fn replay_planned(
                     }
                 };
                 let target = st.bodies.get_mut(i).ok_or_else(|| DocError::Unknown(format!("body `{body}`")))?;
-                moved.apply(target)?;
+                moved.apply(doc, target)?;
             }
             continue;
         }
@@ -41576,7 +41580,7 @@ fn eval_feature_kind(
         }
         FeatureKind::TransformFace { face, body, translate, rotate_axis, origin, angle } => {
             let owner = st.bodies.iter_mut().find(|b| b.name == *body).ok_or_else(|| DocError::Unknown(format!("body `{body}`")))?;
-            FaceMotion::resolve(vals, face.0, translate, rotate_axis.0, origin.as_ref(), angle.as_ref())?.apply(owner)?;
+            FaceMotion::resolve(vals, face.0, translate, rotate_axis.0, origin.as_ref(), angle.as_ref())?.apply(doc, owner)?;
             // Also record point-only picks from documents without a stored name: a copied
             // body can already carry this completed edit when its creator is replayed.
             st.named_faces.entry(f.id).or_insert_with(|| vec![face.0]);

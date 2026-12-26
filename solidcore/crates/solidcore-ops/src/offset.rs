@@ -52,7 +52,7 @@ use solidcore::offset::offset_executive::past_axis::torus_grown_past_its_hole;
 use solidcore::offset::offset_executive::tube_pinch::offset_with_pinched_rims;
 use solidcore::offset::offset_faces::{
     outward_move, slide_out_with_fillets, FollowedBlendMark, OffsetFacesExecutive,
-    OffsetFacesRefusal, MARK_KEEP_EDGES,
+    OffsetFacesRefusal, MARK_FILLET, MARK_KEEP_EDGES,
 };
 use solidcore::offset::thin_features::shell_brep_with_walls;
 use solidcore::offset::wall_room::{
@@ -982,7 +982,7 @@ pub fn offset_faces_with(
     distance: f64,
     contract: Contract,
 ) -> Result<Vec<RoundAxis>> {
-    offset_faces_keeping(body, order, faces, &[], distance, contract)
+    offset_faces_keeping(body, order, faces, &[], &[], distance, contract)
 }
 
 /// [`offset_faces_with`], the faces `rounds` (indices as `faces` are) being rounds made keeping
@@ -990,14 +990,21 @@ pub fn offset_faces_with(
 /// another radius, is put back keeping them where it can be, and rolls past where it cannot, as
 /// every other round does ([`MARK_KEEP_EDGES`]).
 ///
+/// The faces `fillets` are those the caller knows a fillet made. The shape does not tell a fillet's
+/// round from the same arc drawn in a profile, and the two part where the edge of a moved face
+/// passes them (solidcraft#39445): a rib drawn with a curved foot stays whole, while the filleted
+/// foot of a square boss is refused, as it would hang past the edge and thin to nothing. With none
+/// named every round is taken as drawn ([`MARK_FILLET`]).
+///
 /// # Errors
-/// Those of [`offset_faces_with`]; [`Error::Argument`] for `rounds` naming a face past the
-/// faces, twice, or one the body does not have.
+/// Those of [`offset_faces_with`]; [`Error::Argument`] for `rounds` or `fillets` naming a face past
+/// the faces, twice, or one the body does not have.
 pub fn offset_faces_keeping(
     body: &Body,
     order: &Order,
     faces: &[usize],
     rounds: &[usize],
+    fillets: &[usize],
     distance: f64,
     contract: Contract,
 ) -> Result<Vec<RoundAxis>> {
@@ -1009,6 +1016,10 @@ pub fn offset_faces_keeping(
         let (picked, rounds) = match (faces_of(b, order, faces), faces_of(b, order, rounds)) {
             (Ok(f), Ok(r)) => (f, r),
             (Err(e), _) | (_, Err(e)) => return Ok(Err(e)),
+        };
+        let filleted = match faces_of(b, order, fillets) {
+            Ok(f) => f,
+            Err(e) => return Ok(Err(e)),
         };
         // (the input's proof taken where the body holds one that stands; Closed: the topology)
         let expect = Expect::under(k, b, proof, contract)?;
@@ -1109,6 +1120,9 @@ pub fn offset_faces_keeping(
             for &f in &rounds {
                 FollowedBlendMark::add(b, Some(EntityRef::Face(f)), MARK_KEEP_EDGES)?;
             }
+            for &f in &filleted {
+                FollowedBlendMark::add(b, Some(EntityRef::Face(f)), MARK_FILLET)?;
+            }
             let mut exec = OffsetFacesExecutive::new();
             if let Err(e) = exec.offset_faces(k, b, &picked, distance) {
                 let cancelled = e.is_cancelled();
@@ -1163,7 +1177,7 @@ pub fn offset_faces_keeping(
                     .iter()
                     .map(|(at, dir)| ([at.x, at.y, at.z], [dir.x, dir.y, dir.z])),
             );
-            if !rounds.is_empty() {
+            if !(rounds.is_empty() && filleted.is_empty()) {
                 FollowedBlendMark::remove_from_topology(b)?;
             }
         }
@@ -1262,7 +1276,25 @@ pub fn transform_face_with(
     motion: Motion,
     contract: Contract,
 ) -> Result<bool> {
-    match transform_face_once(body, order, face, motion, contract) {
+    transform_face_telling(body, order, face, motion, &[], contract)
+}
+
+/// [`transform_face_with`] of a body whose faces `fillets` the caller knows a fillet made: past
+/// the edge of the moved face such a round at a square boss's foot is refused, where the same arc
+/// drawn in a rib's profile stays whole, as in [`offset_faces_keeping`] (solidcraft#41279).
+///
+/// # Errors
+/// Those of [`transform_face_with`]; [`Error::Argument`] for `fillets` naming a face past the
+/// faces, twice, or one the body does not have.
+pub fn transform_face_telling(
+    body: &Body,
+    order: &Order,
+    face: usize,
+    motion: Motion,
+    fillets: &[usize],
+    contract: Contract,
+) -> Result<bool> {
+    match transform_face_once(body, order, face, motion, fillets, contract) {
         Err(Error::OffsetRefused {
             face: named,
             why: OffsetRefusal::EdgeVanishes { closes: None },
@@ -1334,12 +1366,13 @@ fn edge_closes_read(body: &Body, order: &Order, face: usize, motion: Motion) -> 
     })
 }
 
-/// [`transform_face_with`] as built, its refusal as the local operation gives it.
+/// [`transform_face_telling`] as built, its refusal as the local operation gives it.
 fn transform_face_once(
     body: &Body,
     order: &Order,
     face: usize,
     motion: Motion,
+    fillets: &[usize],
     contract: Contract,
 ) -> Result<bool> {
     let Motion {
@@ -1360,6 +1393,10 @@ fn transform_face_once(
         if !b.face_list().contains(&picked) {
             return Ok(Err(Error::Argument));
         }
+        let filleted = match faces_of(b, order, fillets) {
+            Ok(f) => f,
+            Err(e) => return Ok(Err(e)),
+        };
         let expect = Expect::under(k, b, proof, contract)?;
         if !expect.solid() {
             return Ok(Err(Error::Argument));
@@ -1390,8 +1427,15 @@ fn transform_face_once(
                 Err(_) => {}
             }
         }
+        // (marked only now: the fillets that came along above were taken off and made again)
+        for &f in &filleted {
+            FollowedBlendMark::add(b, Some(EntityRef::Face(f)), MARK_FILLET)?;
+        }
         if let Err(e) = local_operation_simple(k, b, &[picked], vec![surface]) {
             return Ok(Err(status(e, &in_order(order))));
+        }
+        if !filleted.is_empty() {
+            FollowedBlendMark::remove_from_topology(b)?;
         }
         let moved = std::mem::take(b);
         Ok(match contract {
