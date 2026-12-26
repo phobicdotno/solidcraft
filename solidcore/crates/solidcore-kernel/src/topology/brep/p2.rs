@@ -2745,7 +2745,7 @@ fn solids_beside(b: &Brep, entity: EntityRef) -> Result<Vec<RegionId>> {
     let faces = match entity {
         EntityRef::Face(f) => vec![f],
         EntityRef::Edge(e) => edge::faces(b, e, None)?,
-        EntityRef::Vertex(v) => crate::topology::vertex::faces(b, v)?,
+        EntityRef::Vertex(v) => vertex::faces(b, v)?,
         _ => Vec::new(),
     };
     let mut solids = Vec::new();
@@ -2791,11 +2791,13 @@ fn solid_touching_at_hit(
         return Ok(Touching::None);
     }
     let infinite = b.infinite_region();
-    let mut solids = b
+    let several = b
         .regions()
         .iter()
-        .filter(|&(r, region)| Some(r) != infinite && region.is_void() == 0);
-    if solids.nth(1).is_none() {
+        .filter(|&(r, region)| Some(r) != infinite && region.is_void() == 0)
+        .nth(1)
+        .is_some();
+    if !several {
         return Ok(Touching::None);
     }
     let found = solve(
