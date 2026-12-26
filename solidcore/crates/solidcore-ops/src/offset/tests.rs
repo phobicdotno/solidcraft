@@ -8230,7 +8230,7 @@ fn a_domed_pins_dome_moves_up_past_its_own_centre() {
     for (r, h) in [(8.2_f64, 8.0_f64), (9.0, 8.0), (14.0, 8.0), (20.0, 8.0)] {
         let c = (r * r - h * h).sqrt();
         let floor = 0.5 * c;
-        // (the pin's side is half a step high, and its seam was carried on by ten times that: from 5 on
+        // (solidcraft#41165: the pin's side is half a step high, and its seam was carried on by ten times that: from 5 on
         // it no longer reached the dome)
         for step in [0.9, 1.1, 1.5, 2.0, 3.0, 5.0, 6.0, 8.0, 40.0] {
             let ball = make_sphere([0.0; 3], r).unwrap();
@@ -8263,7 +8263,7 @@ fn a_domed_pins_dome_moves_up_past_its_own_centre() {
     }
 }
 
-/// solidcraft#39008: a short pin's flat top moved up by more than ten times the pin's height. The seam
+/// solidcraft#41165: a short pin's flat top moved up by more than ten times the pin's height. The seam
 /// of its side was carried on by ten times its length, stayed where it was, and a second piece closed
 /// the rest: a fourth edge on a pin of three.
 #[test]
@@ -8282,7 +8282,7 @@ fn a_short_pin_moved_far_up_keeps_its_seam_in_one_piece() {
     }
 }
 
-/// The same pin's top moved up and then on, or back down: past ten times its height every second
+/// solidcraft#41165: the same pin's top moved up and then on, or back down: past ten times its height every second
 /// move was refused, as the seam was in two pieces.
 #[test]
 fn a_short_pin_moved_far_up_moves_again() {

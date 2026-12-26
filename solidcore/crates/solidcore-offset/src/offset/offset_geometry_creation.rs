@@ -10181,7 +10181,7 @@ impl OffsetGeometryCreation {
 
         // Trim extended UVTrimCurve to pExtDomain
         let (ext_surf_h, ext_domain) = ext_surf.ok_or(dangling("no extended surface"))?;
-        // Not upstream (#39008): a face moved further than ten lengths of a short seam beside it is
+        // Not upstream (#41165): a face moved further than ten lengths of a short seam beside it is
         // past the end of the seam so carried on, which then stayed as it was and got a second piece,
         // or met only the far side of a ball. In a local operation a straight one runs on across
         // the whole extended surface, however short it is: straight on is all it does there.
