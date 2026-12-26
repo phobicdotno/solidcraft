@@ -602,30 +602,167 @@ fn an_edit_after_the_places_were_read_refuses_rims_before_feet() {
         Ok(picks)
     })
     .unwrap();
-    let each = vec![1.0; picks.len()];
+    refused_after_an_edit("rims_before_feet", &body, &picks, 1.0, |b, asked| {
+        Ok(rims_before_feet(b, asked, BlendOptions::default())?.is_some())
+    });
+}
+
+/// `build`, a blend of size `size` on `picks` that reads their places first ([`native_places`]),
+/// builds `body`, also where a retry expects the body unchanged: reading it does not count as a
+/// change. With another call's edit right after the places were read, it is refused for that
+/// edit, and nothing else is kept.
+fn refused_after_an_edit(
+    label: &str,
+    body: &Body,
+    picks: &[usize],
+    size: f64,
+    build: impl Fn(&Body, Asked<'_>) -> Result<bool>,
+) {
+    let each = vec![size; picks.len()];
     let asked = Asked {
         order: None,
-        edges: &picks,
+        edges: picks,
         each: &each,
         edge_turns: &[],
         split: SplitEnds::No,
     };
     let alone = body.copy().unwrap();
-    assert!(
-        rims_before_feet(&alone, asked, BlendOptions::default())
-            .unwrap()
-            .is_some(),
-        "the rims are rounded first"
-    );
-    AFTER_RIM_PLACES.with(|c| {
-        c.set(Some(|b| {
-            with_body("the other edit", b, |_, _| Ok(())).unwrap();
-        }));
-    });
-    let before = body.edits_now();
+    assert_eq!(build(&alone, asked), Ok(true), "{label}: built");
+    let retried = body.copy().unwrap();
+    let edits = retried.edits_now();
     assert_eq!(
-        rims_before_feet(&body, asked, BlendOptions::default()),
-        Err(Error::ChangedMeanwhile)
+        crate::body::expecting_unchanged(&retried, edits, || build(&retried, asked)),
+        Ok(true),
+        "{label}: built where the body must be unchanged"
     );
-    assert_eq!(body.edits_now(), before + 1, "only the other edit was kept");
+    // the same picks through an order, as the application asks
+    let ordered = body.copy().unwrap();
+    let order = ordered.own_order();
+    let through = Asked {
+        order: Some(&order),
+        ..asked
+    };
+    assert_eq!(build(&ordered, through), Ok(true), "{label}: ordered");
+    for in_order in [false, true] {
+        let body = body.copy().unwrap();
+        let order = in_order.then(|| body.own_order());
+        let asked = Asked {
+            order: order.as_ref(),
+            ..asked
+        };
+        AFTER_PLACES.with(|c| {
+            c.set(Some(|b| {
+                with_body("the other edit", b, |_, _| Ok(())).unwrap();
+            }));
+        });
+        let before = body.edits_now();
+        assert_eq!(
+            build(&body, asked),
+            Err(Error::ChangedMeanwhile),
+            "{label}: edited, ordered {in_order}"
+        );
+        assert_eq!(
+            body.edits_now(),
+            before + 1,
+            "{label}: only the other edit was kept"
+        );
+    }
+}
+
+/// [`refused_after_an_edit`] for the rounds built in turns or after a cut of their own: a slab's
+/// far edge and a boss's foot, a side at a time; two far edges of a slab, taken as crossing; a
+/// plate's twelve edges at half its thickness; and a flat's edges touching a cone's rim.
+#[test]
+fn an_edit_after_the_places_were_read_refuses_rounds_in_turns() {
+    crate::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
+        .unwrap();
+    let options = BlendOptions::default();
+    let at = |b: &Body, points: &[[f64; 3]]| -> Vec<usize> {
+        crate::pick::edges(b, points, 1e-6).unwrap().unwrap()
+    };
+    let join = |a, b, op| crate::boolean::boolean(a, b, op).unwrap().unwrap();
+
+    let slab = crate::make_box([-30.0, -30.0, 0.0], [60.0, 60.0, 10.0]).unwrap();
+    let boss = crate::make_cylinder([0.0; 3], 10.0, 20.0).unwrap();
+    let body = join(slab, boss, crate::BooleanOp::Union);
+    let picks = at(&body, &[[0.0, -10.0, 10.0], [0.0, -30.0, 10.0]]);
+    refused_after_an_edit("sides_in_turns", &body, &picks, 1.0, |b, asked| {
+        let sides = [Side::Concave, Side::Convex];
+        Ok(sides_in_turns(b, asked, options, sides)?.is_some())
+    });
+
+    let slab = crate::make_box([-30.0, -30.0, 0.0], [60.0, 60.0, 10.0]).unwrap();
+    let picks = at(&slab, &[[0.0, 30.0, 10.0], [0.0, -30.0, 10.0]]);
+    for kind in [Blend::Round, Blend::Chamfer] {
+        let label = format!("crossing_in_turns, {kind:?}");
+        refused_after_an_edit(&label, &slab, &picks, 1.0, |b, asked| {
+            Ok(crossing_in_turns(b, asked, kind, options, &[[0, 1]])?.is_some())
+        });
+    }
+
+    let plate = crate::make_box([0.0; 3], [40.0, 30.0, 6.0]).unwrap();
+    let all: Vec<usize> = (0..plate.counts().unwrap()[1]).collect();
+    refused_after_an_edit("full_round_in_turns", &plate, &all, 3.0, |b, asked| {
+        Ok(full_round_in_turns(b, asked, options)?.is_some())
+    });
+
+    let cone = crate::make_cone([0.0; 3], 100.0, 50.0, 100.0).unwrap();
+    let beyond = crate::make_box([-150.0, 50.0, -10.0], [300.0, 200.0, 120.0]).unwrap();
+    let body = join(cone, beyond, crate::BooleanOp::Subtract);
+    let pick = at(&body, &[[3125.0_f64.sqrt(), 50.0, 50.0]]);
+    let chain = tangent_chain(&body, None, &pick, &[], std::f64::consts::PI / 360.0)
+        .unwrap()
+        .members;
+    refused_after_an_edit("touching_faces_first", &body, &chain, 5.0, |b, asked| {
+        Ok(touching_faces_first(b, asked, options)?.is_some())
+    });
+}
+
+/// [`refused_after_an_edit`] for the chamfers built in two turns, of one distance and by sides:
+/// the slot's rims that run into the foot of a post on its rounded end (the kernel case
+/// `24060-chamfer-slot-rim-running-into-post-foot`, its operand body `b8`).
+#[test]
+fn an_edit_after_the_places_were_read_refuses_turned_over_chamfers() {
+    use std::io::Read;
+    crate::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
+        .unwrap();
+    let case = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../solidcore/tests/kernel_cases/fillets/",
+        "24060-chamfer-slot-rim-running-into-post-foot.bodies.json.gz"
+    );
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(case).unwrap())
+        .read_to_string(&mut text)
+        .unwrap();
+    let records: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let record: solidcore_record::brep::Brep =
+        serde_json::from_value(records["b8"].clone()).unwrap();
+    let (body, _) = Body::from_record(&record, true).unwrap();
+    let picks = crate::pick::edges(
+        &body,
+        &[
+            [0.0, 10.0, 10.0],
+            [-35.0, 0.0, 10.0],
+            [0.0, -10.0, 10.0],
+            [15.0, 0.0, 10.0],
+        ],
+        1e-6,
+    )
+    .unwrap()
+    .unwrap();
+    refused_after_an_edit("turned_over_in_turns", &body, &picks, 1.0, |b, asked| {
+        Ok(turned_over_in_turns(b, asked, BlendOptions::default())?.is_some())
+    });
+    refused_after_an_edit(
+        "sides_turned_over_in_turns",
+        &body,
+        &picks,
+        1.0,
+        |b, asked| {
+            let up = Along::Facing([0.0, 0.0, 1.0]);
+            let sides = (1.0, ChamferSecond::Distance(0.5), Contract::Closed);
+            sides_turned_over_in_turns(b, asked.order, asked.edges, up, sides)
+        },
+    );
 }

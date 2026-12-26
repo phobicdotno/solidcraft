@@ -6290,7 +6290,9 @@ fn blend_routes(
                     crossing_in_turns(body, asked, kind, options, &crossing)
                 }) {
                     Ok(Some(made)) => return Ok(made),
-                    Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
+                    Err(
+                        e @ (Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile),
+                    ) => return Err(e),
                     Ok(None) | Err(_) => {}
                 }
             }
@@ -6412,7 +6414,9 @@ fn blend_routes(
                     full_round_in_turns(body, asked, options)
                 }) {
                     Ok(Some(made)) => return Ok(made),
-                    Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
+                    Err(
+                        e @ (Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile),
+                    ) => return Err(e),
                     Ok(None) | Err(_) => {}
                 }
             }
@@ -6740,7 +6744,8 @@ impl AttributeHandlers for TurnMade {}
 /// of the turns (the body's, then the other way round: [`in_turns`]).
 ///
 /// # Errors
-/// The kernel's errors from tagging and reading the copies; a turn's cancellation.
+/// The kernel's errors from tagging and reading the copies; a turn's cancellation;
+/// [`Error::ChangedMeanwhile`], `body` as the other call left it, where another call changed it.
 fn crossing_in_turns(
     body: &Body,
     asked: Asked<'_>,
@@ -6761,9 +6766,10 @@ fn crossing_in_turns(
     // (#19967) a chamfer's tangent chain is one turn: an edge of it alone cannot end its
     // chamfer where the chain runs on
     let chain_of = if kind == Blend::Chamfer {
-        with_body("blend_in_turns", body, |k, b| {
+        measure_body("blend_in_turns", body, |k, b| {
             let native = b.edge_list().to_vec();
-            let at: Option<Vec<EdgeId>> = places.iter().map(|&p| native.get(p).copied()).collect();
+            let at: Option<Vec<EdgeId>> =
+                places.at.iter().map(|&p| native.get(p).copied()).collect();
             let Some(at) = at else {
                 return Ok(Ok::<_, Error>(None));
             };
@@ -6780,7 +6786,7 @@ fn crossing_in_turns(
         return Ok(None);
     }
     let mut by_place: Vec<usize> = (0..edges.len()).collect();
-    by_place.sort_unstable_by_key(|&i| places.get(i).copied().unwrap_or(usize::MAX));
+    by_place.sort_unstable_by_key(|&i| places.at.get(i).copied().unwrap_or(usize::MAX));
     let mut turn_of: Vec<Option<usize>> = vec![None; edges.len()];
     for &i in &by_place {
         if turn_of.get(i).copied().flatten().is_some() {
@@ -6861,7 +6867,9 @@ fn crossing_in_turns(
     let Some((out, made)) = held else {
         return Ok(None);
     };
-    body.take_from(&out);
+    if !body.take_from_unchanged(&out, places.seen) {
+        return Err(Error::ChangedMeanwhile);
+    }
     Ok(Some(Blended {
         dropped: vec![false; edges.len()],
         holes: Vec::new(),
@@ -6913,7 +6921,8 @@ fn sides_in_turns(
     };
     let turn_of = measure_body("blend_sides_in_turns", body, |k, b| {
         let native = b.edge_list().to_vec();
-        let picked: Option<Vec<EdgeId>> = places.iter().map(|&p| native.get(p).copied()).collect();
+        let picked: Option<Vec<EdgeId>> =
+            places.at.iter().map(|&p| native.get(p).copied()).collect();
         let Some(picked) = picked else {
             return Ok(Ok::<_, Error>(None));
         };
@@ -6969,7 +6978,7 @@ fn sides_in_turns(
         return Ok(None);
     };
     // the last word: a chain is rounded whole or not at all
-    if left_sharp(body, &places, &out)? {
+    if left_sharp(body, &places.at, &out)? {
         return Ok(None);
     }
     if !body.take_from_unchanged(&out, seen) {
@@ -7106,6 +7115,7 @@ fn runs_through(
 /// rails with two end edges, or an asked edge is not found again. The rounds are not built
 /// together there: that corner is not the rolling ball's, and builds or fails the result's
 /// check as the radius changes. A cancellation, and the session running out of fuel.
+/// [`Error::ChangedMeanwhile`], `body` as the other call left it, where another call changed it.
 fn touching_faces_first(
     body: &Body,
     asked: Asked<'_>,
@@ -7125,7 +7135,8 @@ fn touching_faces_first(
     // the copy keeps the order: an edge's place in it is its place in the body
     let planned = measure_body("blend_touching_faces", body, |k, b| {
         let native = b.edge_list().to_vec();
-        let picked: Option<Vec<EdgeId>> = places.iter().map(|&p| native.get(p).copied()).collect();
+        let picked: Option<Vec<EdgeId>> =
+            places.at.iter().map(|&p| native.get(p).copied()).collect();
         let Some(picked) = picked else {
             return Ok(Ok::<_, Error>(Vec::new()));
         };
@@ -7152,10 +7163,10 @@ fn touching_faces_first(
     let Some(first_round) = rounds.first() else {
         return Ok(None);
     };
-    let mut out = body.copy()?;
+    let mut out = places.copy_of(body)?;
     with_body("blend_touching_faces", &out, |_, b| {
         let native = b.edge_list().to_vec();
-        for (i, place) in places.iter().enumerate() {
+        for (i, place) in places.at.iter().enumerate() {
             let Some(&e) = native.get(*place) else {
                 return Ok(Err(Error::Exception));
             };
@@ -7250,7 +7261,7 @@ fn touching_faces_first(
         let native = b.edge_list().to_vec();
         let (mut at, mut sizes, mut turns) = (Vec::new(), Vec::new(), Vec::new());
         let mut of: Vec<usize> = Vec::new();
-        for i in 0..places.len() {
+        for i in 0..places.at.len() {
             let mut left = false;
             for (place, &e) in native.iter().enumerate() {
                 if picked_on(b, e).is_none_or(|(_, p)| p != i) {
@@ -7336,7 +7347,9 @@ fn touching_faces_first(
         made.sort_unstable();
         Ok(Ok::<_, Error>(made))
     })??;
-    body.take_from(&out);
+    if !body.take_from_unchanged(&out, places.seen) {
+        return Err(Error::ChangedMeanwhile);
+    }
     // an asked edge is dropped where a larger round took all that the cut left of it
     let dropped = (0..edges.len())
         .map(|i| {
@@ -7351,14 +7364,6 @@ fn touching_faces_first(
         holes: Vec::new(),
         made,
     }))
-}
-
-#[cfg(test)]
-thread_local! {
-    /// An edit of the body made once, right after [`rims_before_feet`] read the picks' places, as
-    /// another thread's could be (unit tests only).
-    static AFTER_RIM_PLACES: std::cell::Cell<Option<fn(&Body)>> =
-        const { std::cell::Cell::new(None) };
 }
 
 /// The rounds of `asked` built in two turns where a convex rim among them touches the concave
@@ -7389,30 +7394,13 @@ fn rims_before_feet(
         edge_turns,
         split,
     } = asked;
-    // the picks' places, with the body's count of edits: the copies below must be of the body as
-    // it was here, or the places would name other edges
-    let picked = read_held(CALL, body, |_, held| {
-        let native = held.edge_list();
-        let edge_order = order.map_or(native, |o| o.edges.as_slice());
-        let places: Option<Vec<usize>> = edges
-            .iter()
-            .map(|&i| {
-                let e = edge_order.get(i)?;
-                native.iter().position(|n| n == e)
-            })
-            .collect();
-        Ok(places.map(|places| (places, held.edits())))
-    })?;
-    let Some((places, seen)) = picked else {
+    let Some(places) = native_places(body, order, edges)? else {
         return Ok(None);
     };
-    #[cfg(test)]
-    if let Some(edit) = AFTER_RIM_PLACES.with(std::cell::Cell::take) {
-        edit(body);
-    }
     let first = measure_body(CALL, body, |k, b| {
         let native = b.edge_list().to_vec();
-        let picked: Option<Vec<EdgeId>> = places.iter().map(|&p| native.get(p).copied()).collect();
+        let picked: Option<Vec<EdgeId>> =
+            places.at.iter().map(|&p| native.get(p).copied()).collect();
         let Some(picked) = picked else {
             return Ok(Ok::<_, Error>(None));
         };
@@ -7423,13 +7411,10 @@ fn rims_before_feet(
     let Some(first) = first else {
         return Ok(None);
     };
-    let (out, copied) = body.copy_counted()?;
-    if copied != seen {
-        return Err(Error::ChangedMeanwhile);
-    }
+    let out = places.copy_of(body)?;
     let plain = out.copy()?;
     let (mut at, mut sizes, mut turns) = (Vec::new(), Vec::new(), Vec::new());
-    for (i, (&place, &size)) in places.iter().zip(each).enumerate() {
+    for (i, (&place, &size)) in places.at.iter().zip(each).enumerate() {
         if first.get(i) == Some(&true) {
             at.push(place);
             sizes.push(size);
@@ -7468,14 +7453,14 @@ fn rims_before_feet(
         Ok(Ok::<_, Error>((middles(k, b)?, tolerance)))
     })??;
     let (left, tolerance) = left;
-    let others: Vec<usize> = (0..places.len())
+    let others: Vec<usize> = (0..places.at.len())
         .filter(|&i| first.get(i) == Some(&false))
         .collect();
     let of = measure_body_taken(CALL, plain, |k, b| {
         let native = b.edge_list().to_vec();
         let picked: Option<Vec<EdgeId>> = others
             .iter()
-            .map(|&i| places.get(i).and_then(|&p| native.get(p)).copied())
+            .map(|&i| places.at.get(i).and_then(|&p| native.get(p)).copied())
             .collect();
         let Some(picked) = picked else {
             return Ok(Err(Error::Exception));
@@ -7576,7 +7561,7 @@ fn rims_before_feet(
         made.sort_unstable();
         Ok(Ok::<_, Error>(made))
     })??;
-    if !body.take_from_unchanged(&out, seen) {
+    if !body.take_from_unchanged(&out, places.seen) {
         return Err(Error::ChangedMeanwhile);
     }
     Ok(Some(Blended {
@@ -7628,7 +7613,8 @@ fn pinched_wall_in_turns(
     // the copy keeps the order: an edge's place in it is its place in the body
     let planned = measure_body("blend_pinched_wall", body, |k, b| {
         let native = b.edge_list().to_vec();
-        let picked: Option<Vec<EdgeId>> = places.iter().map(|&p| native.get(p).copied()).collect();
+        let picked: Option<Vec<EdgeId>> =
+            places.at.iter().map(|&p| native.get(p).copied()).collect();
         let Some(picked) = picked else {
             return Ok(Ok::<_, Error>(None));
         };
@@ -7698,9 +7684,12 @@ fn pinched_wall_in_turns(
             .iter()
             .filter_map(|&i| edge_turns.get(i).copied())
             .collect();
-        let (copy, mapped) = match order {
-            Some(o) => body.copy_with_order(o).map(|(c, m)| (c, Some(m)))?,
-            None => (body.copy()?, None),
+        let (copy, mapped) = if let Some(o) = order {
+            let (copy, mapped, seen) = body.copy_counted_with_order(o)?;
+            places.same(seen)?;
+            (copy, Some(mapped))
+        } else {
+            (places.copy_of(body)?, None)
         };
         match blend_impl_in(
             &copy,
@@ -7748,9 +7737,50 @@ fn pinched_wall_in_turns(
     })))
 }
 
-/// Each of `edges`' place in `body`'s native edge list (a copy keeps it): the edges at those
-/// record indices through `order`, or in the body's own edge order. `None` where one is not
-/// found.
+/// Asked edges' places in a body's native edge list (a copy keeps it), and how many times the
+/// body had been open to change when they were read ([`native_places`]). In a body changed since
+/// the places may name other edges.
+struct Places {
+    at: Vec<usize>,
+    seen: u64,
+}
+
+impl Places {
+    /// A copy of `body`, the body the places were read from, in which they name the same edges.
+    ///
+    /// # Errors
+    /// Those of [`Body::copy`]; [`Error::ChangedMeanwhile`] where another call changed `body`
+    /// since the places were read.
+    fn copy_of(&self, body: &Body) -> Result<Body> {
+        let (copy, seen) = body.copy_counted()?;
+        self.same(seen)?;
+        Ok(copy)
+    }
+
+    /// Whether the body, opened to change `seen` times, is as it was when the places were read.
+    ///
+    /// # Errors
+    /// [`Error::ChangedMeanwhile`] where it is not.
+    fn same(&self, seen: u64) -> Result<()> {
+        if seen == self.seen {
+            Ok(())
+        } else {
+            Err(Error::ChangedMeanwhile)
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// An edit of the body made once, right after [`native_places`] read it, as another
+    /// thread's could be (unit tests only).
+    static AFTER_PLACES: std::cell::Cell<Option<fn(&Body)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The [`Places`] of `edges`, record indices through `order`, or in the body's own edge order:
+/// read with the body's count of edits under one lock, the body not opened to change. `None`
+/// where one is not found.
 ///
 /// # Errors
 /// The kernel's, from reading the body.
@@ -7758,19 +7788,27 @@ fn native_places(
     body: &Body,
     order: Option<&crate::Order>,
     edges: &[usize],
-) -> Result<Option<Vec<usize>>> {
-    with_body("blend_in_turns", body, |_, b| {
-        let edge_order = order.map_or_else(|| b.edge_list().to_vec(), |o| o.edges.clone());
-        let native = b.edge_list();
-        let places: Option<Vec<usize>> = edges
+) -> Result<Option<Places>> {
+    let places = read_held("blend_in_turns", body, |_, held| {
+        let native = held.edge_list();
+        let edge_order = order.map_or(native, |o| o.edges.as_slice());
+        let at: Option<Vec<usize>> = edges
             .iter()
             .map(|&i| {
                 let e = edge_order.get(i)?;
                 native.iter().position(|n| n == e)
             })
             .collect();
-        Ok(Ok::<_, Error>(places))
-    })?
+        Ok(at.map(|at| Places {
+            at,
+            seen: held.edits(),
+        }))
+    });
+    #[cfg(test)]
+    if let Some(edit) = AFTER_PLACES.with(std::cell::Cell::take) {
+        edit(body);
+    }
+    places
 }
 
 /// The angle within which two picked edges leave a vertex in one direction (or one runs on
@@ -7801,7 +7839,8 @@ const TURN_OVER_FOLDED: f64 = 3.106_686_068_549_906_5;
 /// measures that decide it are refused (a pcurve the kernel cannot build).
 ///
 /// # Errors
-/// A turn's cancellation, and the session running out of fuel.
+/// A turn's cancellation, and the session running out of fuel; [`Error::ChangedMeanwhile`], `body`
+/// as the other call left it, where another call changed it.
 fn turned_over_in_turns(
     body: &Body,
     asked: Asked<'_>,
@@ -7814,13 +7853,13 @@ fn turned_over_in_turns(
         edge_turns,
         split,
     } = asked;
-    let Some(second) = turned_over_second(body, order, edges)? else {
-        return Ok(None);
-    };
     let places = match native_places(body, order, edges) {
         Ok(Some(places)) => places,
         Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
         Ok(None) | Err(_) => return Ok(None),
+    };
+    let Some(second) = turned_over_second(body, order, edges)? else {
+        return Ok(None);
     };
     let turn_of: Vec<Option<usize>> = second.iter().map(|&s| Some(usize::from(s))).collect();
     let turned = Turned {
@@ -7842,14 +7881,16 @@ fn turned_over_in_turns(
     };
     match in_turns(body, turned, &[0, 1]) {
         Ok(Some((out, made, _))) => {
-            body.take_from(&out);
+            if !body.take_from_unchanged(&out, places.seen) {
+                return Err(Error::ChangedMeanwhile);
+            }
             Ok(Some(Blended {
                 dropped: vec![false; edges.len()],
                 holes: Vec::new(),
                 made,
             }))
         }
-        Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => Err(e),
+        Err(e @ (Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile)) => Err(e),
         Ok(None) | Err(_) => Ok(None),
     }
 }
@@ -7904,7 +7945,8 @@ fn turned_over_second(
 /// or where the measures that decide it are refused.
 ///
 /// # Errors
-/// A turn's cancellation, and the session running out of fuel.
+/// A turn's cancellation, and the session running out of fuel; [`Error::ChangedMeanwhile`], `body`
+/// as the other call left it, where another call changed it.
 fn sides_turned_over_in_turns(
     body: &Body,
     order: Option<&crate::Order>,
@@ -7913,23 +7955,36 @@ fn sides_turned_over_in_turns(
     sides: (f64, ChamferSecond, Contract),
 ) -> Result<bool> {
     let (distance, second, contract) = sides;
-    let Some(turn) = turned_over_second(body, order, edges)? else {
-        return Ok(false);
-    };
     let places = match native_places(body, order, edges) {
         Ok(Some(places)) => places,
         Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
         Ok(None) | Err(_) => return Ok(false),
     };
+    let Some(turn) = turned_over_second(body, order, edges)? else {
+        return Ok(false);
+    };
     // each edge's first face, as the one-step chamfer takes it ([`first_faces`]), by its place
     // in the body's native face list (a copy keeps it)
-    let faces = with_body("chamfer_sides_turns", body, |k, b| {
+    let copied = match order {
+        Some(o) => body
+            .copy_counted_with_order(o)
+            .map(|(copy, mapped, seen)| (copy, Some(mapped), seen)),
+        None => body.copy_counted().map(|(copy, seen)| (copy, None, seen)),
+    };
+    let (copy, mapped, seen) = match copied {
+        Ok(copied) => copied,
+        Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
+        Err(_) => return Ok(false),
+    };
+    places.same(seen)?;
+    let faces = with_body("chamfer_sides_turns", &copy, |k, b| {
         let native = b.edge_list().to_vec();
-        let picked: Option<Vec<EdgeId>> = places.iter().map(|&p| native.get(p).copied()).collect();
+        let picked: Option<Vec<EdgeId>> =
+            places.at.iter().map(|&p| native.get(p).copied()).collect();
         let Some(picked) = picked else {
             return Ok(None);
         };
-        let Some(first) = first_faces(k, b, order, &picked, along)? else {
+        let Some(first) = first_faces(k, b, mapped.as_ref(), &picked, along)? else {
             return Ok(None);
         };
         let list = b.face_list();
@@ -7962,10 +8017,12 @@ fn sides_turned_over_in_turns(
     };
     match in_turns(body, turned, &[0, 1]) {
         Ok(Some((out, ..))) => {
-            body.take_from(&out);
+            if !body.take_from_unchanged(&out, places.seen) {
+                return Err(Error::ChangedMeanwhile);
+            }
             Ok(true)
         }
-        Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => Err(e),
+        Err(e @ (Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile)) => Err(e),
         Ok(None) | Err(_) => Ok(false),
     }
 }
@@ -7974,7 +8031,7 @@ fn sides_turned_over_in_turns(
 /// turn, and how every turn builds the asked edges it takes.
 #[derive(Clone, Copy)]
 struct Turned<'a> {
-    places: &'a [usize],
+    places: &'a Places,
     turn_of: &'a [Option<usize>],
     build: TurnBuild<'a>,
     /// (#23551) The radius at which every turn after the first also rounds the sharp edges of
@@ -8058,7 +8115,8 @@ fn along_place(b: &Brep, e: EdgeId, i: usize) -> solidcore::Result<Option<usize>
 /// refused.
 ///
 /// # Errors
-/// The kernel's errors from tagging and reading the copy; a turn's cancellation.
+/// The kernel's errors from tagging and reading the copy; a turn's cancellation;
+/// [`Error::ChangedMeanwhile`] where `body` is not as the places were read from it.
 fn in_turns(
     body: &Body,
     turned: Turned<'_>,
@@ -8075,11 +8133,11 @@ fn in_turns(
         tag,
         alone,
     } = turned;
-    let (out, seen) = body.copy_counted()?;
+    let out = places.copy_of(body)?;
     let mut ends_of = Vec::new();
     with_body("blend_in_turns", &out, |_, b| {
         let native = b.edge_list().to_vec();
-        for (i, place) in places.iter().enumerate() {
+        for (i, place) in places.at.iter().enumerate() {
             let Some(&e) = native.get(*place) else {
                 return Ok(Err(Error::Exception));
             };
@@ -8110,7 +8168,7 @@ fn in_turns(
         Ok(Ok(()))
     })??;
     for &t in sequence {
-        let mine: Vec<usize> = (0..places.len())
+        let mine: Vec<usize> = (0..places.at.len())
             .filter(|&i| turn_of.get(i).copied().flatten() == Some(t))
             .collect();
         let later = sequence.first() != Some(&t);
@@ -8320,7 +8378,7 @@ fn in_turns(
         }
         Ok(Ok::<_, Error>(made))
     })??;
-    Ok(Some((out, made, seen)))
+    Ok(Some((out, made, places.seen)))
 }
 
 /// The volume of `body` less the bars of its edges `at` (places in its own edge list) blended at
@@ -8415,7 +8473,8 @@ fn sharp_edge_of_made(k: &Kernel, b: &mut Brep, e: EdgeId) -> solidcore::Result<
 /// where the rounds are not such, an asked edge is not found again or a turn is refused.
 ///
 /// # Errors
-/// A turn's cancellation, and the session running out of fuel.
+/// A turn's cancellation, and the session running out of fuel; [`Error::ChangedMeanwhile`], `body`
+/// as the other call left it, where another call changed it.
 fn full_round_in_turns(
     body: &Body,
     asked: Asked<'_>,
@@ -8434,25 +8493,19 @@ fn full_round_in_turns(
     if each.iter().any(|&r| r != radius) {
         return Ok(None);
     }
-    let shorts = with_body("full_round_in_turns", body, |k, b| {
-        let edge_order = order.map_or_else(|| b.edge_list().to_vec(), |o| o.edges.clone());
-        let Ok(picked) = each_once(&edge_order, edges) else {
-            return Ok(Ok::<_, Error>(None));
-        };
-        Ok(Ok(exact_round::full_round_shorts_on(
-            k,
-            b,
-            &picked,
-            &[radius],
-        )?))
-    });
-    let shorts = match shorts.and_then(|found| found) {
-        Ok(Some(shorts)) => shorts,
+    let places = match native_places(body, order, edges) {
+        Ok(Some(places)) => places,
         Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
         Ok(None) | Err(_) => return Ok(None),
     };
-    let places = match native_places(body, order, edges) {
-        Ok(Some(places)) => places,
+    let shorts = read_body("full_round_in_turns", body, |k, b| {
+        let Ok(picked) = each_once(b.edge_list(), &places.at) else {
+            return Ok(None);
+        };
+        exact_round::full_round_shorts_on(k, b, &picked, &[radius])
+    });
+    let shorts = match shorts {
+        Ok(Some(shorts)) => shorts,
         Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
         Ok(None) | Err(_) => return Ok(None),
     };
@@ -8478,14 +8531,16 @@ fn full_round_in_turns(
     };
     match in_turns(body, turned, &[0, 1]) {
         Ok(Some((out, made, _))) => {
-            body.take_from(&out);
+            if !body.take_from_unchanged(&out, places.seen) {
+                return Err(Error::ChangedMeanwhile);
+            }
             Ok(Some(Blended {
                 dropped: vec![false; edges.len()],
                 holes: Vec::new(),
                 made,
             }))
         }
-        Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => Err(e),
+        Err(e @ (Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile)) => Err(e),
         Ok(None) | Err(_) => Ok(None),
     }
 }
@@ -8522,7 +8577,12 @@ fn square_walls(
     let Some(&size) = each.first() else {
         return Ok(None);
     };
-    let Some(run_of) = round_into_wall::separate_square_runs(body, order, edges, size)? else {
+    let places = native_places(body, order, edges)?;
+    let runs = match &places {
+        Some(places) => round_into_wall::separate_square_runs(body, &places.at, size)?,
+        None => None,
+    };
+    let (Some(places), Some(run_of)) = (places, runs) else {
         return Ok(
             match round_into_wall::blend_into_walls(
                 body,
@@ -8550,11 +8610,12 @@ fn square_walls(
     if each.iter().any(|&r| r != size) {
         return Ok(None);
     }
-    let Some(places) = native_places(body, order, edges)? else {
-        return Ok(None);
-    };
-    let mut by_place: Vec<(usize, usize)> =
-        places.iter().copied().zip(run_of.iter().copied()).collect();
+    let mut by_place: Vec<(usize, usize)> = places
+        .at
+        .iter()
+        .copied()
+        .zip(run_of.iter().copied())
+        .collect();
     by_place.sort_unstable();
     let mut sequence: Vec<usize> = Vec::new();
     for (_, run) in by_place {
@@ -11593,11 +11654,11 @@ fn strips_then_the_rest(
     };
     // read on a copy, which keeps the body's own order of edges, so that `body` is not opened
     // where there is no strip
-    let (copy, copied_order) = match order {
+    let (copy, copied_order, seen) = match order {
         Some(o) => body
-            .copy_with_order(o)
-            .map(|(copy, mapped)| (copy, Some(mapped)))?,
-        None => (body.copy()?, None),
+            .copy_counted_with_order(o)
+            .map(|(copy, mapped, seen)| (copy, Some(mapped), seen))?,
+        None => body.copy_counted().map(|(copy, seen)| (copy, None, seen))?,
     };
     let found = with_body("blend_strips", &copy, |k, b| {
         let native = b.edge_list().to_vec();
@@ -11614,7 +11675,7 @@ fn strips_then_the_rest(
         // two chamfers side by side past a strip's pair: the later one is held to its bar
         let measured = run_out == RunOutKind::Chamfer
             && overlaps_past_pairs(k, b, &picked, run_out, each, &pairs)?;
-        Ok(Ok(places.map(|places| (places, pairs, measured))))
+        Ok(Ok(places.map(|at| (Places { at, seen }, pairs, measured))))
     })??;
     let Some((places, pairs, measured)) = found else {
         return Ok(None);
@@ -13923,6 +13984,7 @@ fn step_ends_on_original(
     };
     let plan = measure_body("blend_step_ends", &snapshot, |k, b| {
         let picked: Option<Vec<EdgeId>> = places
+            .at
             .iter()
             .map(|&i| b.edge_list().get(i).copied())
             .collect();
@@ -13958,7 +14020,7 @@ fn step_ends_on_original(
         let mut sizes = Vec::new();
         let mut turns = Vec::new();
         for &i in &group {
-            edges.push(*places.get(i).ok_or(Error::Argument)?);
+            edges.push(*places.at.get(i).ok_or(Error::Argument)?);
             sizes.push(*asked.each.get(i).ok_or(Error::Argument)?);
             if let Some(&turn) = asked.edge_turns.get(i) {
                 turns.push(turn);

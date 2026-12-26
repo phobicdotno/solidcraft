@@ -76,7 +76,7 @@ use super::{
     blend_expect, blend_impl_in, done, edge_point, Blend, BlendOptions, Corners, InTurn, SplitEnds,
 };
 use crate::body::Expect;
-use crate::session::with_body;
+use crate::session::{measure_body, with_body};
 use crate::sweep::Curve;
 use crate::{Body, BooleanOp, Error, Result, RoomReason};
 
@@ -723,8 +723,8 @@ pub(super) fn blend_into_walls(
     Ok(refusal)
 }
 
-/// Which run of joined edges each of `edges` of `body` (through `order`) is in, as the place in
-/// `edges` of the run's first, where a blend of `size` on them runs into an open run of walls
+/// Which run of joined edges each of the edges at `places` in `body`'s own edge list is in, as the
+/// index in `places` of the run's first, where a blend of `size` on them runs into an open run of walls
 /// square to its face and they are more than one run: a window's top and bottom edges. `None`
 /// where no such walls are planned, an edge is concave or not found, or all are one run.
 ///
@@ -737,19 +737,17 @@ pub(super) fn blend_into_walls(
 /// The kernel's errors reading the edges and planning the walls.
 pub(super) fn separate_square_runs(
     body: &Body,
-    order: Option<&crate::Order>,
-    edges: &[usize],
+    places: &[usize],
     size: f64,
 ) -> Result<Option<Vec<usize>>> {
-    with_body("separate_square_runs", body, |k, b| {
-        let edge_order = order.map_or_else(|| b.edge_list().to_vec(), |o| o.edges.clone());
-        let mut picked = Vec::with_capacity(edges.len());
-        for &i in edges {
-            match edge_order.get(i) {
-                Some(&e) if b.edge_list().contains(&e) => picked.push(e),
-                _ => return Ok(Ok(None)),
-            }
-        }
+    measure_body("separate_square_runs", body, |k, b| {
+        let picked: Option<Vec<EdgeId>> = places
+            .iter()
+            .map(|&p| b.edge_list().get(p).copied())
+            .collect();
+        let Some(picked) = picked else {
+            return Ok(Ok(None));
+        };
         let mut ends = Vec::with_capacity(picked.len());
         for &e in &picked {
             if solidcore::blend::fillet_solver::p5::is_concave_edge(k, b, e)? {
