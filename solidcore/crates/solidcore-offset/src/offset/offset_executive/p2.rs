@@ -7053,10 +7053,11 @@ pub(crate) fn stitch_merged_offset(
     Ok(())
 }
 
-/// Whether every lamina edge of `walls` runs along a lamina edge of `sheet`, the sheet its
+/// Whether `walls` has lamina edges, and every one runs along a lamina edge of `sheet`, the sheet its
 /// side walls stand on: five points of it, its ends among them, lie on that edge's curve as
 /// near as the stitch asks of two edges it glues (the tolerance of `walls`, or the two edges'
-/// tolerances added). `false` where a point cannot be dropped onto a curve.
+/// tolerances added). `false` where a point cannot be dropped onto a curve, or where `walls` has no
+/// lamina edge: what keeps it from being closed is then not its rim.
 ///
 /// # Errors
 ///
@@ -7089,6 +7090,7 @@ fn open_at_rim_only(kernel: &Kernel, walls: &Brep, sheet: &Brep) -> Result<bool>
             reach,
         ));
     }
+    let mut some = false;
     for e in bp1::edges(walls, None)? {
         if !eu::edge_is_lamina(walls, e)? {
             continue;
@@ -7098,7 +7100,8 @@ fn open_at_rim_only(kernel: &Kernel, walls: &Brep, sheet: &Brep) -> Result<bool>
             return Ok(false);
         };
         let run = edge::interval(walls, e)?;
-        let mut points = Vec::with_capacity(5);
+        some = true;
+        let mut points = Vec::new();
         for part in [0.0, 1.0, 0.5, 0.25, 0.75] {
             let Some(at) = crate::error::ignored(curve.evaluate_point(kernel, run.evaluate(part)))?
             else {
@@ -7137,7 +7140,7 @@ fn open_at_rim_only(kernel: &Kernel, walls: &Brep, sheet: &Brep) -> Result<bool>
             return Ok(false);
         }
     }
-    Ok(true)
+    Ok(some)
 }
 
 /// The topology a widening stitch left: what [`stitch_merged_offset`] compares its
