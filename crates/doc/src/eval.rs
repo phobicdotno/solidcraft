@@ -32192,7 +32192,10 @@ impl FaceMotion {
         }
     }
 
-    fn apply(self, owner: &mut ModelBody) -> Result<()> {
+    /// Moves the face of `owner`. The kernel is told which faces a Fillet made, as Offset Face tells it
+    /// ([`offset_faces_noting`]): past the moved edge such a round is refused (#41279).
+    fn apply(self, doc: &Document, owner: &mut ModelBody) -> Result<()> {
+        let _told = kernel::kept_rounds_scope(Vec::new(), crate::naming::fillet_faces(doc, owner));
         let result = kernel::transform_face(&owner.body, self.at, self.translate, self.origin, self.axis, self.angle)?;
         if !result.same_shape(&owner.body) {
             *owner = owner.remade(Traced::step(result, &[&owner.traced()]));
@@ -35049,7 +35052,7 @@ fn replay_planned(
                     }
                 };
                 let target = st.bodies.get_mut(i).ok_or_else(|| DocError::Unknown(format!("body `{body}`")))?;
-                moved.apply(target)?;
+                moved.apply(doc, target)?;
             }
             continue;
         }
@@ -41144,7 +41147,7 @@ fn eval_feature_kind(
         }
         FeatureKind::TransformFace { face, body, translate, rotate_axis, origin, angle } => {
             let owner = st.bodies.iter_mut().find(|b| b.name == *body).ok_or_else(|| DocError::Unknown(format!("body `{body}`")))?;
-            FaceMotion::resolve(vals, face.0, translate, rotate_axis.0, origin.as_ref(), angle.as_ref())?.apply(owner)?;
+            FaceMotion::resolve(vals, face.0, translate, rotate_axis.0, origin.as_ref(), angle.as_ref())?.apply(doc, owner)?;
             // Also record point-only picks from documents without a stored name: a copied
             // body can already carry this completed edit when its creator is replayed.
             st.named_faces.entry(f.id).or_insert_with(|| vec![face.0]);

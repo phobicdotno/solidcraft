@@ -203,14 +203,23 @@ pub(crate) fn offset_faces_by_index(
 }
 
 /// Retrim the face numbered `face` in the tagged operand, carrying that order through the copy.
-pub(crate) fn transform_face(body: &Body, face: usize, translate: [f64; 3], origin: [f64; 3], axis: [f64; 3], angle: f64) -> Result<(Body, bool)> {
+/// `fillets`: [`solidcore_ops::offset::transform_face_telling`]'s.
+pub(crate) fn transform_face(
+    body: &Body,
+    face: usize,
+    translate: [f64; 3],
+    origin: [f64; 3],
+    axis: [f64; 3],
+    angle: f64,
+    fillets: &[usize],
+) -> Result<(Body, bool)> {
     const CALL: &str = "smlib_transform_face";
     require_finished(CALL, body)?;
     ops_as(CALL, &[("brep", body)], offset_error, || {
         let (w, order) = body.copy_with_order(&body.own_order())?;
         // Closed, as offset_faces: the feature's body is checked by SolidCraft, not proved here too
         let motion = solidcore_ops::offset::Motion { translate, origin, axis, angle };
-        let changed = solidcore_ops::offset::transform_face_with(&w, &order, face, motion, solidcore_ops::Contract::Closed)?;
+        let changed = solidcore_ops::offset::transform_face_telling(&w, &order, face, motion, fillets, solidcore_ops::Contract::Closed)?;
         Ok((w, changed))
     })
 }

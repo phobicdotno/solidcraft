@@ -1276,7 +1276,25 @@ pub fn transform_face_with(
     motion: Motion,
     contract: Contract,
 ) -> Result<bool> {
-    match transform_face_once(body, order, face, motion, contract) {
+    transform_face_telling(body, order, face, motion, &[], contract)
+}
+
+/// [`transform_face_with`] of a body whose faces `fillets` the caller knows a fillet made: past
+/// the edge of the moved face such a round at a square boss's foot is refused, where the same arc
+/// drawn in a rib's profile stays whole, as in [`offset_faces_keeping`] (solidcraft#41279).
+///
+/// # Errors
+/// Those of [`transform_face_with`]; [`Error::Argument`] for `fillets` naming a face past the
+/// faces, twice, or one the body does not have.
+pub fn transform_face_telling(
+    body: &Body,
+    order: &Order,
+    face: usize,
+    motion: Motion,
+    fillets: &[usize],
+    contract: Contract,
+) -> Result<bool> {
+    match transform_face_once(body, order, face, motion, fillets, contract) {
         Err(Error::OffsetRefused {
             face: named,
             why: OffsetRefusal::EdgeVanishes { closes: None },
@@ -1348,12 +1366,13 @@ fn edge_closes_read(body: &Body, order: &Order, face: usize, motion: Motion) -> 
     })
 }
 
-/// [`transform_face_with`] as built, its refusal as the local operation gives it.
+/// [`transform_face_telling`] as built, its refusal as the local operation gives it.
 fn transform_face_once(
     body: &Body,
     order: &Order,
     face: usize,
     motion: Motion,
+    fillets: &[usize],
     contract: Contract,
 ) -> Result<bool> {
     let Motion {
@@ -1374,6 +1393,10 @@ fn transform_face_once(
         if !b.face_list().contains(&picked) {
             return Ok(Err(Error::Argument));
         }
+        let filleted = match faces_of(b, order, fillets) {
+            Ok(f) => f,
+            Err(e) => return Ok(Err(e)),
+        };
         let expect = Expect::under(k, b, proof, contract)?;
         if !expect.solid() {
             return Ok(Err(Error::Argument));
@@ -1396,8 +1419,15 @@ fn transform_face_once(
                 Err(_) => {}
             }
         }
+        // (marked only now: the fillets that came along above were taken off and made again)
+        for &f in &filleted {
+            FollowedBlendMark::add(b, Some(EntityRef::Face(f)), MARK_FILLET)?;
+        }
         if let Err(e) = local_operation_simple(k, b, &[picked], vec![surface]) {
             return Ok(Err(status(e, &in_order(order))));
+        }
+        if !filleted.is_empty() {
+            FollowedBlendMark::remove_from_topology(b)?;
         }
         let moved = std::mem::take(b);
         Ok(match contract {

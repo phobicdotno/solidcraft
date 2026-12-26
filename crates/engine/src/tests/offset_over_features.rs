@@ -789,6 +789,50 @@ fn a_filleted_foot_past_the_moved_edge_is_told_by_the_history() {
     assert!((volume(&mut s) - want).abs() < 1e-5, "drawn beside a Fillet: {} against {want}", volume(&mut s));
 }
 
+/// #41279: Transform Face too leaves no Fillet's round past the edge of the side it moves in: the
+/// boss's round reaches x = 38.1. The side moved in by 4 or 7, turned about the block's upright edge at
+/// (40.3, 0) until it passes y = 21 at x = 36.3, or moved in by 4 and leaned 2 further in at its foot, is
+/// refused, and the part stays. The same body with the foot drawn stays whole, and where the
+/// edge stays outside the round both move. The block loses 740 a mm, 37^2 / 2 x 4 / 21 x 20, or half of
+/// 37 x 20 a mm of lean.
+#[test]
+fn transform_face_leaves_no_filleted_round_past_the_moved_edge() {
+    let whole = 740.0 * 40.3 + 720.0 + 160.0 * (1.0 - PI / 4.0);
+    let lean = |by: f64, foot: f64| {
+        let turn = (foot / 20.0).det_atan().to_degrees();
+        json!({"translate": [-by, 0, 0], "origin": [40.3, 3, 20], "axis": [0, 1, 0], "angle": format!("{turn} deg")})
+    };
+    let turned = json!({"origin": [40.3, 0, 3], "axis": [0, 0, 1], "angle": format!("{} deg", (4.0_f64 / 21.0).det_atan().to_degrees())});
+    for (motion, off, passes) in [
+        (json!({"translate": [-4, 0, 0]}), 2960.0, true),
+        (json!({"translate": [-7, 0, 0]}), 5180.0, true),
+        (turned, 37.0 * 37.0 / 2.0 * 4.0 / 21.0 * 20.0, true),
+        (lean(4.0, 2.0), 2960.0 + 740.0, true),
+        (json!({"translate": [-2, 0, 0]}), 1480.0, false),
+        (lean(2.0, 1.0), 1480.0 + 370.0, false),
+    ] {
+        let mut params = json!({"body": "P", "face": [40.3, 3, 3]});
+        for (key, value) in motion.as_object().unwrap() {
+            params[key.as_str()] = value.clone();
+        }
+        let mut s = filleted_boss();
+        let made = s.execute("solid.transform_face", &params);
+        if passes {
+            let e = made.unwrap_err().to_string();
+            assert!(e.contains("a round beside the moved face would run on past its edge"), "{motion}: {e}");
+        } else {
+            made.unwrap();
+        }
+        let want = if passes { whole } else { whole - off };
+        assert!((volume(&mut s) - want).abs() < 1e-5, "{motion}, filleted: {} against {want}", volume(&mut s));
+
+        let mut s = block_for_rib();
+        drawn_rib(&mut s, [28.1, 38.1, 34.1, 4.0, 32.0]);
+        run(&mut s, "solid.transform_face", params);
+        assert!((volume(&mut s) - (whole - off)).abs() < 1e-5, "{motion}, drawn: {} against {}", volume(&mut s), whole - off);
+    }
+}
+
 /// #39445: rib A drawn flush beside a boss filleted alike: the two rounds are joined into one face,
 /// named after the Fillet, half of it drawn. The history can't tell the halves apart, so the part
 /// builds as before, whichever of the two came first.

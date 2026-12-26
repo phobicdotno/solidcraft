@@ -11,8 +11,8 @@ use solidcore::query::api_queries::{edge_closest_point, face_bounding_box};
 use super::{local_events, Decided, EventKind, LocalEvents, Unclassified};
 use super::{
     offset_faces, offset_faces_keeping, offset_faces_with, offset_sheet, offset_sheet_with,
-    offset_solid, shell, shell_with, thicken, thicken_closed, transform_face, transform_face_with,
-    Motion,
+    offset_solid, shell, shell_with, thicken, thicken_closed, transform_face,
+    transform_face_telling, transform_face_with, Motion,
 };
 use crate::blend::{blend, Blend, Corners};
 use crate::session::{self, run};
@@ -76,12 +76,69 @@ fn a_round_past_the_moved_edge_is_refused_where_it_is_named_a_fillet() {
         );
         b.check_solid().unwrap();
     }
+    // Transform Face the same (solidcraft#41279), with the side moved, turned about the upright edge
+    // at (40.3, 0) until it passes y = 21 at x = 36.3, or leaned out about its top edge as it moves in:
+    // the block then ends `36.3` long at its top and 2 less at its bottom
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let still = Motion {
+        translate: [0.0; 3],
+        origin: [40.3, 0.0, 0.0],
+        axis: x,
+        angle: 0.0,
+    };
+    let by = |d: f64| Motion {
+        translate: [-d, 0.0, 0.0],
+        ..still
+    };
+    let turned = Motion {
+        axis: z,
+        angle: cad_geom::det::atan2(4.0, 21.0),
+        ..still
+    };
+    let leaned = Motion {
+        origin: [40.3, 0.0, 20.0],
+        axis: y,
+        angle: cad_geom::det::atan2(2.0, 20.0),
+        ..by(4.0)
+    };
+    for (motion, off, passes) in [
+        (by(2.0), 1480.0, false),
+        (by(4.0), 2960.0, true),
+        (by(7.0), 5180.0, true),
+        (turned, 37.0 * 37.0 / 2.0 * 4.0 / 21.0 * 20.0, true),
+        (leaned, 2960.0 + 37.0 * 20.0, true),
+    ] {
+        for named in [false, true] {
+            let b = filleted();
+            let o = order(&b);
+            let side = through(&b, &o, [40.3, 3.0, 3.0]);
+            let told: Vec<usize> = named
+                .then(|| through(&b, &o, on_round))
+                .into_iter()
+                .collect();
+            let r = transform_face_telling(&b, &o, side, motion, &told, Contract::Proved);
+            assert_eq!(
+                r.is_err(),
+                named && passes,
+                "named {named}, {motion:?}: {r:?}"
+            );
+            let off = if r.is_err() { 0.0 } else { off };
+            let (got, want) = (volume(&b), 40.3 * 740.0 + round - off);
+            assert!(
+                rel(got, want) < 1e-9,
+                "named {named}, {motion:?}: {got} vs {want}"
+            );
+            b.check_solid().unwrap();
+        }
+    }
     // a number past the faces, or one given twice
     let b = filleted();
     let o = order(&b);
     let side = through(&b, &o, [40.3, 3.0, 3.0]);
     for told in [vec![o.faces.len()], vec![0, 0]] {
         let r = offset_faces_keeping(&b, &o, &[side], &[], &told, -1.0, Contract::Proved);
+        assert!(matches!(r, Err(Error::Argument)), "{told:?}: {r:?}");
+        let r = transform_face_telling(&b, &o, side, by(1.0), &told, Contract::Proved);
         assert!(matches!(r, Err(Error::Argument)), "{told:?}: {r:?}");
     }
 }

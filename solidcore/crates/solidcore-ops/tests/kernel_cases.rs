@@ -790,6 +790,11 @@ fn call_with_copy(
                 .as_f64()
                 .filter(|r| *r >= 0.0)
                 .ok_or_else(|| bad("face.tolerance"))?;
+            // (solidcraft#41279: the faces the application said a fillet made, where it named any)
+            let fillets = match &p["fillets"] {
+                Value::Null => Vec::new(),
+                named => faces(&mut s, named)?.0,
+            };
             let order = ensure_order(&mut s, op)?;
             let face = record_pick(op, selection, "face", order.faces.len())?;
             // Use the recorded choice (including at a shared rim), but not if its
@@ -801,7 +806,14 @@ fn call_with_copy(
             if !matches!(distance.as_slice(), [Some(d)] if *d <= reach) {
                 return Err(bad("face outside pick tolerance"));
             }
-            match offset::transform_face(&s.body, &order, face, translate, origin, axis, angle) {
+            let motion = offset::Motion {
+                translate,
+                origin,
+                axis,
+                angle,
+            };
+            let proved = solidcore_ops::Contract::Proved;
+            match offset::transform_face_telling(&s.body, &order, face, motion, &fillets, proved) {
                 Ok(true) => Ok(Slot { order: None, ..s }),
                 Ok(false) => Ok(input),
                 Err(e) => Err(e.to_string()),
