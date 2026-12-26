@@ -10184,9 +10184,12 @@ impl OffsetGeometryCreation {
         // Not upstream (#41165): a face moved further than ten lengths of a short seam beside it is
         // past the end of the seam so carried on, which then stayed as it was and got a second piece,
         // or met only the far side of a ball. In a local operation a straight one runs on across
-        // the whole extended surface, however short it is: straight on is all it does there.
+        // the whole extended surface, however short it is: straight on is all it does there. (A bend
+        // can lie between the points `is_line` looks at, so the whole curve is asked as well.)
         if executive.is_local_operation() {
-            if let Some((_, along)) = uv_bs.is_line(3, EFF_ZERO_SQRT / 100.0)? {
+            let tol = EFF_ZERO_SQRT / 100.0;
+            let straight = Curve::from(uv_bs.clone()).is_linear(k, tol, false)?.linear;
+            if let (true, Some((_, along))) = (straight, uv_bs.is_line(3, tol)?) {
                 let (x, y) = (ext_domain.x_length(), ext_domain.y_length());
                 let lengths = (x * x + y * y).sqrt() / along.length();
                 if lengths > 10.0 && lengths.is_finite() {

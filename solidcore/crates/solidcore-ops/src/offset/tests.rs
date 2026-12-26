@@ -8282,6 +8282,32 @@ fn a_short_pin_moved_far_up_keeps_its_seam_in_one_piece() {
     }
 }
 
+/// solidcraft#41165: the same on a cone, whose seam runs into its tip: a frustum 1 high from radius 8
+/// to 7.5 with its tip 16 up, its top moved up to near the tip, and one that grows wider upwards.
+/// Past the tip there is no such part: refused, the body as it was.
+#[test]
+fn a_short_cone_moved_far_keeps_its_seam_in_one_piece() {
+    all_fixes();
+    for (top, up) in [(7.5, 9.0), (7.5, 12.0), (7.5, 14.9), (8.5, 12.0), (8.5, 90.0)] {
+        let b = crate::make_cone([0.0; 3], 8.0, top, 1.0).unwrap();
+        let o = order(&b);
+        let face = through(&b, &o, [3.0, 2.0, 1.0]);
+        let (still, z) = ([0.0; 3], [0.0, 0.0, 1.0]);
+        assert!(transform_face(&b, &o, face, [0.0, 0.0, up], still, z, 0.0).unwrap());
+        let (high, r) = (1.0 + up, 8.0 + (top - 8.0) * (1.0 + up));
+        let (got, want) = (volume(&b), PI * high * (64.0 + 8.0 * r + r * r) / 3.0);
+        assert!(rel(got, want) < 1e-9, "{top} by {up}: {got} vs {want}");
+        assert_eq!(b.counts().unwrap(), [3, 3, 2], "{top} by {up}");
+        b.check_solid().unwrap();
+    }
+    let b = crate::make_cone([0.0; 3], 8.0, 7.5, 1.0).unwrap();
+    let (o, before) = (order(&b), volume(&b));
+    let face = through(&b, &o, [3.0, 2.0, 1.0]);
+    let past = [0.0, 0.0, 20.0];
+    assert!(transform_face(&b, &o, face, past, [0.0; 3], [0.0, 0.0, 1.0], 0.0).is_err());
+    assert!(rel(volume(&b), before) < 1e-12);
+}
+
 /// solidcraft#41165: the same pin's top moved up and then on, or back down: past ten times its height every second
 /// move was refused, as the seam was in two pieces.
 #[test]
