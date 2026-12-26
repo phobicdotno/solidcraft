@@ -228,6 +228,36 @@ fn a_short_pin_0_73_0_moved_far_up_moves_again() {
     }
 }
 
+/// `construct-corners-of-a-seam-in-two-pieces-0.73.0.sc`, saved by SolidCraft 0.73.0: a pin of radius 8,
+/// 1 high, its top moved up 10.5, the seam of its side in two pieces (#41165), and a construction
+/// point on each end of the seam and on the vertex between the pieces, at z 1. The corners are
+/// saved by their edges' names, `F1:side~1` and `F1:side~2` among them. With the seam in one piece,
+/// the ends are still found and follow the top; the vertex between them is gone and asks for a new
+/// pick. Taken as the nearest corner, it went to z 0, and the top's point did when the top moved to
+/// 41, both without a message.
+#[test]
+fn the_ends_of_a_seam_0_73_0_cut_in_two_are_found_and_the_vertex_between_asks_again() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/construct-corners-of-a-seam-in-two-pieces-0.73.0.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    s.settle_recheck(true);
+    let height = |s: &Session, name: &str| {
+        s.model.state().construct.iter().find(|c| c.name == name).map(|c| match &c.geom {
+            solidcraft_doc::construct::ConstructGeom::Point(p) => p.z,
+            other => panic!("{name}: {other:?}"),
+        })
+    };
+    // 40 and 30 up, the old top at 11.5 is nearer to the bottom than to the new one
+    for up in [10.5, 40.0, 30.0, 5.0] {
+        run(&mut s, "timeline.edit", json!({"feature": "TransformFace1", "set": {"translate": ["0", "0", up.to_string()]}}));
+        let (bottom, top) = (height(&s, "Bottom").unwrap(), height(&s, "Top").unwrap());
+        assert!(bottom.abs() < 1e-9 && (top - 1.0 - up).abs() < 1e-9, "{up}: {bottom} and {top}");
+        assert_eq!(height(&s, "Between"), None, "{up}");
+        let failed: Vec<&str> = s.model.results.iter().filter_map(|r| r.error.as_deref()).collect();
+        assert!(matches!(failed[..], [e] if e.contains("`F1:side~1` no longer exists as it was picked; reselect it")), "{up}: {failed:?}");
+    }
+}
+
 /// A 20 x 10 x 8 box whose top is given a freeform net with one corner `raised`.
 fn box_with_freeform_top(raised: f64) -> Session {
     let mut s = Session::default();
