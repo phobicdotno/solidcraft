@@ -269,6 +269,9 @@ pub struct Resolved {
     /// A projection onto a face continued past the face's edge stopped short of the curve's end
     /// where the face's surface could not be continued further. Computed metadata only.
     pub cut_at_edge: bool,
+    /// A part of the projection onto a face was left out because another face of the body lies in
+    /// front of it (#41363). Computed metadata only.
+    pub part_hidden: bool,
 }
 
 impl Default for Resolved {
@@ -286,6 +289,7 @@ impl Default for Resolved {
             edge_names: Vec::new(),
             scan_fit: false,
             cut_at_edge: false,
+            part_hidden: false,
         }
     }
 }
@@ -1077,6 +1081,7 @@ fn resolve_uncached(
     let mut vertex_index = None;
     let mut edge_names = Vec::new();
     let mut cut_at_edge = false;
+    let mut part_hidden = false;
     let mut source = src.clone();
     let mut wires: Vec<Vec<Vec3>> = Vec::new();
     let mut exact: Vec<Vec<WireCurve>> = Vec::new();
@@ -1294,7 +1299,7 @@ fn resolve_uncached(
                         (false, true) => TurnsTold::OnTheFit,
                         (false, false) => TurnsTold::WithTheSource,
                     };
-                    (wires, exact, cut_at_edge) = projected_wires(target, f, q, ss, &segs, along, size, *past_edge, turns_told)?;
+                    (wires, exact, cut_at_edge, part_hidden) = projected_wires(target, f, q, ss, &segs, along, size, *past_edge, turns_told)?;
                 }
                 // A mesh body has only its triangles: the curve projected onto them.
                 None => {
@@ -1468,6 +1473,7 @@ fn resolve_uncached(
         edge_names,
         scan_fit: used_scan_fit,
         cut_at_edge,
+        part_hidden,
     })
 }
 
@@ -1693,8 +1699,9 @@ enum TurnsTold {
 /// With `past_edge` (#34823), each curve that runs past the face's edge is continued on the face's
 /// surface beyond it until the curve ends (`crate::kernel::project_past_face`): the pieces on the
 /// face are judged as without it, and where all a continuation holds are
-/// kept, it stands for them. The last value says whether a continuation stopped short of its curve's end, where the
-/// surface could not be continued further (always false without `past_edge`).
+/// kept, it stands for them. The third value says whether a continuation stopped short of its curve's end, where the
+/// surface could not be continued further (always false without `past_edge`), and the last whether a
+/// part behind another face of the body was left out ([`FirstHits::part_hidden`]).
 /// Where what stands in front hides all of it, the curve is projected as without `past_edge`,
 /// which keeps it whole. `turns` says how the turns the curves are cut at are told.
 #[allow(clippy::too_many_arguments)]
@@ -1708,7 +1715,7 @@ fn projected_wires(
     size: f64,
     past_edge: bool,
     turns: TurnsTold,
-) -> Result<(Vec<Vec<Vec3>>, Vec<Vec<WireCurve>>, bool)> {
+) -> Result<(Vec<Vec<Vec3>>, Vec<Vec<WireCurve>>, bool, bool)> {
     let from = segs.first().map(|s| ss.plane.to_world(s.start())).unwrap_or(at);
     let toward = if (at - from).dot(normal) < 0.0 { normal * -1.0 } else { normal };
     // Each curve without the joints it runs through smoothly: the same curve on fewer control
@@ -1717,7 +1724,7 @@ fn projected_wires(
     let tolerance = 1e-9 * size.max(1.0);
     let smooth =
         |(c, interval): (solidcraft_kernel::api::record::brep::Curve, [f64; 2])| (crate::project3d::without_smooth_joints(&c, tolerance), interval);
-    let plain = || -> Result<(Vec<Vec<Vec3>>, Vec<Vec<WireCurve>>)> {
+    let plain = || -> Result<(Vec<Vec<Vec3>>, Vec<Vec<WireCurve>>, bool)> {
         let curves = match turns {
             TurnsTold::WithTheSource => crate::kernel::project_onto_face_with_turns(&target.body, at, &ss.plane, segs, toward)?
                 .into_iter()
@@ -1734,27 +1741,31 @@ fn projected_wires(
                 curves
             }
         };
-        joined_wires(first_hits(target, face, curves, toward, &ss.plane, turns == TurnsTold::WithTheSource)?, size * 1e-6)
+        let hits = first_hits(target, face, curves, toward, &ss.plane, turns == TurnsTold::WithTheSource)?;
+        let (seen, part_hidden) = (hits.seen, hits.part_hidden);
+        let (wires, exact) = joined_wires(seen, size * 1e-6)?;
+        let (wires, exact) = run_on(wires, exact, hits.hidden, size * 1e-6)?;
+        Ok((wires, exact, part_hidden))
     };
     if !past_edge {
-        let (wires, exact) = plain()?;
-        return Ok((wires, exact, false));
+        let (wires, exact, part_hidden) = plain()?;
+        return Ok((wires, exact, false, part_hidden));
     }
     // A continuation that fails for any reason but a stop leaves the projection as it is without
     // `past_edge`, cut at the face's edge, and says so.
     match past_face_wires(target, face, at, ss, segs, toward, size, &smooth) {
-        Ok((wires, exact, cut)) if !wires.is_empty() => Ok((wires, exact, cut)),
+        Ok((wires, exact, cut)) if !wires.is_empty() => Ok((wires, exact, cut, false)),
         // Every part is hidden at its middle: judged whole, as without `past_edge`. A closed ring
         // round the face passes no edge; any other curve stops at the ones it meets.
         Ok(_) => {
-            let (wires, exact) = plain()?;
+            let (wires, exact, part_hidden) = plain()?;
             let open = wires.iter().any(|w| matches!((w.first(), w.last()), (Some(a), Some(b)) if a.dist(*b) > size * 1e-6));
-            Ok((wires, exact, open))
+            Ok((wires, exact, open, part_hidden))
         }
         Err(e @ DocError::Kernel(solidcraft_kernel::api::KernelError::Stopped(_))) => Err(e),
         Err(_) => {
-            let (wires, exact) = plain()?;
-            Ok((wires, exact, true))
+            let (wires, exact, part_hidden) = plain()?;
+            Ok((wires, exact, true, part_hidden))
         }
     }
 }
@@ -1783,7 +1794,7 @@ fn past_face_wires(
     for piece in crate::kernel::project_past_face(&target.body, at, &ss.plane, segs, toward)? {
         let made = piece.on_face.len();
         let mut kept = Vec::with_capacity(made);
-        for c in first_hits(target, face, uncut(piece.on_face, smooth), toward, &ss.plane, true)? {
+        for c in first_hits(target, face, uncut(piece.on_face, smooth), toward, &ss.plane, true)?.seen {
             let hidden = hidden_behind(target, face, &c, toward, &ss.plane)?;
             if !hidden {
                 kept.push(c);
@@ -1858,7 +1869,8 @@ fn hidden_behind(
 /// judged on its own, so the half of a line across a whole cylinder that lies behind it is not kept
 /// with the half in front. A curve that comes with no turns is judged whole, and so is one no piece
 /// of which is kept: something hanging in front of the near piece's middle hides that piece, not
-/// the curve. `exact` judges each piece on the exact faces as well ([`hidden_behind`]).
+/// the curve. `exact` judges each piece on the exact faces as well ([`hidden_behind`]), and gives the
+/// pieces another part of the body hides that run on into a kept one ([`FirstHits::hidden`]).
 fn first_hits(
     target: &crate::ModelBody,
     face: u32,
@@ -1866,13 +1878,16 @@ fn first_hits(
     toward: Vec3,
     source: &Plane,
     exact: bool,
-) -> Result<Vec<(solidcraft_kernel::api::record::brep::Curve, [f64; 2])>> {
-    let Some(dir) = toward.normalized() else { return Ok(curves.into_iter().map(|(c, _)| c).collect()) };
+) -> Result<FirstHits> {
+    let Some(dir) = toward.normalized() else {
+        return Ok(FirstHits { seen: curves.into_iter().map(|(c, _)| c).collect(), hidden: Vec::new(), part_hidden: false });
+    };
     let mesh = target.mesh();
-    let reach = 2.0 * mesh.bounds().diagonal().max(1e-9);
+    let size = mesh.bounds().diagonal().max(1e-9);
+    let reach = 2.0 * size;
     let slack = 4.0 * target.display_tol();
     // Whether the projection meets `curve` first, over `interval`, judged by its middle.
-    let first = |curve: &solidcraft_kernel::api::record::brep::Curve, interval: [f64; 2]| -> Result<bool> {
+    let first = |curve: &solidcraft_kernel::api::record::brep::Curve, interval: [f64; 2]| -> Result<Sight> {
         let eval = solidcraft_kernel::record_eval().curve(curve).map_err(|e| DocError::Invalid(format!("projected curve: {e}")))?;
         let mid = eval.point(0.5 * (interval[0] + interval[1])).ok_or_else(|| DocError::Invalid("projected curve: no middle point".into()))?;
         // How far the curve lies past the source along the projection; from outside the body when
@@ -1885,7 +1900,7 @@ fn first_hits(
                 // A curve behind the source, on the other side from the picked face, is not
                 // where the projection goes.
                 if apart > slack && !solidcraft_kernel::points::same_direction((mid - start).into(), dir.into()) {
-                    return Ok(false);
+                    return Ok(Sight::BehindSource);
                 }
                 apart.min(reach)
             }
@@ -1896,15 +1911,19 @@ fn first_hits(
         let start = mid - dir * distance;
         let on_other_face = nearest_face(&mesh, start).is_some_and(|(f, _, d)| d < slack && f != face);
         let back = if on_other_face { -slack } else { slack };
-        Ok(mesh.raycast(start - dir * back, dir).is_none_or(|(t, _)| t >= distance + back - slack))
+        let met = mesh.raycast(start - dir * back, dir).is_none_or(|(t, _)| t >= distance + back - slack);
+        Ok(if met { Sight::First } else { Sight::Hidden })
     };
-    let mut kept = Vec::with_capacity(curves.len());
+    let mut seen = Vec::with_capacity(curves.len());
+    let mut hidden = Vec::new();
     // A curve that runs on round the face, past its outline seen along the projection (a line
     // across a whole cylinder, which SMLib gives as one circle), is one piece on the near side
     // and one behind: each piece between the turns is judged on its own.
     for ((curve, interval), folds) in curves {
-        let before = kept.len();
-        if !folds.is_empty() {
+        let before = seen.len();
+        let mut behind = Vec::new();
+        let turns = !folds.is_empty();
+        if turns {
             let forward = interval[0] <= interval[1];
             let mut cuts = Vec::with_capacity(folds.len() + 2);
             cuts.push(interval[0].min(interval[1]));
@@ -1912,20 +1931,178 @@ fn first_hits(
             cuts.push(interval[0].max(interval[1]));
             for w in cuts.windows(2) {
                 let &[a, b] = w else { continue };
-                let piece = if forward { [a, b] } else { [b, a] };
-                if first(&curve, piece)? {
-                    let piece = (curve.clone(), piece);
-                    if !(exact && hidden_behind(target, face, &piece, dir, source)?) {
-                        kept.push(piece);
-                    }
+                let piece = (curve.clone(), if forward { [a, b] } else { [b, a] });
+                match first(&curve, piece.1)? {
+                    Sight::First if !(exact && hidden_behind(target, face, &piece, dir, source)?) => seen.push(piece),
+                    Sight::First | Sight::Hidden => behind.push(piece),
+                    Sight::BehindSource => {}
                 }
             }
         }
-        if kept.len() == before && first(&curve, interval)? {
-            kept.push((curve, interval));
+        if seen.len() == before {
+            match first(&curve, interval)? {
+                Sight::First => {
+                    behind.clear();
+                    seen.push((curve, interval));
+                }
+                Sight::Hidden if !turns => behind.push((curve, interval)),
+                Sight::Hidden | Sight::BehindSource => {}
+            }
+        }
+        hidden.extend(behind);
+    }
+    if !exact || seen.is_empty() || hidden.is_empty() {
+        return Ok(FirstHits { seen, hidden: Vec::new(), part_hidden: false });
+    }
+    let (hidden, part_hidden) = running_on(target, face, &seen, hidden, dir, source, size * 1e-6)?;
+    Ok(FirstHits { seen, hidden, part_hidden })
+}
+
+/// The curves [`first_hits`] kept, and what became of the others.
+struct FirstHits {
+    /// The pieces the projection meets first.
+    seen: Vec<ExactPiece>,
+    /// Pieces another part of the body hides that run on, end to end and on the same side of the
+    /// face, from a kept one ([`running_on`]): the same curve, cut only where it starts or where the
+    /// face's surface closes on itself.
+    hidden: Vec<ExactPiece>,
+    /// A piece on a side of the face that is seen elsewhere was left out: another face of the body
+    /// lies in front of it, and it meets no kept piece.
+    part_hidden: bool,
+}
+
+/// A projected curve on its interval.
+type ExactPiece = (solidcraft_kernel::api::record::brep::Curve, [f64; 2]);
+
+/// Whether the projection meets a piece first ([`first_hits`]).
+enum Sight {
+    First,
+    /// Something of the body stands in front of it.
+    Hidden,
+    /// It lies on the other side of the plane the curve is projected from.
+    BehindSource,
+}
+
+/// Of the `hidden` pieces of a curve projected along `dir`, those that run on from one of the pieces
+/// `seen`, end to end (within `tol`) and on the same side of the face, straight or by way of each
+/// other. Judged by their middles, a circle that starts where a bore's own outer wall hides it was
+/// kept as far as its start alone, while the same circle drawn from another point was kept whole
+/// (#41363). A piece past the face's outline is on its other side and stays out. The last value is
+/// [`FirstHits::part_hidden`].
+fn running_on(
+    target: &crate::ModelBody,
+    face: u32,
+    seen: &[ExactPiece],
+    hidden: Vec<ExactPiece>,
+    dir: Vec3,
+    source: &Plane,
+    tol: f64,
+) -> Result<(Vec<ExactPiece>, bool)> {
+    // A question the kernel cannot answer leaves the piece as it was judged.
+    let asked = |answer: std::result::Result<Option<bool>, solidcraft_kernel::api::KernelError>| match answer {
+        Ok(answer) => Ok(answer),
+        Err(e @ solidcraft_kernel::api::KernelError::Stopped(_)) => Err(DocError::from(e)),
+        Err(_) => Ok(None),
+    };
+    // The side of the face a piece is on, and its ends.
+    let lies = |piece: &ExactPiece| -> Result<Option<(bool, [Vec3; 2])>> {
+        let Some(side) = asked(crate::kernel::projection_leaves_body(&target.body, face as usize, piece, dir))? else { return Ok(None) };
+        let Ok(eval) = solidcraft_kernel::record_eval().curve(&piece.0) else { return Ok(None) };
+        Ok(eval.point(piece.1[0]).zip(eval.point(piece.1[1])).map(|(a, b)| (side, [a, b])))
+    };
+    let seen: Vec<(bool, [Vec3; 2])> = seen.iter().map(&lies).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
+    let mut kept = seen.clone();
+    let mut left = Vec::with_capacity(hidden.len());
+    for piece in hidden {
+        if let Some(at) = lies(&piece)? {
+            left.push((piece, at));
         }
     }
-    Ok(kept)
+    let mut run_on = Vec::new();
+    let meets = |a: &[Vec3; 2], b: &[Vec3; 2]| a.iter().any(|p| b.iter().any(|q| p.dist(*q) <= tol));
+    while let Some(i) = left.iter().position(|(_, (side, ends))| kept.iter().any(|(s, e)| s == side && meets(ends, e))) {
+        let (piece, at) = left.remove(i);
+        run_on.push(piece);
+        kept.push(at);
+    }
+    for (piece, (side, _)) in &left {
+        let slack = 4.0 * target.display_tol();
+        if seen.iter().any(|(s, _)| s == side)
+            && asked(crate::kernel::projection_behind_another_face(&target.body, face as usize, source, piece, dir, slack).map(Some))? == Some(true)
+        {
+            return Ok((run_on, true));
+        }
+    }
+    Ok((run_on, false))
+}
+
+/// The wires of [`joined_wires`] with the pieces that run on from them ([`FirstHits::hidden`]) put at
+/// their ends. Each wire keeps its place, by which a link's curves keep their names, and the way it
+/// runs; two wires a piece joins are one, at the first one's place.
+#[allow(clippy::type_complexity)]
+fn run_on(
+    mut wires: Vec<Vec<Vec3>>,
+    mut exact: Vec<Vec<WireCurve>>,
+    hidden: Vec<ExactPiece>,
+    tol: f64,
+) -> Result<(Vec<Vec<Vec3>>, Vec<Vec<WireCurve>>)> {
+    if hidden.is_empty() {
+        return Ok((wires, exact));
+    }
+    // (the pieces joined among themselves first: a run of them meets a wire only at its ends)
+    let (more, curves) = joined_wires(hidden, tol)?;
+    let mut left: Vec<(Vec<Vec3>, Vec<WireCurve>)> = more.into_iter().zip(curves).collect();
+    let turn = |(points, curves): (Vec<Vec3>, Vec<WireCurve>)| -> Option<(Vec<Vec3>, Vec<WireCurve>)> {
+        let curves: Vec<WireCurve> = curves.iter().rev().map(reversed).collect::<Option<_>>()?;
+        Some((points.into_iter().rev().collect(), curves))
+    };
+    let near = |a: Option<&Vec3>, b: Option<&Vec3>| matches!((a, b), (Some(a), Some(b)) if a.dist(*b) <= tol);
+    let mut at = 0;
+    while at < wires.len() {
+        let (Some(wire), Some(on_it)) = (wires.get(at), exact.get(at)) else { break };
+        // One that meets it at its end or its start, turned round where it runs the other way.
+        let ends =
+            |w: &[Vec3]| (near(wire.last(), w.first()), near(wire.last(), w.last()), near(w.last(), wire.first()), near(w.first(), wire.first()));
+        let Some(i) = left.iter().position(|(w, _)| matches!(ends(w), (true, ..) | (_, true, ..) | (_, _, true, _) | (.., true))) else {
+            at += 1;
+            continue;
+        };
+        let piece = left.remove(i);
+        let (after, after_turned, before, _) = ends(&piece.0);
+        let whole = piece.clone();
+        let Some((w, c)) = (if after || (before && !after_turned) { Some(piece) } else { turn(piece) }) else {
+            // It cannot be turned round: a curve of its own.
+            wires.push(whole.0);
+            exact.push(whole.1);
+            continue;
+        };
+        let (wire, on_it) = (wire.clone(), on_it.clone());
+        let (first, then) = if after || after_turned { ((wire, on_it), (w, c)) } else { ((w, c), (wire, on_it)) };
+        let mut joined = first;
+        joined.0.extend(then.0.into_iter().skip(1));
+        joined.1.extend(then.1);
+        if let (Some(wire), Some(on_it)) = (wires.get_mut(at), exact.get_mut(at)) {
+            (*wire, *on_it) = joined;
+        }
+        // The other wires it now meets go on through the same loop.
+        let mut k = at + 1;
+        while k < wires.len() {
+            let other = wires.get(k).is_some_and(|w| {
+                near(wires.get(at).and_then(|w| w.last()), w.first())
+                    || near(wires.get(at).and_then(|w| w.last()), w.last())
+                    || near(wires.get(at).and_then(|w| w.first()), w.first())
+                    || near(wires.get(at).and_then(|w| w.first()), w.last())
+            });
+            if other {
+                left.push((wires.remove(k), exact.remove(k)));
+            } else {
+                k += 1;
+            }
+        }
+    }
+    wires.extend(left.iter().map(|(w, _)| w.clone()));
+    exact.extend(left.into_iter().map(|(_, c)| c));
+    Ok((wires, exact))
 }
 
 /// Record curves as wires: curves that meet end to end (within `tol`) one wire, in any order and
@@ -3603,6 +3780,7 @@ pub fn resolve_face_indices(
         edge_names,
         scan_fit: kind == LinkKind::Intersect && shaded_flat(body),
         cut_at_edge: false,
+        part_hidden: false,
     };
     if let Some(lookup) = &lookup {
         cache_insert(lookup, resolved.clone());
