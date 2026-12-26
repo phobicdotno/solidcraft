@@ -2115,7 +2115,8 @@ pub fn proto_vertex_containment_radius<O: ClassObject>(
     pv: &ProtoVertex,
 ) -> f64 {
     // m_dTol >= Local object Tols. Takes precedence over CaptureDistance [B673]
-    max2(pv.raw_tolerance(), proto_vertex_capture_distance(mgr))
+    // (not upstream, solidcraft#41309: the capture distance at the proto vertex)
+    max2(pv.raw_tolerance(), mgr.capture_distance_at(pv.position()))
 }
 
 /// `SmProtoVertex::ContainsPoint`: whether `position` is within
@@ -2126,8 +2127,12 @@ pub fn proto_vertex_contains_point<O: ClassObject>(
     pv: &ProtoVertex,
     position: Point3,
 ) -> bool {
-    pv.position()
-        .closer_than(proto_vertex_containment_radius(mgr, pv), position)
+    // (the widest first: it costs no look at the vertices near the proto vertex)
+    let at = pv.position();
+    at.closer_than(
+        max2(pv.raw_tolerance(), mgr.widest_capture_distance()),
+        position,
+    ) && at.closer_than(proto_vertex_containment_radius(mgr, pv), position)
 }
 
 // ---- SmFace::CurveOnClassify ------------------------------------------------------------
