@@ -20,6 +20,10 @@
 //! afterwards, the body as it was is joined to the rounded one, which gives the piece back
 //! (solidcraft#38335). The joined body is held to the blend's own result contract.
 //!
+//! A boss that covers part of a hole is one island with it, read by the farther of its top and the hole's
+//! floor. Where that is the top, the hole is watched by a probe of its own
+//! ([`BandIsland::pit`], solidcraft#41489): a round filled a hole less deep than the boss is high.
+//!
 //! A boss with a hole in its top is watched under a round of a concave edge by the hole too, and by
 //! the round over its top: a round that fills the hole, or stays open over the whole boss, is made
 //! once more with every feature kept in the fill ([`with_features_kept_in_fills`]), and covers the
@@ -176,6 +180,7 @@ fn watch(body: &Body, islands: Vec<BandIsland>, pieces: bool) -> Result<Option<W
                 .chain(&i.around)
                 .chain(&i.bores)
                 .chain(i.brim.iter().flatten())
+                .chain(&i.pit)
         })
         .map(point)
         .collect();
@@ -213,6 +218,12 @@ fn watch(body: &Body, islands: Vec<BandIsland>, pieces: bool) -> Result<Option<W
                 brim.push(pair);
             }
         }
+        let mut pit = None;
+        if let Some(probe) = &island.pit {
+            if side(read.next())? == Some(PointClass::Outside) && island.fills {
+                pit = Some(point(probe));
+            }
+        }
         let kind = match first {
             Some(PointClass::Outside) => BandFeatureKind::Hole,
             Some(PointClass::Inside) => BandFeatureKind::Boss,
@@ -226,6 +237,15 @@ fn watch(body: &Body, islands: Vec<BandIsland>, pieces: bool) -> Result<Option<W
         };
         found.probes.push(whole);
         found.points.push(point(&island.probe));
+        // the hole beside a boss that covers part of it, lost as any other hole
+        if let Some(probe) = pit {
+            found.probes.push(Watched {
+                kind: BandFeatureKind::Hole,
+                bored: false,
+                ..whole
+            });
+            found.points.push(probe);
+        }
         if pieces && kind == BandFeatureKind::Boss {
             for probe in around {
                 found.probes.push(Watched {

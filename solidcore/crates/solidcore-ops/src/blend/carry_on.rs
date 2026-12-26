@@ -292,6 +292,69 @@ fn without_plugs<O: CarryOnOps>(
     Ok(whole)
 }
 
+/// The columns over the holes in the face of `plane` that lean a little ([`Raised::open_aside`]): each
+/// carried on along its axis, less what covers some of it ([`Raised::aside_feet`]), carried on straight
+/// up. `along`: how far along each the material can reach.
+///
+/// # Errors
+/// The application's.
+fn aside_columns<O: CarryOnOps>(
+    ops: &O,
+    plane: &Plane,
+    raised: &Raised,
+    along: [f64; 2],
+) -> Result<Vec<O::Body>, O::Error> {
+    // whole pins, bored or not: a bore in one is not the hole's
+    let feet = if raised.aside_feet.is_empty() {
+        Vec::new()
+    } else {
+        let whole: Vec<Region2> = raised
+            .aside_feet
+            .iter()
+            .map(|foot| Region2 {
+                outer: foot.outer.clone(),
+                holes: Vec::new(),
+            })
+            .collect();
+        ops.extrude(plane, &whole, along[0], along[1])?
+    };
+    let mut columns = Vec::new();
+    for (plane, outline) in &raised.open_aside {
+        let one = std::slice::from_ref(outline);
+        let mut leaning = ops.extrude(plane, one, along[0], along[1])?;
+        for foot in &feet {
+            let mut rest = Vec::new();
+            for column in &leaning {
+                rest.extend(ops.boolean(column, foot, CarryOnBool::Cut)?);
+            }
+            leaning = rest;
+        }
+        columns.extend(leaning);
+    }
+    Ok(columns)
+}
+
+/// Whether the material `added` lies over a boss that covers part of a hole in the face of `plane`,
+/// where it can't be told how much ([`Raised::unsure`]): the opening over the hole would leave out some
+/// over the boss too (tangency-labs/solidcraft#41489). `along`: how far along the plane's normal the
+/// material can reach. `true` too where a step fails.
+fn reaches_unsure<O: CarryOnOps>(
+    ops: &O,
+    plane: &Plane,
+    raised: &Raised,
+    added: &O::Body,
+    along: [f64; 2],
+) -> bool {
+    if raised.unsure.is_empty() {
+        return false;
+    }
+    let Ok(over) = ops.extrude(plane, &raised.unsure, along[0], along[1]) else {
+        return true;
+    };
+    over.iter()
+        .any(|o| !matches!(ops.boolean(added, o, CarryOnBool::Intersect), Ok(None)))
+}
+
 /// Whether the material `added` to the body reaches behind `c`'s other face, where a blend adds none
 /// ([`CarriedFace::behind_other`]): the slab cut a bore through that face in two, and the blend
 /// filled the end past the slab as a pocket. `false` where the other face is no plane, or where a
@@ -500,39 +563,14 @@ fn over_holes<O: CarryOnOps>(
         // the blend may fill a closed hole, and what covers it stands over some of that: no column
         // takes it out there
         added = without_plugs(ops, added, &plane(c), &raised.covered, [room.below, 0.0])?;
-        let mut columns = Vec::new();
+        let along = [room.below, room.room];
+        if reaches_unsure(ops, &plane(c), raised, &added, along) {
+            return Ok(OverHoles::Refused);
+        }
+        let mut columns = aside_columns(ops, &plane(c), raised, along).map_err(failed(what))?;
         if !raised.open.is_empty() {
             let square = ops.extrude(&plane(c), &raised.open, room.below, room.room);
-            columns = square.map_err(failed(what))?;
-        }
-        // whole pins, bored or not: a bore in one is not the hole's
-        let feet = if raised.aside_feet.is_empty() {
-            Vec::new()
-        } else {
-            let whole: Vec<Region2> = raised
-                .aside_feet
-                .iter()
-                .map(|foot| Region2 {
-                    outer: foot.outer.clone(),
-                    holes: Vec::new(),
-                })
-                .collect();
-            let feet = ops.extrude(&plane(c), &whole, room.below, room.room);
-            feet.map_err(failed(what))?
-        };
-        for (plane, outline) in &raised.open_aside {
-            let one = std::slice::from_ref(outline);
-            let leaning = ops.extrude(plane, one, room.below, room.room);
-            let mut leaning = leaning.map_err(failed(what))?;
-            for foot in &feet {
-                let mut rest = Vec::new();
-                for column in &leaning {
-                    let less = ops.boolean(column, foot, CarryOnBool::Cut);
-                    rest.extend(less.map_err(failed(what))?);
-                }
-                leaning = rest;
-            }
-            columns.extend(leaning);
+            columns.extend(square.map_err(failed(what))?);
         }
         for column in &columns {
             added = ops
@@ -648,17 +686,24 @@ pub fn carry_on<O: CarryOnOps>(
             [bounds.max.x, bounds.max.y, bounds.max.z],
             size,
         );
+        if reaches_unsure(ops, &plane, &raised, &fill, [room.below, room.room]) {
+            return Err(None);
+        }
         let prism = ops
             .thicken_both_sides(&sheet, room.thickness)
             .map_err(failed("thickening the flat face's sheet"))?;
         // A bore through a pin is a hole in the face as any other: nothing is kept over it.
         let what = "keeping the bores through the pins open";
-        let bores = if raised.bores.is_empty() {
+        // (a hole that leans is a gap in what is kept only where something covers some of it)
+        let mut bores = if raised.aside_feet.is_empty() {
             Vec::new()
         } else {
-            ops.extrude(&plane, &raised.bores, room.below, room.room)
-                .map_err(failed(what))?
+            aside_columns(ops, &plane, &raised, [room.below, room.room]).map_err(failed(what))?
         };
+        if !raised.bores.is_empty() {
+            let square = ops.extrude(&plane, &raised.bores, room.below, room.room);
+            bores.extend(square.map_err(failed(what))?);
+        }
         let prism = bores.iter().try_fold(prism, |prism, bore| {
             ops.boolean(&prism, bore, CarryOnBool::Cut)
                 .map_err(failed(what))?

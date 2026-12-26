@@ -8907,6 +8907,89 @@ fn a_face_beside_a_round_says_where_it_ends_and_what_closes_its_holes() {
     }
 }
 
+/// tangency-labs/solidcraft#41489: a hole of radius 1 through the floor beside a wall and a boss of
+/// radius 1 on the floor, 1 apart, so that the boss covers part of the hole. Two such circles share
+/// 2 pi / 3 - sqrt(3) / 2; the rest of the hole is open, whether the boss goes down into the hole or
+/// stands on the floor's plane. A boss that widens upwards shares the same loop, but its foot over
+/// the hole is no edge to read: where it stands is unsure. A bore through the boss down past the floor
+/// is open too, and one that ends in the boss is not.
+#[test]
+fn a_hole_partly_under_a_boss_is_open_beside_it() {
+    all_fixes();
+    let join = |a, b| {
+        solidcore_ops::boolean::boolean(a, b, solidcore_ops::BooleanOp::Union)
+            .unwrap()
+            .unwrap()
+    };
+    let cut = |a, b| {
+        solidcore_ops::boolean::boolean(a, b, solidcore_ops::BooleanOp::Subtract)
+            .unwrap()
+            .unwrap()
+    };
+    let make_cylinder = solidcore_ops::make_cylinder;
+    let floor = || {
+        let floor = make_box([0.0, -40.0, -20.0], [60.0, 60.0, 20.0]).unwrap();
+        let step = join(
+            floor,
+            make_box([0.0, 0.0, -20.0], [60.0, 20.0, 26.0]).unwrap(),
+        );
+        cut(step, make_cylinder([30.0, -3.0, -30.0], 1.0, 70.0).unwrap())
+    };
+    let read = |b: &Body| {
+        let foot = nearest_edge(b, [30.0, 0.0, 0.0]);
+        let found = solidcore_ops::carried_faces(b, foot, 9.0).unwrap();
+        let floor = found
+            .iter()
+            .find(|c| c.across[2].abs() < 0.5)
+            .expect("the floor carries on");
+        solidcore_ops::raised_ordered(b, &b.own_order(), floor, foot).unwrap()
+    };
+    let area = |r: &solidcore_record::Region2| {
+        solidcore_convert::region2(r)
+            .signed_area()
+            .unwrap()
+            .value
+            .abs()
+    };
+    let crescent = std::f64::consts::PI / 3.0 + det::sqrt(3.0) / 2.0;
+    for deep in [0.0, 1.0] {
+        let boss = make_cylinder([31.0, -3.0, -deep], 1.0, 0.5 + deep).unwrap();
+        let raised = read(&join(floor(), boss));
+        assert_eq!(
+            (raised.feet.len(), raised.unopened),
+            (1, false),
+            "{raised:?}"
+        );
+        assert_eq!((raised.lids.len(), raised.unsure.len()), (1, 0));
+        assert_eq!(raised.open, raised.bores);
+        let areas: Vec<f64> = raised.open.iter().map(area).collect();
+        assert!(
+            areas.len() == 1 && (areas[0] - crescent).abs() < 1e-6,
+            "{areas:?}"
+        );
+    }
+    // a bore of radius 0.2 in the boss, clear of the hole: through the part, and to its foot alone
+    let boss = || make_cylinder([31.5, -3.0, -1.0], 1.0, 1.5).unwrap();
+    for (from, open) in [(-30.0, 2), (0.1, 1)] {
+        let bored = cut(
+            join(floor(), boss()),
+            make_cylinder([32.0, -3.0, from], 0.2, 40.0).unwrap(),
+        );
+        let raised = read(&bored);
+        assert_eq!((raised.open.len(), raised.unopened), (open, false));
+    }
+    // a tube whose bore ends on the floor and half over the hole: open there in part
+    let tube = cut(
+        make_cylinder([31.2, -3.0, 0.0], 0.9, 0.5).unwrap(),
+        make_cylinder([31.2, -3.0, -1.0], 0.5, 3.0).unwrap(),
+    );
+    let raised = read(&join(floor(), tube));
+    assert!(!raised.unsure.is_empty() && raised.feet.is_empty());
+    let cone = solidcore_ops::make_cone([31.0, -3.0, 0.0], 1.0, 1.5, 0.5).unwrap();
+    let raised = read(&join(floor(), cone));
+    assert!(!raised.unsure.is_empty() && raised.feet.is_empty());
+}
+
 /// The L of legs 40 and width 20, `height` high, less what lies above the plane through
 /// (`x0`, `z0`) and (`x1`, `z1`) in the side view (x across, z up), from `x0` to `x1`.
 fn l_cut_by_a_slope(height: f64, [x0, z0]: [f64; 2], [x1, z1]: [f64; 2]) -> Body {
