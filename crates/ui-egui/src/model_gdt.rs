@@ -335,7 +335,7 @@ fn pick_dimension(app: &mut SolveApp, plane: u64, id: &str) {
         d.pick(&app.session, Sel::SketchConstraint { id: format!("{plane}:{id}") });
         if let DialogKind::ModelGdt(k) = &mut d.kind {
             k.clicked = None;
-            k.fields.size = true;
+            k.fields.feature = rules::Feature::DerivedFeatureOfSize;
             // A new frame on a size starts as a position, as the drawing's does.
             if fresh && k.editing.is_none() && k.fields.kind == Kind::Frame {
                 k.fields.characteristic = rules::Characteristic::Position;
@@ -355,6 +355,12 @@ fn on_size(app: &SolveApp, id: u64) -> bool {
     let annotations = &app.session.doc.annotations;
     let controls = annotations.frame(id).map(|(_, f)| &f.controls).or_else(|| annotations.datum(id).map(|(_, d)| &d.controls));
     matches!(controls, Some(ModelControls::Dimension { .. }))
+}
+
+/// What a pick is to the rules, as the annotation commands read it: a size dimension's feature of
+/// size (a diameter's too, so runout needs a face or an edge here), or a surface.
+fn feature(size: bool) -> rules::Feature {
+    if size { rules::Feature::DerivedFeatureOfSize } else { rules::Feature::Surface }
 }
 
 /// The component the tool annotates, whose planes, datum letters and standard it uses, as each
@@ -398,7 +404,7 @@ pub(crate) fn edit(app: &mut SolveApp, id: u64) {
         return;
     }
     tool.editing = Some(id);
-    tool.fields.size = on_size(app, id);
+    tool.fields.feature = feature(on_size(app, id));
     tool.on = Some(On::Plane(plane.id));
     tool.component = plane.component;
     let start = tool.tool();
@@ -524,7 +530,7 @@ pub(crate) fn picked(d: &mut Dialog, hit: &Hit) {
             Hit::Face { point, .. } | Hit::Edge { point, .. } => Some((first, [point.x, point.y, point.z])),
             _ => None,
         };
-        k.fields.size = false;
+        k.fields.feature = rules::Feature::Surface;
     }
 }
 
@@ -578,10 +584,10 @@ pub fn rows(app: &mut SolveApp, host: &mut impl ToolBody, k: &mut Tool, inputs: 
         return false;
     }
     // What Feature holds decides which types are open: a size dimension, or a surface.
-    k.fields.size = match selection::items(inputs, 0).first() {
+    k.fields.feature = feature(match selection::items(inputs, 0).first() {
         Some(sel) => plane_dimension(sel).is_some(),
         None => k.editing.is_some_and(|id| on_size(app, id)),
-    };
+    });
     let standard = standard(app, component);
     // Plane: chosen from the list, or following the screen until it is placed; a placed one's or a
     // picked dimension's stays.
@@ -1237,7 +1243,7 @@ mod tests {
         click(&mut h, at);
         let (mut k, inputs, refused) = state(&h);
         assert_eq!(inputs[0].items, [Sel::SketchConstraint { id: format!("{plane}:{hole}") }]);
-        assert_eq!((refused, k.fields.size, k.at), (None, true, None), "picked, and not placed yet");
+        assert_eq!((refused, k.fields.feature, k.at), (None, rules::Feature::DerivedFeatureOfSize, None), "picked, and not placed yet");
         assert_eq!(k.fields.characteristic, rules::Characteristic::Position, "a frame on a size starts as a position");
         // The hole's axis stands at (20, 15), and the Top plane lies at z = 0.
         let end = leader_end(&h.app, &k, &inputs).expect("its leader ends at the hole");

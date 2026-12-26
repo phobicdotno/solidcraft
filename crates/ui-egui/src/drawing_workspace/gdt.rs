@@ -71,7 +71,7 @@ pub struct Draft {
     view: Option<u64>,
     picked: Option<Picked>,
     /// What the pick is to the grammar, a rim or wall as the surface it shows: the record's when editing.
-    feature: Feature,
+    pub(crate) feature: Feature,
     /// Whether the pick is a rim or the wall of a whole round hole or boss, whose axis a frame of
     /// position or concentricity controls ([`Draft::feature_for`]): the record's when editing.
     pub(crate) round: bool,
