@@ -697,11 +697,13 @@ const WIDER: f64 = 4.0;
 /// names, which round a cylinder, a cone, a sphere or a torus is all the turn the sheet leaves
 /// open: there the far end closes on the sheet's other side. The target crosses such a tube twice,
 /// and the piece past the second crossing hangs on to the sheet by that side: it was kept as well,
-/// and nothing told that the far end was still there, as it is an edge of the sheet (#41326). So an
-/// extension that closed ([`joins`]) is built again a little shorter ([`OPEN_BY`]), far enough from
-/// the sheet for [`keeps_far_edge`], and shorter still ([`WIDER`]) where that does not build: the
-/// faces of a sheet of several part where the far end comes too near one of them. A target met
-/// only in that gap is not reached.
+/// and nothing told that the far end was still there, as it lies on an edge of the sheet (#41326).
+/// So an extension that came round ([`came_round`]) is built again a little shorter ([`OPEN_BY`]),
+/// far enough from the sheet for [`keeps_far_edge`], and shorter still ([`WIDER`]) where that does
+/// not build: the faces of a sheet of several part where the far end comes too near one of them.
+/// One of several faces that does not build at `length` itself is tried shorter for that reason
+/// too, and refused as it was where that does not help. A target met only in that gap is not
+/// reached.
 fn continued_open(
     body: &Body,
     at: &[Vec3],
@@ -709,25 +711,42 @@ fn continued_open(
     length: f64,
     mode: ExtendMode,
 ) -> Attempted<(Body, Vec<usize>, BTreeSet<usize>, Vec<ExtendNote>, Vec<Grew>)> {
-    let long = continued(body, at, picked, length, mode, false)?;
-    if joins(long.0.record()) <= joins(body.record()) {
-        return Ok(long);
-    }
     let widest = length * OPEN_BY_AT_MOST;
     let mut gap = (length * OPEN_BY).max(OPEN_TOLERANCES * far_tolerance(body.size(), length)).min(widest);
+    let refused = match continued(body, at, picked, length, mode, false) {
+        Ok(long) if !came_round(long.0.record(), body.record()) => return Ok(long),
+        Ok(_) => None,
+        Err(r) if r.halts() || too_long(&r) || mode != ExtendMode::Natural || body.face_count() == 1 => return Err(r),
+        Err(r) => Some(r),
+    };
     loop {
         match continued(body, at, picked, length - gap, mode, false) {
-            Err(r) if gap < widest && !r.halts() => gap = (gap * WIDER).min(widest),
-            open => return open,
+            Ok(open) => return Ok(open),
+            Err(r) if r.halts() => return Err(r),
+            Err(r) if gap >= widest => return Err(refused.unwrap_or(r)),
+            Err(_) => gap = (gap * WIDER).min(widest),
         }
     }
 }
 
+/// Whether the extension `long` of the sheet `body` closed on it: more often than on the sheet
+/// does a side of a face lie on another one ([`joins`]), or on another side of the same face, a
+/// seam. The second is told on its own: a face beside others that closes on itself comes off the
+/// face it shared that side with, so one join is gained and one lost.
+fn came_round(long: &brep::Brep, body: &brep::Brep) -> bool {
+    joins(long) > joins(body) || seams(long) > seams(body)
+}
+
 /// How often a side of a face of `r` lies on another side, of the same face or the next: once
-/// where two faces share an edge or a tube has its seam. More of them on an extension than on its
-/// sheet: it closed. (A shared edge that got a corner on it counts twice, and is as good open.)
+/// where two faces share an edge or a tube has its seam. (A shared edge that got a corner on it
+/// counts twice, and is as good open.)
 fn joins(r: &brep::Brep) -> usize {
     r.edges.iter().map(|e| e.uses.len().saturating_sub(1)).sum()
+}
+
+/// How many edges of `r` one face uses more than once: its seams.
+fn seams(r: &brep::Brep) -> usize {
+    r.edges.iter().filter(|e| e.uses.iter().enumerate().any(|(i, u)| e.uses.iter().take(i).any(|v| v.face == u.face))).count()
 }
 
 /// Refuses `distance` where the edges of `body` nearest `at`, continued naturally, would wrap
@@ -3840,6 +3859,55 @@ mod tests {
             let got = extend_surface(&strip, &[Vec3::new(0.0, 10.0, 500.0)], &with(ExtendMode::Natural, limit, true)).unwrap();
             assert!(rel(area(&got), want) < 1e-6, "{what}: {} vs {want}", area(&got));
             assert_eq!(got.face_count(), 1, "{what}");
+        }
+    }
+
+    /// #41326 on a sheet of several faces: a flat wall 15 long before the arc. By the 15 π left open
+    /// the arc's face closes on itself, with a seam, and comes off the wall: as many joins as the
+    /// sheet has, so only the seam tells it. It is built with a gap, and stays on the wall. Up to
+    /// x = -6 the arc ends at the first crossing at any height; up to a plane that leans away and
+    /// crosses only the lower two thirds of the cylinder it is refused.
+    #[test]
+    fn an_extension_of_an_arc_beside_a_wall_does_not_close_on_itself() {
+        let wall = Seg2::Line { a: Vec2::new(10.0, -15.0), b: Vec2::new(10.0, 0.0) };
+        let arc = Seg2::Arc { center: Vec2::new(0.0, 0.0), radius: 10.0, start: 0.0, sweep: FRAC_PI_2 };
+        for height in [20.0, 200.0, 1000.0] {
+            let sheet = crate::extrude_sheet(&Plane::XY, &[vec![wall, arc]], 0.0, height).unwrap();
+            assert_eq!((sheet.face_count(), joins(sheet.record()), seams(sheet.record())), (2, 1, 0), "{height}");
+            let at = [Vec3::new(0.0, 10.0, 0.5 * height)];
+            let picked = picked_edges(sheet.record(), sheet.size(), &at).unwrap();
+            let closed = continued(&sheet, &at, &picked, 15.0 * PI, ExtendMode::Natural, false).unwrap().0;
+            assert_eq!((joins(closed.record()), seams(closed.record())), (1, 1), "{height}");
+            let open = continued_open(&sheet, &at, &picked, 15.0 * PI, ExtendMode::Natural).unwrap().0;
+            assert_eq!((joins(open.record()), seams(open.record())), (1, 0), "{height}");
+
+            let to = |normal: Vec3| {
+                let tool = SplitTool::Plane(Plane::from_normal(Vec3::new(-6.0, 0.0, 0.0), normal).unwrap());
+                extend_surface(&sheet, &at, &with(ExtendMode::Natural, ExtendLimit::UpTo(&tool), true))
+            };
+            let got = to(Vec3::new(-1.0, 0.0, 0.0)).unwrap();
+            let want = height * (15.0 + 10.0 * (PI - 0.6f64.det_acos()));
+            assert!(rel(area(&got), want) < 1e-6, "{height}: {} vs {want}", area(&got));
+            assert_eq!(got.face_count(), 2, "{height}");
+            to(Vec3::new(-1.0, 0.0, -6.0 / height)).unwrap_err();
+        }
+    }
+
+    /// #41326 on a tube trimmed to its half x > 0, whose length is named a hair short of the turn.
+    /// Up to the plane x = -6 it ends at the first crossing, π / 2 and π - acos 0.6 round from
+    /// y = -10, at any height.
+    #[test]
+    fn an_extension_of_a_tall_trimmed_tube_stops_at_the_first_crossing() {
+        let circle = vec![Seg2::Arc { center: Vec2::new(0.0, 0.0), radius: 10.0, start: 0.0, sweep: 2.0 * PI }];
+        for height in [20.0, 400.0, 1000.0, 5000.0] {
+            let tube = crate::extrude_sheet(&Plane::XY, &[circle.clone()], 0.0, height).unwrap();
+            let cut = SplitTool::Plane(Plane::from_normal(Vec3::new(0.0, 0.0, 0.0), Vec3::X).unwrap());
+            let half = crate::trim_keep(&tube, &cut, TrimKeep::Side(Vec3::new(10.0, 0.0, 0.5 * height))).unwrap();
+            let tool = SplitTool::Plane(Plane::from_normal(Vec3::new(-6.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0)).unwrap());
+            let at = [Vec3::new(0.0, 10.0, 0.5 * height)];
+            let got = extend_surface(&half, &at, &with(ExtendMode::Natural, ExtendLimit::UpTo(&tool), true)).unwrap();
+            let want = 10.0 * height * (FRAC_PI_2 + PI - 0.6f64.det_acos());
+            assert!(rel(area(&got), want) < 1e-6, "{height}: {} vs {want}", area(&got));
         }
     }
 
