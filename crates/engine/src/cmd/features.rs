@@ -9841,7 +9841,12 @@ pub(super) fn faces_body(s: &Session, p: &Value, faces: &[Vec3]) -> super::face:
 /// [`add_feature`] for a feature on picked faces: its result warns when a pick was shared by
 /// bodies touching flush ([`super::face::FacesBody::warn`]), and a refusal that lost the face
 /// because of that says so ([`super::face::FacesBody::explain`]).
+///
+/// A pick where two faces of the body lie on each other takes the face named; given as a point alone it
+/// is refused ([`super::face::faces_meant`]).
 pub(super) fn add_face_feature(picked: &super::face::FacesBody, s: &mut Session, p: &Value, kind: FeatureKind) -> Result<Value> {
+    let refs = p.get("faces").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let _meant = solidcraft_kernel::meant_faces_scope(super::face::faces_meant(s, &kind, refs)?);
     match add_feature(s, p, kind) {
         Ok(out) => Ok(picked.warn(out)),
         Err(e) => Err(picked.explain(s, e)),
@@ -11157,7 +11162,9 @@ fn transform_face(s: &mut Session, p: &Value) -> Result<Value> {
     let _local = crate::frames::local_geometry();
     let face = FacePick(super::face::face_ref(s, pick, Some(&owner.name), cmd)?);
     let body = BodyName(owner.definition_name().to_owned());
-    add_feature_local(s, p, FeatureKind::TransformFace { face, body, translate, rotate_axis, origin, angle })
+    let kind = FeatureKind::TransformFace { face, body, translate, rotate_axis, origin, angle };
+    let _meant = solidcraft_kernel::meant_faces_scope(super::face::faces_meant(s, &kind, std::slice::from_ref(pick))?);
+    add_feature_local(s, p, kind)
 }
 
 #[cfg(test)]
