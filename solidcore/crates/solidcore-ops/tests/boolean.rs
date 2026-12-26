@@ -5646,6 +5646,7 @@ fn a_dip_in_a_drawn_side_through_a_flat_face_is_cut_however_shallow() {
         ];
         let up = [0.0, 0.0, 1.0];
         let plate = extrude(&outline, up, 1.0, 0.0, DraftCorner::Curvature, true).unwrap();
+        #[allow(clippy::disallowed_methods)] // (the expected value, worked out by hand)
         let hair = 4.0 / 3.0 * s * 10.0 * (s / (clear + s)).sqrt();
         let whole = volume(&plate);
         for (op, want) in [
