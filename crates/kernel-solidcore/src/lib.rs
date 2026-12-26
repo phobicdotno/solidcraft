@@ -382,6 +382,7 @@ pub use body::straight_direction;
 pub use body::transformed_plan;
 pub use body::{CurvedFaces, FaceModes, PlanarFaces};
 pub use body::{KernelFormMask, KernelForms, LetGoForm, WeakBodyIdentity};
+pub use body::{MeantFaces, meant_faces_scope};
 pub use boundary::Boundary;
 pub use boundary::boundary_patch;
 pub use boundary_network::BoundaryCurve;

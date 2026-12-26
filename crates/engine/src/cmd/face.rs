@@ -319,6 +319,84 @@ impl FacesBody {
     }
 }
 
+/// Which way the faces picked by `refs` for `kind` look, where faces of its body lie on each other at the
+/// pick ([`solidcraft_kernel::meant_faces_scope`], #41255): where two solids of one body touch, both have
+/// a face at a point in the wall between them. A face given by name is that one, and a pick an edited
+/// feature already has is the face it was saved with. A point alone does not say which is meant: for a
+/// feature that changes the faces picked it is refused, with both faces' names.
+pub(super) fn faces_meant(s: &Session, kind: &solidcraft_doc::FeatureKind, refs: &[Value]) -> Result<Vec<(Vec3, Vec3)>> {
+    if refs.len() != kind.face_points().len() {
+        return Ok(Vec::new());
+    }
+    let named: Vec<Option<&str>> =
+        refs.iter().map(|given| if let Ok(FaceRefForm::Name(name)) = face_ref_form(given) { Some(name) } else { None }).collect();
+    let (st, saved) = match s.redefining {
+        Some(id) => (s.model.state_before(id), s.doc.feature(id)),
+        None => (s.model.state(), None),
+    };
+    faces_meant_in(&st, kind, saved, &named)
+}
+
+/// [`faces_meant`] on the bodies of `st`, for picks given by the names `named` (a point where `None`, or
+/// where it is shorter) to a feature that was `saved` before.
+pub(super) fn faces_meant_in(
+    st: &solidcraft_doc::ModelState,
+    kind: &solidcraft_doc::FeatureKind,
+    saved: Option<&solidcraft_doc::Feature>,
+    named: &[Option<&str>],
+) -> Result<Vec<(Vec3, Vec3)>> {
+    use solidcraft_doc::FeatureKind;
+    let points = kind.face_points();
+    let own = |b: &&solidcraft_doc::ModelBody| !b.body.is_mesh();
+    let body = match kind.face_body() {
+        Some(name) => st.body(name).filter(own),
+        None => {
+            let mut bodies = st.bodies.iter().filter(own);
+            bodies.next().filter(|_| bodies.next().is_none())
+        }
+    };
+    let Some(body) = body else { return Ok(Vec::new()) };
+    let there = body.body.faces_on_each_other(&points).unwrap_or_default();
+    if there.iter().all(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
+    let was = saved.map(|f| f.kind.face_points()).unwrap_or_default();
+    let changes_faces = matches!(
+        kind,
+        FeatureKind::OffsetFace { .. }
+            | FeatureKind::TransformFace { .. }
+            | FeatureKind::Shell { .. }
+            | FeatureKind::Draft { .. }
+            | FeatureKind::DeleteFace { .. }
+            | FeatureKind::ReplaceFace { .. }
+    );
+    let mut meant: Vec<(Vec3, Vec3)> = Vec::new();
+    for (k, (p, there)) in points.iter().zip(&there).enumerate().filter(|(_, (_, there))| !there.is_empty()) {
+        let kept = || was.iter().position(|q| q == p).and_then(|k| saved?.face_names.get(k)).map(String::as_str).filter(|n| !n.is_empty());
+        let name = named.get(k).copied().flatten().or_else(kept);
+        if let Some(looks) = name.and_then(|name| solidcraft_doc::naming::one_of_faces(body, there, name, *p)) {
+            // (one point stands for one face: each face of such a pair needs a feature of its own)
+            if meant.iter().any(|(q, other)| q == p && looks != *other) {
+                return Err(crate::EngineError::Other(format!(
+                    "two of the picked faces of `{}` lie on each other: change them one after the other, each with a feature of its own",
+                    body.name
+                )));
+            }
+            meant.push((*p, looks));
+        } else if changes_faces {
+            let names = solidcraft_doc::naming::face_names(body);
+            let both: Vec<String> = there.iter().filter_map(|(f, _)| names.get(*f)).map(|n| format!("`{n}`")).collect();
+            let at = [p.x, p.y, p.z].map(short_number).join(", ");
+            return Err(crate::EngineError::Other(format!(
+                "faces of `{}` lie on each other at [{at}], where parts of it touch: {}. Give the name of the one you mean instead of the point, or a point on it that no other face covers",
+                body.name,
+                and_list(&both)
+            )));
+        }
+    }
+    Ok(meant)
+}
+
 /// A coordinate for a message: at most three decimals, without trailing zeros.
 fn short_number(v: f64) -> String {
     let s = format!("{v:.3}");
