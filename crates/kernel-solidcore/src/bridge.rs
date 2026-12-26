@@ -829,7 +829,7 @@ pub fn bridge(a: &[Frame], b: &[Frame], orders: [Continuity; 2], crown: [f64; 2]
 }
 
 /// [`bridge`], `closed` between two closed chains: each side's last station is its first
-/// again, and the face runs on across that seam without a crease.
+/// again, and the face runs on across that seam without a crease, as one tube.
 fn bridge_round(a: &[Frame], b: &[Frame], orders: [Continuity; 2], crown: [f64; 2], closed: bool) -> Result<Body> {
     let (Some(&crown_a), Some(&crown_b)) = (crown.first(), crown.get(1)) else { return Err(KernelError::Failed("bridge: crown".into())) };
     if a.len() != b.len() || a.len() < 2 || a.len() > 4097 {
@@ -897,7 +897,7 @@ fn bridge_round(a: &[Frame], b: &[Frame], orders: [Continuity; 2], crown: [f64; 
     knots_v.extend(std::iter::repeat_n(1.0, n + 1));
     let points: Vec<HPoint> = ctrl.iter().map(|p| HPoint::weighted(*p, 1.0)).collect();
     let nurbs = NurbsSurface::from_homogeneous([degree, n], [knots_u, knots_v], points).map_err(|e| KernelError::Failed(format!("bridge: {e}")))?;
-    crate::surfaces::tensor_sheet(&nurbs)
+    if closed { crate::surfaces::tensor_tube(&nurbs) } else { crate::surfaces::tensor_sheet(&nurbs) }
 }
 
 /// The one face of a bridge body: its surface and its parameter box.

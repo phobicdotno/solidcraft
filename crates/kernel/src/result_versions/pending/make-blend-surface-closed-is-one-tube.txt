@@ -1,0 +1,1 @@
+make: a surface blend that runs all the way round between two closed rims is a tube with one seam, not a sheet with two edges in one place (#41233)

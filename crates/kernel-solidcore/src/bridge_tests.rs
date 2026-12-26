@@ -541,6 +541,75 @@ fn coaxial_blend(gap: f64, turn: f64, orders: [Continuity; 2]) -> (usize, f64) {
     (made.face_count(), made.volume_at(1e-6).unwrap())
 }
 
+/// The volume of a wall `t` thick on the outer side (the inner one for a negative `t`) of the blend that
+/// leaves a rim of radius `r0` straight up and arrives straight up at one of radius `r1`, `high` above it. The
+/// blend's section is the cubic that leaves each rim at a third of the chord a unit, so its handles
+/// are a ninth of the chord long. Pi times the integral of r^2 dz round the wall's section: along the
+/// blend, across, and back along the line `t` off it.
+fn wall_on_a_tangent_blend(r0: f64, r1: f64, high: f64, t: f64) -> f64 {
+    let handle = (r1 - r0).det_hypot(high) / 9.0;
+    let (r, z) = ([r0, r0, r1, r1], [0.0, handle, high - handle, high]);
+    let steps = 200_000_u32;
+    let cubic = |c: [f64; 4], v: f64| {
+        let w = 1.0 - v;
+        let at = w * w * w * c[0] + 3.0 * w * w * v * c[1] + 3.0 * w * v * v * c[2] + v * v * v * c[3];
+        let slope = 3.0 * (w * w * (c[1] - c[0]) + 2.0 * w * v * (c[2] - c[1]) + v * v * (c[3] - c[2]));
+        (at, slope)
+    };
+    let station = |i: u32| {
+        let v = f64::from(i) / f64::from(steps);
+        let ((at, dr), (up, dz)) = (cubic(r, v), cubic(z, v));
+        let size = dr.det_hypot(dz);
+        ([at, up], [at + t * dz / size, up - t * dr / size])
+    };
+    let ring = |a: [f64; 2], b: [f64; 2]| std::f64::consts::PI / 3.0 * (a[0] * a[0] + a[0] * b[0] + b[0] * b[0]) * (b[1] - a[1]);
+    let mut volume = 0.0;
+    let mut last = station(0);
+    for i in 1..=steps {
+        let here = station(i);
+        volume += ring(last.1, here.1) - ring(last.0, here.0);
+        last = here;
+    }
+    let (first, end) = (station(0), last);
+    volume += ring(end.1, end.0) + ring(first.0, first.1);
+    volume.abs()
+}
+
+/// tangency-labs/solidcraft#41233: a blend between two closed rims is a tube of one face, one seam and two
+/// vertices, as an extruded circle's is, so Thicken builds its wall: outwards, inwards and half each way,
+/// straight and widening, by [`wall_on_a_tangent_blend`]. Two edges lay in the seam's place, and
+/// Thicken failed on them at every thickness ("only a wire, lamina or manifold edge can be deleted").
+#[test]
+fn a_blend_between_closed_rims_is_one_tube_and_thickens() {
+    let tube = |z0: f64, radius: f64, open_at: f64| {
+        let c = cylinder(Vec3::new(0.0, 0.0, z0), Vec3::Z, radius, 20.0).unwrap();
+        crate::surfaces::unstitch(&c, &[Vec3::new(0.0, 0.0, open_at)]).unwrap().1.unwrap()
+    };
+    for (r0, r1) in [(20.0, 20.0), (15.0, 22.0), (22.0, 15.0)] {
+        let (low, high) = (tube(0.0, r0, 20.0), tube(40.0, r1, 40.0));
+        let rims = [[Vec3::new(-r0, 0.0, 20.0)], [Vec3::new(-r1, 0.0, 40.0)]];
+        let made = blend_between(&low, &rims[0], &high, &rims[1], [Continuity::G1; 2], [0.0; 2], None, None, 41, false).unwrap().0;
+        assert_eq!((made.face_count(), made.edge_count(), made.vertex_count()), (1, 3, 2), "{r0} to {r1}");
+        assert!(crate::validity(&made).ok(), "{r0} to {r1}");
+        for t in [0.1, 1.0, -1.0] {
+            let wall = crate::thicken(&made, t, false).unwrap_or_else(|e| panic!("{r0} to {r1}, {t} thick: {e}"));
+            // (the blend's circles are cubics through 40 stations, within 2e-5 of the rims)
+            let (volume, out, inside) =
+                (wall.volume_at(1e-6).unwrap(), wall_on_a_tangent_blend(r0, r1, 20.0, t), wall_on_a_tangent_blend(r0, r1, 20.0, -t));
+            let gap = (volume - out).abs().min((volume - inside).abs());
+            assert!(gap < 1e-5 * out, "{r0} to {r1}, {t} thick: {volume} against {out} or {inside}");
+            assert_eq!(wall.face_count(), 4, "{r0} to {r1}, {t} thick");
+        }
+        // both sides of a sheet, one at a time: the walls out and in
+        let [out, inside] = [1.0, -1.0].map(|t| crate::thicken(&made, t, false).unwrap().volume_at(1e-6).unwrap());
+        let want = wall_on_a_tangent_blend(r0, r1, 20.0, 1.0) + wall_on_a_tangent_blend(r0, r1, 20.0, -1.0);
+        assert!((out + inside - want).abs() < 1e-5 * want, "{r0} to {r1}: {out} and {inside} against {want}");
+        let both = crate::thicken(&made, 1.0, true).unwrap().volume_at(1e-6).unwrap();
+        let want = wall_on_a_tangent_blend(r0, r1, 20.0, 0.5) + wall_on_a_tangent_blend(r0, r1, 20.0, -0.5);
+        assert!((both - want).abs() < 1e-5 * want, "{r0} to {r1}, half each way: {both} against {want}");
+    }
+}
+
 /// Rims whose vertices stand at one angle pair vertex to vertex at any size: the second rim's
 /// stations start on its vertex itself, not a rounding error to one side of it (#38505).
 #[test]
