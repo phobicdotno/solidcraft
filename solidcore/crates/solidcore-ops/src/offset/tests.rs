@@ -25389,6 +25389,7 @@ fn a_moved_face_names_the_one_radius_it_has() {
 /// moves in: it builds on, by the closed form, until its wide end has come in to the sleeve at
 /// `15 / sqrt 2` = 10.6066, which the refusal names. No limit of 7.07 is given anywhere.
 #[test]
+#[allow(clippy::disallowed_methods)] // closed-form oracle, not ops geometry
 fn a_cone_moves_past_the_radius_a_neighbour_cuts_off() {
     all_fixes();
     let turned = |points: &[[f64; 2]]| {
