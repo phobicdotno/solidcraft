@@ -8282,6 +8282,30 @@ fn a_short_pin_moved_far_up_keeps_its_seam_in_one_piece() {
     }
 }
 
+/// The same pin's top moved up and then on, or back down: past ten times its height every second
+/// move was refused, as the seam was in two pieces.
+#[test]
+fn a_short_pin_moved_far_up_moves_again() {
+    all_fixes();
+    for up in [9.5, 10.5, 40.0] {
+        for then in [-up, -5.0, 5.0] {
+            let b = make_cylinder([0.0; 3], 8.0, 1.0).unwrap();
+            let mut top = 1.0;
+            for d in [up, then] {
+                let o = order(&b);
+                let face = through(&b, &o, [3.0, 2.0, top]);
+                let (still, z) = ([0.0; 3], [0.0, 0.0, 1.0]);
+                let moved = transform_face(&b, &o, face, [0.0, 0.0, d], still, z, 0.0);
+                assert!(moved.unwrap(), "{up}, then {then}");
+                top += d;
+                let (got, want) = (volume(&b), PI * 64.0 * top);
+                assert!(rel(got, want) < 1e-9, "{up}, then {then}: {got} vs {want}");
+                assert_eq!(b.counts().unwrap(), [3, 3, 2], "{up}, then {then}");
+            }
+        }
+    }
+}
+
 /// solidcraft#39008, along a seam: the round groove in the top of a turned ring (radii 17 and
 /// 33, the groove's radius 10 about a circle of radius 25) cut deeper by a move past the height
 /// of its ends below its centre. The groove's seam, carried on far enough to reach the sides,
