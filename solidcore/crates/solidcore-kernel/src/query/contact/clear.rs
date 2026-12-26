@@ -25,7 +25,7 @@
 //!
 //! Deviations: none (no upstream counterpart). No recursion: the pairs wait on a stack.
 
-use super::{boxes_apart, pair_lower, piece_on_face, point_in, Prepared};
+use super::{boxes_apart, pair_lower, piece_on_face, point_in, Containment, Prepared, Projection};
 use crate::geom::tol::zone_tol3d;
 use crate::kernel::Kernel;
 use crate::math::Point3;
@@ -311,8 +311,18 @@ pub(crate) fn proved_clear(
     if a.single && b.single && neither_holds_the_other {
         return Ok(true);
     }
-    Ok(
-        point_in(k, &mut a.brep, &a.prepared, &b.brep)? == Some(false)
-            && point_in(k, &mut b.brep, &b.prepared, &a.brep)? == Some(false),
-    )
+    let outside = |inner: Containment| matches!(inner, Containment::Outside);
+    Ok(outside(point_in(
+        k,
+        &mut a.brep,
+        &a.prepared,
+        &b.brep,
+        Projection::AtTrim,
+    )?) && outside(point_in(
+        k,
+        &mut b.brep,
+        &b.prepared,
+        &a.brep,
+        Projection::AtTrim,
+    )?))
 }
