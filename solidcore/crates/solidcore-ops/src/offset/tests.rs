@@ -26326,7 +26326,7 @@ fn a_part_turns_spline_top_moves_as_its_share_of_the_full_turn() {
     // the part itself, 2 pi times the integral of r z under the spline, and its top's area, 2 pi times
     // that of r along it, both by quadrature
     const UNMOVED: f64 = 106_421.899_939;
-    const TOP: f64 = 4972.075_6;
+    const TOP: f64 = 4_972.075_6;
     let spline = || crate::sweep::Curve::Nurbs {
         degree: 3,
         points: [
@@ -26366,6 +26366,8 @@ fn a_part_turns_spline_top_moves_as_its_share_of_the_full_turn() {
 /// which a neighbour can cut off first.
 #[test]
 fn a_moved_face_names_the_one_radius_it_has() {
+    // each body, which face of it, the way it moves and the radius, if it is to name one
+    type Case<'a> = (&'a str, Body, fn(&Extent3d) -> bool, f64, Option<f64>);
     all_fixes();
     let subtract = |a: Body, b: Body| {
         let made = crate::boolean::boolean(a, b, crate::BooleanOp::Subtract);
@@ -26385,8 +26387,6 @@ fn a_moved_face_names_the_one_radius_it_has() {
             .to_vec(),
         knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
     };
-    // each body, which face of it, the way it moves and the radius, if it is to name one
-    type Case<'a> = (&'a str, Body, fn(&Extent3d) -> bool, f64, Option<f64>);
     let round: fn(&Extent3d) -> bool = |x| x.max().z - x.min().z > 1.0;
     let hole: fn(&Extent3d) -> bool =
         |x| (x.max().x - x.min().x - 6.0).abs() < 1e-3 && x.max().z - x.min().z > 1.0;
@@ -26396,7 +26396,7 @@ fn a_moved_face_names_the_one_radius_it_has() {
         |x| (x.min().z - 6.0).abs() < 1e-3 && x.max().x - x.min().x < 9.0;
     let pin = || make_cylinder([0.0; 3], 4.0, 10.0).unwrap();
     let cone = || crate::make_cone([0.0; 3], 20.0, 5.0, 15.0).unwrap();
-    let cases: [Case; 11] = [
+    let cases: Vec<Case> = vec![
         ("cylinder", pin(), round, -1.0, Some(4.0)),
         ("cylinder", pin(), round, 1.0, None),
         ("hole", subtract(block(), drill), hole, 1.0, Some(3.0)),
