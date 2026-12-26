@@ -88,18 +88,20 @@ fn a_blend_runs_on_from_a_blend_all_the_way_round() {
 }
 
 /// `blend-surface-closed-0.73.0.sc`, saved by SolidCraft 0.73.0 (`solidcraft-cli run --save`), with the
-/// blend's seam as two edges: the widening blend, a wall half a millimetre each way on it (2467.858 mm3,
-/// which that version could build), and the blend then stitched to both tubes ("Q", 7117.415 mm2).
-/// Opened and rebuilt with the seam as one edge, both come to the same sizes.
+/// blend's seam as two edges: the widening blend, a pipe of radius 1 along each of its rims (picked on the
+/// blend: `pi 2 pi R`), and a wall half a millimetre each way on it (2467.858 mm3), which that version could
+/// build. Opened and rebuilt with the seam as one edge, both rims are found again and all come to
+/// the same sizes.
 #[test]
-fn a_closed_blend_saved_by_0_73_0_keeps_its_wall_and_its_stitched_tubes() {
+fn a_closed_blend_saved_by_0_73_0_keeps_its_wall_and_its_picked_rims() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/blend-surface-closed-0.73.0.sc");
     let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
     run(&mut s, "doc.open", json!({"path": path}));
     let sizes = |s: &mut Session, when: &str| {
-        let ([_, wall], [stitched, _]) = (measured(s, "W"), measured(s, "Q"));
-        assert!((wall - 2467.858).abs() < 1e-2, "{when}: the wall is {wall}");
-        assert!((stitched - 7117.415).abs() < 1e-2, "{when}: the stitched surface is {stitched}");
+        for (name, want) in [("TOP", 2.0 * PI * PI * 22.0), ("LOW", 2.0 * PI * PI * 15.0), ("W", 2467.858)] {
+            let [_, volume] = measured(s, name);
+            assert!((volume - want).abs() < 1e-2, "{when}: {name} is {volume}, not {want}");
+        }
     };
     sizes(&mut s, "as saved");
     let said = s.settle_recheck(true).join(" ");
