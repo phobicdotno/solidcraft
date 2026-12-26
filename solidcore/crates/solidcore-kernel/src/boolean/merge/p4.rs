@@ -77,9 +77,7 @@ use crate::math::det;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use super::p1::{self, MergeOptions};
-use crate::boolean::wall_strips::{
-    is_cylinder_wall, outside_sliver, outward_plane, strip_witness,
-};
+use crate::boolean::wall_strips::{is_cylinder_wall, outside_sliver, outward_plane, strip_witness};
 use crate::error::boolean::{BooleanFailure, BooleanStage};
 use crate::error::{Failure, Result, SolidError};
 use crate::geom::a_object::BooleanOperation;
