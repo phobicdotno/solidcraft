@@ -484,7 +484,7 @@ fn unhooked(first: &Seg2, next: &Seg2) -> Option<Seg2> {
 /// over each other: `tol` along x and along y, for a chart whose axes have units of their own (a
 /// roll's, in mm along it and radians round it). What is left of the two runs from the first one's
 /// start to the second one's end, and is looked at again with the segment before it. Where nothing
-/// is left, the line or cubic before is moved to that end; after an arc or a Bézier curve an
+/// is left, the line or cubic before is moved to that end; after any other curve an
 /// opening within `tol` stays. `closed`: the last segment meets the first, and the two are looked
 /// at as well. Arcs and curves that double back are kept as they are. An outline that is all run
 /// out and back gives no segments.
