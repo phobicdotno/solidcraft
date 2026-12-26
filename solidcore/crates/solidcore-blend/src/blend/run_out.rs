@@ -3298,18 +3298,56 @@ pub fn plan_chamfer_cut(
     Ok(Some(plans))
 }
 
+/// What of the part a chamfer of two sizes would take besides its edge's corner
+/// ([`plan_sized_chamfer_cut`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InItsWay {
+    /// Nothing: it ends on the edge's two faces.
+    Nothing,
+    /// A face as long as the edge, whole or in part, and the edge between: a distance is wider than
+    /// the face it is measured on, which runs into the next one at an outside corner
+    /// (solidcraft#41301).
+    WholeFaces,
+    /// Anything else: a hole, a pin, a step, a wall that goes on past the edge's end.
+    Other,
+}
+
 /// A chamfer of two sizes on one edge as the half-space it cuts off ([`plan_sized_chamfer_cut`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SizedChamferCut {
     /// The cut.
     pub run: RunOut,
-    /// Points of the chamfer's face, across it at the edge's middle.
-    pub on_chamfer: [Point3; 3],
-    /// The surfaces of the edge's two faces.
-    walls: [Implicit; 2],
+    /// The chamfer's two ends at the edge's middle, and from the middle to the edge's end.
+    across: [Point3; 2],
+    half: Vec3,
+    /// The surfaces of the edge's two faces, and of those beyond them that the cut reaches
+    /// ([`InItsWay::WholeFaces`]).
+    walls: Vec<Implicit>,
+    /// What else it would take. Only a cut with [`InItsWay::Nothing`] or [`InItsWay::WholeFaces`]
+    /// may be made; any other only says where the chamfer lies.
+    pub in_its_way: InItsWay,
     /// Whether the executives have offsets for this chamfer
     /// ([`crate::blend::chamfer_section::offsets`]); where not, they build another size.
     pub held: bool,
+}
+
+/// Where along its edge a chamfer's face is read, from the middle: at the middle first, then ever
+/// nearer the edge's ends.
+const ALONG: [f64; 7] = [0.0, -0.5, 0.5, -0.875, 0.875, -0.97, 0.97];
+
+/// Where across it a chamfer's face is read, as parts of the way from one end to the other.
+const ACROSS: [f64; 5] = [0.5, 0.25, 0.75, 0.05, 0.95];
+
+impl SizedChamferCut {
+    /// Points of the chamfer's face, across it at places all along the edge.
+    pub fn on_chamfer(&self) -> impl Iterator<Item = Point3> + '_ {
+        let [p, q] = self.across;
+        ALONG.into_iter().flat_map(move |along| {
+            ACROSS
+                .into_iter()
+                .map(move |part| p + (q - p) * part + self.half * along)
+        })
+    }
 }
 
 /// The plane, cylinder or other analytic surface `f` is on, where its surface is of that kind.
@@ -3322,6 +3360,7 @@ fn implicit_on(b: &Brep, f: FaceId) -> Result<Option<Implicit>> {
 impl SizedChamferCut {
     /// Whether face `f` of `b` lies on the surface of one of the edge's two faces: that face, or
     /// one it goes on into where the wall is split along the edge's direction (a cylinder's seam).
+    /// Or on that of a face beyond them that the cut reaches ([`InItsWay::WholeFaces`]).
     ///
     /// # Errors
     /// The kernel's error from the topology walk.
@@ -3360,7 +3399,7 @@ impl SizedChamferCut {
             }
             _ => false,
         };
-        Ok(self.walls.into_iter().any(same))
+        Ok(self.walls.iter().copied().any(same))
     }
 }
 
@@ -3393,6 +3432,10 @@ pub fn beside_a_round_face(b: &Brep, edge: EdgeId) -> Result<bool> {
 /// on: the application takes the one piece that holds [`RunOut::inside`], and only where it is
 /// bounded by the two faces, the chamfer and the edge's two ends, so nothing else of the part is
 /// cut with it.
+///
+/// A distance wider than its face has its end where the face's circle or line would be if it went
+/// on (solidcraft#41301), as between flat faces: the cut then takes the face whole and goes on into
+/// the next, and its piece may be bounded by those faces too ([`InItsWay`]).
 ///
 /// # Errors
 /// The kernel's errors from the topology walks, the section and the bounding box.
@@ -3464,7 +3507,7 @@ pub fn plan_sized_chamfer_cut(
     let (Some(f), Some(g)) = (implicit_on(b, f)?, implicit_on(b, g)?) else {
         return Ok(None);
     };
-    let walls = [f, g];
+    let walls = vec![f, g];
     let [x, other] = section.into;
     let across = other - x * other.dot(x);
     let wide = across.length();
@@ -3525,10 +3568,12 @@ pub fn plan_sized_chamfer_cut(
         about: None,
         side: None,
     };
-    let sized = SizedChamferCut {
+    let mut sized = SizedChamferCut {
         run,
-        on_chamfer: [on(0.25), on(0.5), on(0.75)],
+        across: [on(0.0), on(1.0)],
+        half: (end - start) * 0.5,
         walls,
+        in_its_way: InItsWay::Nothing,
         held: cut.held,
     };
     let near = (chord * 1e-6).max(tolerance);
@@ -3546,7 +3591,106 @@ pub fn plan_sized_chamfer_cut(
         },
         near,
     };
-    Ok((!in_the_way(k, b, edge, &sized, &place)?).then_some(sized))
+    if in_the_way(k, b, edge, &sized, &place)? {
+        let whole = whole_faces_beyond(k, b, edge, &sized, &place)?;
+        sized.in_its_way = InItsWay::Other;
+        if !whole.is_empty() {
+            sized.walls.extend(whole);
+            if !in_the_way(k, b, edge, &sized, &place)? {
+                sized.in_its_way = InItsWay::WholeFaces;
+            }
+        }
+    }
+    Ok(Some(sized))
+}
+
+/// The surfaces of the faces past the edge's two that what `cut` takes off `edge` runs into over
+/// the edge's whole length: from either face on, across each straight outside edge along `edge`
+/// that the cut takes and that ends on the faces `edge` ends on, onto a flat or a cylinder that
+/// runs along `edge` too.
+///
+/// # Errors
+/// The kernel's errors from the topology walks and the curves; a cancel.
+fn whole_faces_beyond<W: Fn(Point3) -> Option<f64>>(
+    k: &Kernel,
+    b: &mut Brep,
+    edge: EdgeId,
+    cut: &SizedChamferCut,
+    place: &AtEdge<W>,
+) -> Result<Vec<Implicit>> {
+    let faces_at = |b: &Brep, v: VertexId| -> Result<Vec<FaceId>> {
+        let mut found = Vec::new();
+        for e in vertex::edges(b, v, None)? {
+            found.extend(edge::faces(b, e, None)?);
+        }
+        Ok(found)
+    };
+    let [(s, _), (t, _)] = place.ends;
+    let mut ends = [faces_at(b, s)?, faces_at(b, t)?];
+    let mut reached: Vec<FaceId> = place.sides.iter().map(|(f, _)| *f).collect();
+    for end in &mut ends {
+        end.retain(|f| !reached.contains(f));
+    }
+    let along = cut.half.unitize()?;
+    let tolerance = cut.run.tolerance;
+    let runs_along = |of: Implicit| match of {
+        Implicit::Plane { normal, .. } => normal.dot(along).abs() <= 1e-9,
+        Implicit::Cone {
+            axis, tan_angle, ..
+        } => tan_angle == 0.0 && axis.cross(along).length() <= 1e-9,
+        _ => false,
+    };
+    let mut beyond = Vec::new();
+    let mut next = 0;
+    while let Some(&from) = reached.get(next) {
+        next += 1;
+        for e in face_edges(b, from)? {
+            k.check_cancelled("plan_sized_chamfer_cut")?;
+            let (Some(v), Some(w)) = (edge::start_vertex(b, e)?, edge::end_vertex(b, e)?) else {
+                continue;
+            };
+            if e == edge || v == w {
+                continue;
+            }
+            let faces = edge::faces(b, e, None)?;
+            let &[f, g] = faces.as_slice() else {
+                continue;
+            };
+            let to = if f == from { g } else { f };
+            if reached.contains(&to) {
+                continue;
+            }
+            let (at, straight) = match edge::curve(b, e)? {
+                Some(c) => {
+                    let at = vertex::point(b, v)?;
+                    let run = vertex::point(b, w)? - at;
+                    let level = run.cross(along).length() <= tolerance;
+                    (at, level && straight_along(c, at, along, tolerance)?)
+                }
+                None => continue,
+            };
+            // (the same all along: any point of it tells whether the cut takes it)
+            if !straight || (place.taken)(at).is_none() {
+                continue;
+            }
+            let (at_v, at_w) = (faces_at(b, v)?, faces_at(b, w)?);
+            let on = |found: &[FaceId], end: &[FaceId]| found.iter().any(|f| end.contains(f));
+            let [first, last] = &ends;
+            let whole =
+                (on(&at_v, first) && on(&at_w, last)) || (on(&at_v, last) && on(&at_w, first));
+            let Some(surface) = implicit_on(b, to)?.filter(|&s| runs_along(s)) else {
+                continue;
+            };
+            if whole && cut.on_a_wall(b, to)? {
+                // (a wall split along the edge's direction, or its other side past a flat)
+                reached.push(to);
+            } else if whole && !is_concave_edge(k, b, e)? {
+                reached.push(to);
+                beyond.push(surface);
+            }
+        }
+    }
+    Ok(beyond)
 }
 
 /// Where a chamfer takes material off an edge ([`in_the_way`]).

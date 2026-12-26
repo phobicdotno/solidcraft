@@ -211,3 +211,114 @@ fn a_chamfer_that_ends_at_a_cross_hole_is_built_past_where_the_hole_breaks_out()
         |low: bool| (0..body.vertex_count()).filter_map(|v| body.vertex_point(v)).any(|v| (v.x - x).det_hypot(v.y - y) < 1e-4 && (v.z < 3.6) == low);
     assert!(!upright(true) && upright(false), "the edge under the hole is gone, the one over it stays");
 }
+
+/// A shaft of radius `r` and length `l` between two flats, `h` over its middle and `k` under it.
+fn between_two_flats([r, h, k, l]: [f64; 4]) -> Session {
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"base": [0, 0, 0], "axis": [0, 0, 1], "radius": r, "height": l, "operation": "new", "body_name": "A"}));
+    run(&mut s, "solid.box", json!({"corner": [-50, h, -1], "length": 100, "width": 50, "height": l + 2.0, "operation": "cut", "targets": ["A"]}));
+    run(
+        &mut s,
+        "solid.box",
+        json!({"corner": [-50, -k - 50.0, -1], "length": 100, "width": 50, "height": l + 2.0, "operation": "cut", "targets": ["A"]}),
+    );
+    s
+}
+
+/// What a chamfer at the upper flat's edge takes off that shaft, `first` along the flat and `second`
+/// from the edge to a point on the shaft's circle. Where that point is on the round strip, it is the
+/// triangle between the edge and the chamfer's ends, and the bulge past the line from the edge to the
+/// end on the strip. Where it is past the strip, below the lower flat, the chamfer takes the strip
+/// whole: the corners are the edge, the strip's other edge, the point where the chamfer's line meets
+/// the lower flat, and its end on the upper one, and the bulge is the strip's own.
+fn taken_between_flats([r, h, k, l]: [f64; 4], first: f64, second: f64) -> f64 {
+    let edge = ((r * r - h * h).sqrt(), h);
+    let below = ((r * r - k * k).sqrt(), -k);
+    let on_flat = (edge.0 - first, h);
+    let turned = (h / r).det_asin() - 2.0 * (second / (2.0 * r)).det_asin();
+    let on_circle = (r * turned.det_cos(), r * turned.det_sin());
+    let (corners, bulge) = if on_circle.1 >= -k {
+        (vec![edge, on_circle, on_flat], second)
+    } else {
+        let part = (h + k) / (h - on_circle.1);
+        let meets = (on_flat.0 + part * (on_circle.0 - on_flat.0), -k);
+        (vec![edge, below, meets, on_flat], (edge.0 - below.0).det_hypot(h + k))
+    };
+    let twice: f64 = (0..corners.len())
+        .map(|i| {
+            let (p, q) = (corners[i], corners[(i + 1) % corners.len()]);
+            p.0 * q.1 - q.0 * p.1
+        })
+        .sum();
+    l * (twice.abs() / 2.0 + sliver(r, bulge))
+}
+
+/// The shaft of #41301, its round strip 8.678 wide.
+const STRIP: [f64; 4] = [14.03, 5.71, 2.92, 24.97];
+
+/// #41301: a second distance wider than the round strip it runs along gives the chamfer that
+/// takes the strip whole and goes on into the next flat, as between flat faces. Main built the ones
+/// past the strip up to nine times too large with no message, but for 3 along the flat, which was
+/// right. On both sides of the strip's width, and on three more shafts.
+#[test]
+fn a_chamfer_wider_than_the_round_strip_beside_its_edge_has_the_size_asked() {
+    for (shaft, first, second) in [
+        (STRIP, 1.779, 8.0),
+        (STRIP, 1.779, 8.67),
+        (STRIP, 1.779, 8.7),
+        (STRIP, 1.779, 9.516),
+        (STRIP, 1.779, 10.0),
+        (STRIP, 0.3, 9.516),
+        (STRIP, 3.0, 9.516),
+        ([16.67, 1.966, 5.266, 14.0], 2.878, 10.35),
+        ([9.729, 2.125, 7.156, 7.18], 0.836, 5.885),
+        ([3.033, 1.538, 0.973, 21.47], 0.53, 2.08),
+    ] {
+        let mut s = between_two_flats(shaft);
+        let before = volume(&mut s);
+        let [r, h, _, l] = shaft;
+        run(&mut s, "solid.chamfer", json!({"edges": [[(r * r - h * h).sqrt(), h, l / 2.0]], "distance": first, "distance2": second}));
+        let (cut, want) = (before - volume(&mut s), taken_between_flats(shaft, first, second));
+        assert!((cut - want).abs() < 1e-4, "{shaft:?}, {first} x {second}: {cut} against {want}");
+    }
+}
+
+/// With a hole in the next flat where the chamfer would run into it, the chamfer wider than the
+/// strip is refused, names a size that fits, and leaves the part alone. Main cut off 1,484.8 mm³.
+#[test]
+fn a_chamfer_wider_than_its_strip_is_refused_where_a_hole_is_in_its_way() {
+    let mut s = between_two_flats(STRIP);
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"base": [11.5, -10, 12.485], "axis": [0, 1, 0], "radius": 1, "height": 9, "operation": "cut", "targets": ["A"]}),
+    );
+    let before = volume(&mut s);
+    let [r, h, _, l] = STRIP;
+    let chamfer = |second: f64| json!({"edges": [[(r * r - h * h).sqrt(), h, l / 2.0]], "distance": 1.779, "distance2": second});
+    let refused = s.execute("solid.chamfer", &chamfer(9.516)).unwrap_err().to_string();
+    assert!(refused.contains("the largest that fits is"), "{refused}");
+    assert!((volume(&mut s) - before).abs() < 1e-9, "the part is as it was");
+    run(&mut s, "solid.chamfer", chamfer(8.0));
+    let (cut, want) = (before - volume(&mut s), taken_between_flats(STRIP, 1.779, 8.0));
+    assert!((cut - want).abs() < 1e-4, "{cut} against {want}");
+}
+
+/// `chamfer-wider-than-its-face-0.73.0.sc`, saved by SolidCraft 0.73.0 (`solidcraft-cli run --save`), is
+/// the shaft of #41301 with its chamfer of 1.779 x 9.516, 1,490.864 mm³ taken off. It opens as saved,
+/// says that it came out differently, and Undo shows the chamfer at the size asked.
+#[test]
+fn a_chamfer_saved_by_0_73_0_far_too_large_opens_as_saved_and_says_so() {
+    let [r, h, k, l] = STRIP;
+    let whole = l * (PI * r * r - sliver(r, 2.0 * (r * r - h * h).sqrt()) - sliver(r, 2.0 * (r * r - k * k).sqrt()));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/chamfer-wider-than-its-face-0.73.0.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    let said = s.settle_recheck(true).join(" ");
+    assert!(said.contains("A came out differently"), "{said}");
+    let saved = whole - volume(&mut s);
+    assert!((saved - 1_490.864).abs() < 1e-3, "{saved}");
+    run(&mut s, "edit.undo", json!({}));
+    let (cut, want) = (whole - volume(&mut s), taken_between_flats(STRIP, 1.779, 9.516));
+    assert!((cut - want).abs() < 1e-4, "{cut} against {want}");
+}
