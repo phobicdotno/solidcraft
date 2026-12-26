@@ -906,25 +906,22 @@ pub(crate) fn point(ctx: &Ctx, g: &GeoRef) -> Result<Vec3> {
             if let Some(v) = edges.as_deref().and_then(|names| named_vertex(ctx.st, *at, names)) {
                 return Ok(v);
             }
-            // Where a seam is whole again, the vertex between its pieces is gone, and no corner is
-            // it: the nearest one is the seam's end (#41165).
-            if let Some(names) = edges.as_deref().filter(|names| divided_a_seam(ctx.st, names))
-                && let Some(name) = names.first()
-            {
-                return Err(DocError::reselect(name));
-            }
+            // Where a seam is whole again, the vertex between its pieces is gone, and the nearest
+            // corner is the seam's end (#41165): only one that stands where the vertex was picked is
+            // taken, as the same place.
+            let gone = edges.as_deref().filter(|names| divided_a_seam(ctx.st, names)).and_then(<[String]>::first);
             let mut best: Option<(f64, Vec3)> = None;
             for b in bodies(ctx.st) {
                 let tol = (b.body.size() * 1e-3).max(1e-3);
                 let Ok(ends) = b.body.edge_ends(tol) else { continue };
                 for v in ends.into_iter().flatten() {
                     let d = v.dist(*at);
-                    if best.is_none_or(|(bd, _)| d < bd) {
+                    if (gone.is_none() || d <= point_tolerance(*at)) && best.is_none_or(|(bd, _)| d < bd) {
                         best = Some((d, v));
                     }
                 }
             }
-            best.map(|(_, v)| v).ok_or_else(|| bad("there is no vertex"))
+            best.map(|(_, v)| v).ok_or_else(|| gone.map_or_else(|| bad("there is no vertex"), DocError::reselect))
         }
         GeoRef::ConstructPoint { feature } => match construct(ctx, *feature)? {
             ConstructGeom::Point(p) => Ok(*p),

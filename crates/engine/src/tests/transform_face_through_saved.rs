@@ -354,7 +354,7 @@ fn a_short_pin_0_73_0_moved_far_up_moves_again() {
 /// saved by their edges' names, `F1:side~1` and `F1:side~2` among them. With the seam in one piece,
 /// the ends are still found and follow the top; the vertex between them is gone and asks for a new
 /// pick. Taken as the nearest corner, it went to z 0, and the top's point did when the top moved to
-/// 41, both without a message.
+/// 41, both without a message. A corner that then stands just where the vertex was picked is taken.
 #[test]
 fn the_ends_of_a_seam_0_73_0_cut_in_two_are_found_and_the_vertex_between_asks_again() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/construct-corners-of-a-seam-in-two-pieces-0.73.0.sc");
@@ -375,6 +375,14 @@ fn the_ends_of_a_seam_0_73_0_cut_in_two_are_found_and_the_vertex_between_asks_ag
         assert_eq!(height(&s, "Between"), None, "{up}");
         let failed: Vec<&str> = s.model.results.iter().filter_map(|r| r.error.as_deref()).collect();
         assert!(matches!(failed[..], [e] if e.contains("`F1:side~1` no longer exists as it was picked; reselect it")), "{up}: {failed:?}");
+    }
+    // a pin 0.5 high, its top up to z 1: the seam ends just where the vertex was, a corner at the place picked
+    run(&mut s, "timeline.edit", json!({"feature": "Cylinder1", "set": {"height": "0.5"}}));
+    run(&mut s, "timeline.edit", json!({"feature": "TransformFace1", "set": {"translate": ["0", "0", "0.5"]}}));
+    assert!(s.model.results.iter().all(|r| r.error.is_none()), "{:?}", s.model.results);
+    for (name, want) in [("Bottom", 0.0), ("Between", 1.0), ("Top", 1.0)] {
+        let z = height(&s, name).unwrap();
+        assert!((z - want).abs() < 1e-9, "{name}: {z}");
     }
 }
 
