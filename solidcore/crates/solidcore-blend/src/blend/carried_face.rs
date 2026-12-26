@@ -749,6 +749,32 @@ fn lid(outline: &Loop2) -> Result<Region2> {
     })
 }
 
+/// The least polygon without a corner that turns back that holds all corners of `outline`, a polygon,
+/// turning to the left.
+fn around(outline: &Loop2) -> Loop2 {
+    let mut points: Vec<Point2> = outline.segs.iter().map(|s| s.point_at(0.0)).collect();
+    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    // from one end to the other, always to the left: below, then back above
+    let side = |points: &mut dyn Iterator<Item = Point2>| {
+        let mut kept: Vec<Point2> = Vec::new();
+        for p in points {
+            while let [.., a, b] = kept.as_slice() {
+                if (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) > 0.0 {
+                    break;
+                }
+                kept.pop();
+            }
+            kept.push(p);
+        }
+        // (the last one starts the other side)
+        kept.pop();
+        kept
+    };
+    let mut corners = side(&mut points.iter().copied());
+    corners.extend(side(&mut points.iter().rev().copied()));
+    polygon_through(&corners)
+}
+
 /// The curvature of `face` across its straight edge through `at`, where it is a cylinder and `normal`
 /// is its outward normal there: positive where its material is inside the cylinder. `None` for any
 /// other surface.
@@ -936,7 +962,12 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
     }
     out.lids = mouths
         .iter()
-        .map(|m| lid(&m.outline))
+        .map(|m| match m.shared {
+            // (the outline of a hole and a boss turns back in between them, and as it is, not wider,
+            // the lid's sides would lie on the hole's own walls)
+            Some(_) => lid(&around(&m.outline)),
+            None => lid(&m.outline),
+        })
         .collect::<Result<_>>()?;
     let covered = mouths.iter().zip(&out.lids);
     out.unsure = covered
@@ -2154,6 +2185,26 @@ mod tests {
         );
         near(contact_beside_a_cylinder(0.0, 0.0, 2.0), 2.0);
         assert_eq!(contact_beside_a_cylinder(0.0, -1.0, 2.0), None);
+    }
+
+    #[test]
+    fn the_polygon_around_an_l_leaves_out_its_inner_corner() {
+        let l = polygon(&[
+            (0.0, 0.0),
+            (4.0, 0.0),
+            (4.0, 1.0),
+            (1.0, 1.0),
+            (1.0, 3.0),
+            (0.0, 3.0),
+        ]);
+        let whole = around(&l);
+        assert_eq!(whole.segs.len(), 5);
+        // the L's box, 12, less the triangle of legs 3 and 2 at its far corner
+        assert_eq!(whole.signed_area().unwrap().value, 9.0);
+        assert_eq!(whole.holds(Point2::new(1.5, 1.5)), Some(true));
+        // and unlike the L itself it is held whole by its wider outline
+        assert_ne!(widened(&whole, 1), whole);
+        assert_eq!(widened(&l, 1), l);
     }
 
     #[test]
