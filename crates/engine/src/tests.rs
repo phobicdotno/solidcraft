@@ -2770,6 +2770,7 @@ mod curvature_mitre_saved;
 mod curvature_radius;
 mod curved_seam_round;
 mod cut_round_press_pull_saved;
+mod cuts_beside_a_short_edge;
 mod delete_face_cone_saved;
 mod dogbone_corner_off_square_saved;
 mod drafted_octagon_shell_saved;

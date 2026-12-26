@@ -584,7 +584,7 @@ impl<O: ClassObject> ProtoTopologyManager<O> {
         let deviation = found_position.deviation;
         let point_tol = self.proto_vertex_tolerance_of_pcs(k, geometry, deviation, pc1, pc2)?;
         let point_tol = zone_tol3d(k, point_tol);
-        let limit = crate::query::face::p2::proto_vertex_capture_distance(self);
+        let limit = self.capture_distance_at(position);
         let region = crossing_region(
             k,
             geometry,
