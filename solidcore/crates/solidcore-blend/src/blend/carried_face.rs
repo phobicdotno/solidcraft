@@ -714,6 +714,9 @@ struct Mouth {
 /// part's holes there and not as a pocket in what stands on the face.
 const BORE_BELOW: f64 = 1e-3;
 
+/// How far down, as a share of a depth at which a section of the part can't be read, it is read instead.
+const NEARER: f64 = 0.9;
+
 /// How far aside, as a share of that depth, a hole's middle may move over the lower half of it and
 /// still run square to the face.
 const BORE_ASIDE: f64 = 0.01;
@@ -998,7 +1001,7 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
         }
         out.lids.push(closing);
     }
-    let section_at = |depth: f64| -> Result<Vec<Region2>> {
+    let section_just_at = |depth: f64| -> Result<Vec<Region2>> {
         let at = c.origin - up * depth;
         let below = Frame {
             origin: [at.x, at.y, at.z],
@@ -1006,6 +1009,15 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
             y_axis: [c.across.x, c.across.y, c.across.z],
         };
         plane_section_regions(k, b, &below, tol)
+    };
+    // A face of the part can lie just there, as the bottom of a boss that reaches so far into the
+    // hole beside it: its section does not close, and is read a little nearer to the face.
+    let section_at = |depth: f64| match section_just_at(depth) {
+        Err(e) if !e.is_cancelled() => {
+            section_just_at(NEARER * depth)
+                .map_err(|again| if again.is_cancelled() { again } else { e })
+        }
+        read => read,
     };
     let holes_at = |depth: f64| -> Result<Vec<Loop2>> {
         let regions = section_at(depth)?;
@@ -1236,7 +1248,7 @@ fn shared_mouth(
     };
     let near = SAME_SIDE * tol;
     let on_foot = |p: &Point2| {
-        let loops = standing.iter().flat_map(|r| r.loops());
+        let loops = standing.iter().flat_map(Region2::loops);
         let mut sides = loops.flat_map(|l| &l.segs);
         sides.any(|s| on_seg(s, *p, near))
     };
@@ -1324,8 +1336,9 @@ fn leaning_circle(
 
 /// The openings over `mouth`, a hole whose mouth what stands beside it covers in part: the holes
 /// just `below` the face in it, which the foot has no part of. `None` unless they are open all the way
-/// up, square to the face, that is where the walls at the mouth are, and where these holes and what
-/// stands just `above` the face in the mouth make up all of it.
+/// up, square to the face, that is where the walls at the mouth are, the foot's too (the section below
+/// a foot that tapers is wider than the foot), and where these holes and what stands just `above` the
+/// face in the mouth make up all of it.
 fn open_beside_a_foot(
     k: &Kernel,
     b: &Brep,
@@ -1335,7 +1348,7 @@ fn open_beside_a_foot(
     tol: f64,
 ) -> Result<Option<Vec<Region2>>> {
     let up = mouth.piece.along.cross(mouth.piece.across);
-    for &(e, _) in &mouth.falls {
+    for &(e, _) in &mouth.rim {
         for wall in edge::faces(b, e, None)? {
             let square = wall == mouth.piece.face
                 || match wall_support(k, b, wall)? {
