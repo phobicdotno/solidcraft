@@ -68,7 +68,8 @@ fn unless_stopped<T>(r: Result<T>) -> Result<Option<T>> {
 ///
 /// # Errors
 /// A face ran through another face of `body`, or a piece of `body` is lost in `moved`
-/// ([`loses_a_piece`]), and the space the face swept cannot be trimmed, or a stop.
+/// ([`loses_a_piece`]) or `moved` is open where `body` is a solid, and the space the face swept
+/// cannot be trimmed, or a stop.
 pub(crate) fn settled(op: &str, body: &Body, faces: &[usize], along: Option<f64>, moved: &Body) -> Result<Option<Body>> {
     let Some(flat) = faces.iter().map(|&f| Some((f, body.planar_face(f)?))).collect::<Option<Vec<(usize, Plane)>>>() else { return Ok(None) };
     // A move of a body of separate pieces or with a hollow can lose the face it moves (#38145): where
@@ -80,7 +81,9 @@ pub(crate) fn settled(op: &str, body: &Body, faces: &[usize], along: Option<f64>
     let swept: Vec<Option<Aabb3>> =
         flat.iter().map(|(f, plane)| swept_box(*f, before.as_deref()?, after.as_deref()?, moved, ways(*f, plane))).collect();
     let space = swept.iter().copied().collect::<Option<Vec<Aabb3>>>().map(|all| all.iter().fold(Aabb3::EMPTY, |space, one| space.union(one)));
-    let lost = several && loses_a_piece(body, faces, space.as_ref(), moved)?;
+    // (where pieces lie on each other the kernel can give a solid back open (#41357): no result either)
+    let opened = moved.is_surface() && !body.is_surface();
+    let lost = opened || several && loses_a_piece(body, faces, space.as_ref(), moved)?;
     let mut met: Vec<BTreeSet<usize>> =
         faces.iter().zip(&swept).map(|(&f, swept)| met_by(body, f, faces, before.as_deref(), swept.as_ref())).collect();
     if !lost && met.iter().all(BTreeSet::is_empty) {
@@ -106,6 +109,11 @@ pub(crate) fn settled(op: &str, body: &Body, faces: &[usize], along: Option<f64>
             Swept::Trimmed(made) => told = Some(*made),
             Swept::Untold => {}
         }
+    }
+    if opened {
+        return Err(KernelError::Invalid(format!(
+            "{op}: the face can't be moved by this amount; another distance may work, or one move in place of several"
+        )));
     }
     if lost {
         return Err(KernelError::Invalid(format!("{op}: a separate piece of the body would be lost; try another distance or angle")));
@@ -248,7 +256,8 @@ fn trimmed(op: &str, body: &Body, flat: &[(usize, Plane)], along: f64, moved: Op
         }
     }
     let how = if along < 0.0 { BoolOp::Cut } else { BoolOp::Union };
-    let mut made: Option<Body> = None;
+    // the body the last space was joined to, where more than one was
+    let (mut made, mut onto): (Option<Body>, Option<Body>) = (None, None);
     for (face, sheet, swept) in &spaces {
         let from = made.as_ref().unwrap_or(body);
         let Some(Some(step)) = unless_stopped(crate::boolean(from, swept, how))? else { return Ok(Swept::Untold) };
@@ -259,16 +268,17 @@ fn trimmed(op: &str, body: &Body, flat: &[(usize, Plane)], along: f64, moved: Op
         };
         let named = crate::delete_face::on_neighbours(from, step, |g| source(body, *face, sheet, swept, g).and_then(now))?;
         let Some(named) = named else { return Ok(Swept::Untold) };
-        made = Some(match &made {
+        let next = match &made {
             None => named,
             Some(prev) => crate::record::after(named, prev, &crate::record::counts(&[body])),
-        });
+        };
+        onto = made.replace(next);
     }
-    let Some(made) = made else { return Ok(Swept::Untold) };
+    let Some(made) = made.filter(|made| !made.is_surface() || body.is_surface()) else { return Ok(Swept::Untold) };
     let Some(volume) = unless_stopped(made.measured_volume())? else { return Ok(Swept::Untold) };
     if let Some((moved, _)) = moved.filter(|&(_, after)| same(volume, after)) {
         let lands = flat.iter().any(|(face, plane)| lands_on_another(body, *face, &plane.offset(along)));
-        if !lands && !less_area(&made, moved)? {
+        if !lands && (!less_area(&made, moved)? || along > 0.0 && spoilt_by_pieces_that_touched(body, &made, onto.as_ref(), &spaces)?) {
             return Ok(Swept::Right);
         }
     }
@@ -409,6 +419,32 @@ fn less_area(made: &Body, moved: &Body) -> Result<bool> {
     };
     let (Some(joined), Some(apart)) = (area(made)?, area(moved)?) else { return Ok(false) };
     Ok(joined < apart * (1.0 - AREA_SHARE))
+}
+
+/// Whether `made`, `body` joined with the swept `spaces` (the last of them onto `onto`, where there
+/// was more than one), fails the check a feature's result has to pass and pieces of `body` lie on
+/// each other already: the boolean joins those too, which nobody asked of the move, and can leave a face
+/// in it that runs along itself (#41357). The kernel's own result is then the move, its pieces apart as
+/// they were. Pieces that only the move brings together are to be joined (#38490), so a joint that
+/// fails there is refused.
+///
+/// # Errors
+/// A stop.
+fn spoilt_by_pieces_that_touched(body: &Body, made: &Body, onto: Option<&Body>, spaces: &[(usize, Body, Body)]) -> Result<bool> {
+    let operands: Vec<&Body> = std::iter::once(onto.unwrap_or(body)).chain(spaces.last().map(|(_, _, swept)| swept)).collect();
+    let stands = unless_stopped(crate::validation::would_keep("SMLib boolean", made, &operands))?;
+    Ok(stands == Some(false) && pieces_touch(body)?)
+}
+
+/// Whether pieces of `body` lie on each other: joined, they have less surface ([`less_area`]). Not
+/// where they cannot be joined.
+///
+/// # Errors
+/// A stop.
+fn pieces_touch(body: &Body) -> Result<bool> {
+    let Some(pieces) = unless_stopped(body.lumps())?.filter(|pieces| pieces.len() > 1) else { return Ok(false) };
+    let Some(joined) = unless_stopped(crate::ops::union_all(&pieces.iter().collect::<Vec<_>>()))? else { return Ok(false) };
+    less_area(&joined, body)
 }
 
 /// Whether face `f` runs along `way`: a plane, or a cylinder about an axis that way.
