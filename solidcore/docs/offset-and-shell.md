@@ -1116,8 +1116,12 @@ stitch:
    every parameter.
 4. **A sheet** (the input is no manifold solid, `create_offset_solid`) is merged with the offset
    and stitched: from a tenth of the input's tolerance, ×10 per pass, at most four passes and never
-   past |d| / 2. With `merge_sheet_side_walls` the side walls of a thickened sheet's coplanar edges
-   become one face.
+   past |d| / 2. Until then the side walls stand open on the sheet's rim. `stitch_merged_offset`,
+   which widens its tolerance up to a 200th of the size over other gaps, stops where only that rim
+   is left open (`open_at_rim_only`): widened, it welded corners of the rim to each other
+   (solidcraft#41439, `a_sheet_far_smaller_than_its_wall_is_thick_keeps_its_corners_apart`,
+   `solidcore-ops/src/offset/tests.rs`). With `merge_sheet_side_walls` the side walls of a
+   thickened sheet's coplanar edges become one face.
 5. **A solid** goes to `shell_difference`: an inset is the input minus the offset, an outset the
    offset minus the input, by the manifold boolean configured with the input's tolerance and 20°
    (`configure_operands`).

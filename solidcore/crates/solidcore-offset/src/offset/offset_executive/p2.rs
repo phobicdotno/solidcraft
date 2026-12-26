@@ -3300,7 +3300,14 @@ impl OffsetExecutive {
             // transfer result ownership and clear the executive temporary.
             // WR-455 (#855; tangency-labs/smlib@601d804): [`stitch_merged_offset`].
             let to_be_solid = self.create_offset_solid() || brep_is_manifold_solid(original)?;
-            stitch_merged_offset(kernel, &mut result, to_be_solid)?;
+            // (a sheet's side walls stand open on its rim until the sheet is stitched in)
+            let open_sheet = to_be_solid && !brep_is_manifold_solid(original)?;
+            stitch_merged_offset(
+                kernel,
+                &mut result,
+                to_be_solid,
+                open_sheet.then_some(&*original),
+            )?;
             // (not upstream, solidcraft#32440) The merge can fail on a face rebuilt with its seam
             // (`resolve_crossing_loops`), as where a wall only just dips through an open face's
             // plane: it leaves two edges in one place, and the cavity is open there.
@@ -6977,6 +6984,13 @@ fn shell_difference_with(
 /// An offset sheet is never widened: welding its lamina edges at up to a 200th of its
 /// size could close its slots.
 ///
+/// Nor is the wall of a thickened sheet once the pass leaves only the sheet's own rim open
+/// (solidcraft#41439). `open_sheet` is that sheet: the offset and the side walls standing on
+/// its rim are open along it until the sheet itself is stitched in ([`open_at_rim_only`]).
+/// The widening never comes to an end there. It went on to a 200th of the size, which grows
+/// with the thickness, and welded opposite corners of a hole 2 mm wide to each other under a
+/// wall 830 mm thick, or the two sides of a slit 0.01 mm wide under one of 2 mm.
+///
 /// # Errors
 ///
 /// Those of the one pass (SER), the copies, the snapshot and the topology queries;
@@ -6988,6 +7002,7 @@ pub(crate) fn stitch_merged_offset(
     kernel: &mut Kernel,
     result: &mut Brep,
     to_be_solid: bool,
+    open_sheet: Option<&Brep>,
 ) -> Result<()> {
     let mut callback = DefaultStitchCallback::new();
     let mut one_pass = Stitch::new(&mut callback, result.tolerance(), true, false);
@@ -6997,6 +7012,11 @@ pub(crate) fn stitch_merged_offset(
     one_pass.do_stitching(kernel, result, None, None, MinGapRequest::default())?;
     if !to_be_solid || brep_is_closed_manifold(result)? {
         return Ok(());
+    }
+    if let Some(sheet) = open_sheet {
+        if open_at_rim_only(kernel, result, sheet)? {
+            return Ok(());
+        }
     }
     let infinite = result.infinite_region();
     let closes_a_region = bp1::regions(result, None)?
@@ -7031,6 +7051,93 @@ pub(crate) fn stitch_merged_offset(
         ));
     }
     Ok(())
+}
+
+/// Whether every lamina edge of `walls` runs along a lamina edge of `sheet`, the sheet its
+/// side walls stand on: five points of it, its ends among them, lie on that edge's curve as
+/// near as the stitch asks of two edges it glues (the tolerance of `walls`, or the two edges'
+/// tolerances added). `false` where a point cannot be dropped onto a curve.
+///
+/// # Errors
+///
+/// [`SolidError::NotFound`] for a dangling id, and what [`crate::error::ignored`] passes on.
+fn open_at_rim_only(kernel: &Kernel, walls: &Brep, sheet: &Brep) -> Result<bool> {
+    use crate::geom::global_solver::SolverOperation;
+    use crate::nurbs::b_spline_curve::p2::BoundingBoxRequest;
+    use crate::topology::edge;
+
+    let mut rim = Vec::new();
+    for e in bp1::edges(sheet, None)? {
+        if !eu::edge_is_lamina(sheet, e)? {
+            continue;
+        }
+        let Some(curve) = edge::curve(sheet, e)? else {
+            continue;
+        };
+        let request = BoundingBoxRequest {
+            normal: true,
+            ..BoundingBoxRequest::default()
+        };
+        let boxes = crate::query::edge::calculate_bounding_box(kernel, sheet, e, request, false);
+        let Some(reach) = crate::error::ignored(boxes)?.and_then(|b| b.normal) else {
+            return Ok(false);
+        };
+        rim.push((
+            curve,
+            edge::interval(sheet, e)?,
+            edge::tolerance(sheet, e)?,
+            reach,
+        ));
+    }
+    for e in bp1::edges(walls, None)? {
+        if !eu::edge_is_lamina(walls, e)? {
+            continue;
+        }
+        kernel.check_cancelled(OP_EXTENDED)?;
+        let Some(curve) = edge::curve(walls, e)? else {
+            return Ok(false);
+        };
+        let run = edge::interval(walls, e)?;
+        let mut points = Vec::with_capacity(5);
+        for part in [0.0, 1.0, 0.5, 0.25, 0.75] {
+            let Some(at) = crate::error::ignored(curve.evaluate_point(kernel, run.evaluate(part)))?
+            else {
+                return Ok(false);
+            };
+            points.push(at);
+        }
+        let own = edge::tolerance(walls, e)?;
+        let mut stands = false;
+        for (under, along, tolerance, reach) in &rim {
+            let near = walls.tolerance().max(own + tolerance);
+            let mut on = true;
+            for &at in &points {
+                on = reach.may_reach_point(at, near) && {
+                    let dropped = under.drop_point(
+                        kernel,
+                        along,
+                        at,
+                        None,
+                        f64::MAX,
+                        None,
+                        SolverOperation::Minimize,
+                    );
+                    crate::error::ignored(dropped)?.is_some_and(|d| d.success && d.distance <= near)
+                };
+                if !on {
+                    break;
+                }
+            }
+            if on {
+                stands = true;
+                break;
+            }
+        }
+        if !stands {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The topology a widening stitch left: what [`stitch_merged_offset`] compares its
@@ -10862,7 +10969,7 @@ mod tests {
         };
         let mut k = Kernel::default();
         let (mut b, gap) = build(&mut k);
-        stitch_merged_offset(&mut k, &mut b, true).unwrap();
+        stitch_merged_offset(&mut k, &mut b, true, None).unwrap();
         crate::topology::brep::p5::make_manifold(&mut k, &mut b, None, false).unwrap();
         assert!(brep_is_manifold_solid(&b).unwrap());
         assert_eq!(bp1::faces(&b, None).unwrap().len(), 12);
@@ -10884,7 +10991,7 @@ mod tests {
         // as a sheet's offset: the one pass only, so the main box stays open
         let mut k = Kernel::default();
         let (mut b, _) = build(&mut k);
-        stitch_merged_offset(&mut k, &mut b, false).unwrap();
+        stitch_merged_offset(&mut k, &mut b, false, None).unwrap();
         assert!(!brep_is_closed_manifold(&b).unwrap());
         assert_eq!(bp1::faces(&b, None).unwrap().len(), 12);
     }
