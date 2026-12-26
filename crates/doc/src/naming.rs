@@ -2048,6 +2048,16 @@ pub fn face_on_body(body: &ModelBody, name: &str, p: Vec3) -> Option<(usize, Vec
     crate::name_lookup::locate_on(body, name, p).map(|hit| (hit.face, hit.point))
 }
 
+/// Which way the one of `there` that `name` finds looks: faces of `body` that lie on each other at `p`,
+/// each with its normal ([`solidcraft_kernel::Body::faces_on_each_other`]). By the name itself, else
+/// as any saved name finds its face ([`face_on_body`]).
+pub fn one_of_faces(body: &ModelBody, there: &[(usize, Vec3)], name: &str, p: Vec3) -> Option<Vec3> {
+    let names = face_names(body);
+    let named = there.iter().find(|(face, _)| names.get(*face).is_some_and(|n| n == name));
+    let found = || face_on_body(body, name, p).and_then(|(face, _)| there.iter().find(|(f, _)| *f == face));
+    named.or_else(found).map(|(_, looks)| *looks)
+}
+
 /// [`face_on_body`] on the body called `body` in `st`, with a point that picks the face found
 /// again by itself: `p` while it still lies on the face, else the face's nearest point clear of
 /// its edges (`FaceHit::exact_pick`). The nearest point of a face that moved

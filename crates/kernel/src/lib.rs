@@ -455,6 +455,29 @@ pub fn kept_rounds_scope(faces: Vec<usize>) -> KeptRoundsScope {
         KeptRoundsScope
     }
 }
+/// What [`meant_faces_scope`] holds: the picks it named, until it is dropped.
+#[cfg(feature = "solidcore")]
+pub type MeantFacesScope = solidcraft_kernel_solidcore::MeantFaces;
+/// What [`meant_faces_scope`] holds (the stub build picks no face).
+#[cfg(not(feature = "solidcore"))]
+#[derive(Debug)]
+pub struct MeantFacesScope;
+
+/// Until the returned scope is dropped, a pick this thread makes at one of the points of `picks`
+/// takes the face that looks the way given beside it, of those equally near there: where two solids
+/// of one body touch, each has a face at the point (#41255). Every other pick is as without it.
+#[must_use = "the faces are named only while the scope is kept"]
+pub fn meant_faces_scope(picks: Vec<(solidcraft_kernel_api::record::Vec3, solidcraft_kernel_api::record::Vec3)>) -> MeantFacesScope {
+    #[cfg(feature = "solidcore")]
+    {
+        solidcraft_kernel_solidcore::meant_faces_scope(picks)
+    }
+    #[cfg(not(feature = "solidcore"))]
+    {
+        let _ = picks;
+        MeantFacesScope
+    }
+}
 pub use solidcraft_kernel_api::{EdgeExact, FaceExact};
 /// What splits faces or bodies (a plane, a face, a body, curves swept), over this build's body.
 pub type SplitTool<'a> = solidcraft_kernel_api::SplitTool<'a, Body>;

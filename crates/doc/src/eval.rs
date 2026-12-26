@@ -31621,6 +31621,50 @@ fn thread_target_bodies<'a>(doc: &Document, st: &'a ModelState, kind: &FeatureKi
     Ok(Some(bodies))
 }
 
+/// The body a feature on picked faces works on when it names none: the one its `points` lie on, or the
+/// nearest.
+pub fn body_of_face_points<'a>(st: &'a ModelState, points: &[Vec3]) -> Option<&'a ModelBody> {
+    body_at(st, &None, points).ok().and_then(|i| st.bodies.get(i))
+}
+
+/// Which way the faces meant look, at those of `points` where faces of the body called `body` (the one
+/// body the points lie on, without one) lie on each other ([`kernel::meant_faces_scope`], #41255): the
+/// face its saved name finds among them, on the body in `st`. A point with no name, or whose name finds
+/// none of them, is left out, and picks the first of them as it always has.
+fn faces_meant(st: &ModelState, body: Option<&str>, points: &[Vec3], names: &[String]) -> Vec<(Vec3, Vec3)> {
+    if !names.iter().any(|n| !n.is_empty()) {
+        return Vec::new();
+    }
+    let owner = match body {
+        Some(name) => st.body(name),
+        None => body_of_face_points(st, points),
+    };
+    let Some(owner) = owner.filter(|b| !b.body.is_mesh()) else { return Vec::new() };
+    let Ok(there) = owner.body.faces_on_each_other(points) else { return Vec::new() };
+    let meant = |((p, name), there): ((&Vec3, &String), Vec<(usize, Vec3)>)| {
+        let looks = (!there.is_empty() && !name.is_empty()).then(|| crate::naming::one_of_faces(owner, &there, name, *p))?;
+        looks.map(|looks| (*p, looks))
+    };
+    points.iter().zip(names).zip(there).filter_map(meant).collect()
+}
+
+/// [`faces_meant`] for the features that change the faces picked, by the points and names `f` has.
+fn faces_meant_by(st: &ModelState, f: &Feature) -> Vec<(Vec3, Vec3)> {
+    let picks_faces = matches!(
+        f.kind,
+        FeatureKind::OffsetFace { .. }
+            | FeatureKind::TransformFace { .. }
+            | FeatureKind::Shell { .. }
+            | FeatureKind::Draft { .. }
+            | FeatureKind::DeleteFace { .. }
+            | FeatureKind::ReplaceFace { .. }
+    );
+    if !picks_faces || f.face_names.len() != f.kind.face_points().len() {
+        return Vec::new();
+    }
+    faces_meant(st, f.kind.face_body(), &f.kind.face_points(), &f.face_names)
+}
+
 /// The copies a pattern or mirror of `features` at `mats` makes, source by source: the source
 /// feature, the transforms of its copies, and the instance number of its first copy less one.
 /// A source that is itself a pattern or mirror of features (#395) stands for what it copied: its
@@ -31796,9 +31840,15 @@ fn with_named_face_points(doc: &Document, vals: &BTreeMap<String, Value>, state:
                     let owner = input.bodies.get(hit.body).ok_or_else(|| DocError::reselect(n.as_str()))?;
                     // Keep the saved pivot if it still picks this face. Otherwise a boundary
                     // shared with another face must not silently redirect the native operation.
-                    if owner.body.face_at_point(*p)? != Some(hit.face) {
+                    // (nor one where a face of another solid of the body lies on it, #41255)
+                    let picks_it = |p: Vec3| -> Result<bool> {
+                        let looks = owner.body.face_normal_at(hit.face, p).ok().flatten();
+                        let _meant = kernel::meant_faces_scope(looks.map(|looks| (p, looks)).into_iter().collect());
+                        Ok(owner.body.face_at_point(p)? == Some(hit.face))
+                    };
+                    if !picks_it(*p)? {
                         *p = hit.pick_point(input, *p);
-                        if owner.body.face_at_point(*p)? != Some(hit.face) {
+                        if !picks_it(*p)? {
                             return Err(DocError::reselect(n.as_str()));
                         }
                     }
@@ -32479,6 +32529,8 @@ fn moved_blend(src: &Feature, m: &Mat) -> Feature {
 #[derive(Clone, Copy)]
 struct FaceMotion {
     at: Vec3,
+    /// Which way the face looks, where another lies on it at `at` ([`faces_meant`]).
+    looks: Option<Vec3>,
     translate: Vec3,
     origin: Vec3,
     axis: Vec3,
@@ -32497,6 +32549,7 @@ impl FaceMotion {
         let [x, y, z] = translate;
         Ok(Self {
             at,
+            looks: None,
             translate: Vec3::new(val(vals, x, Kind::Length)?, val(vals, y, Kind::Length)?, val(vals, z, Kind::Length)?),
             origin: origin.map(|p| point(vals, p)).transpose()?.unwrap_or(at),
             axis,
@@ -32507,6 +32560,7 @@ impl FaceMotion {
     fn copied(self, m: &Mat) -> Self {
         Self {
             at: crate::apply_point(m, self.at),
+            looks: self.looks.map(|looks| crate::apply_vector(m, looks)),
             translate: crate::apply_vector(m, self.translate),
             origin: crate::apply_point(m, self.origin),
             axis: crate::apply_vector(m, self.axis),
@@ -32516,6 +32570,7 @@ impl FaceMotion {
     }
 
     fn apply(self, owner: &mut ModelBody) -> Result<()> {
+        let _meant = self.looks.map(|looks| kernel::meant_faces_scope(vec![(self.at, looks)]));
         let result = kernel::transform_face(&owner.body, self.at, self.translate, self.origin, self.axis, self.angle)?;
         if !result.same_shape(&owner.body) {
             *owner = owner.remade(Traced::step(result, &[&owner.traced()]));
@@ -35288,6 +35343,11 @@ fn replay_planned(
             };
             let picks = PickFrames::new(doc, st, own, src);
             let per_instance = instance_body_targets(doc, st, f.id, src.id, body, mats, true);
+            // Which of two faces that lie on each other the original moved (#41255).
+            let meant = match inputs.before(sources, src) {
+                Ok(before) if picked.len() == src.face_names.len() => faces_meant(before, body.as_deref(), &picked, &src.face_names),
+                _ => Vec::new(),
+            };
             for (k, placement) in mats.iter().enumerate() {
                 if !placement.keeps(Some(&PatternMemberKey::Stable(PatternMemberIdentity::Single))) {
                     continue;
@@ -35297,12 +35357,14 @@ fn replay_planned(
                     Some(InstanceBodyTarget::Apply(names)) => Some(names.as_slice()),
                     None => None,
                 };
-                let (_m, moved, i) = resolve_replayed_face_target(st, &picks, &placement.transform, &picked, body, instance_body)?;
+                let (m, moved, i) = resolve_replayed_face_target(st, &picks, &placement.transform, &picked, body, instance_body)?;
                 // A distance of 0 leaves the faces where they are (#20496).
                 if d.abs() < 1e-9 {
                     continue;
                 }
                 let Some(mb) = st.bodies.get(i).cloned() else { return Err(DocError::Invalid("body".into())) };
+                let of_copy = meant.iter().map(|(p, looks)| (crate::apply_point(&m, *p), crate::apply_vector(&m, *looks))).collect();
+                let _meant = kernel::meant_faces_scope(of_copy);
                 let nb = mb.traced().then(offset_faces_noting(doc, &mb, &moved, d, warning)?);
                 if let Some(slot) = st.bodies.get_mut(i) {
                     *slot = mb.remade(nb);
@@ -35322,7 +35384,11 @@ fn replay_planned(
                     _ => face.0,
                 },
             };
-            let motion = FaceMotion::resolve(vals, at, translate, rotate_axis.0, origin.as_ref(), angle.as_ref())?;
+            let mut motion = FaceMotion::resolve(vals, at, translate, rotate_axis.0, origin.as_ref(), angle.as_ref())?;
+            if let Ok(before) = inputs.before(sources, src) {
+                motion.looks = faces_meant(before, Some(body.as_ref()), &[at], &src.face_names).first().map(|(_, looks)| *looks);
+            }
+            let motion = motion;
             let (seed, owner) =
                 st.bodies.iter().enumerate().find(|(_, b)| b.name == *body).ok_or_else(|| DocError::Unknown(format!("body `{body}`")))?;
             let frame = body_in(doc, own, owner);
@@ -37900,18 +37966,55 @@ fn trim_to_plane(tools: Vec<Traced>, face_plane: &Plane, plane: &Plane, start: f
 
 /// One point on each face of a body (a triangle centre, so it lies on the face).
 fn face_samples(b: &ModelBody) -> Vec<Vec3> {
+    face_triangles(b).into_iter().map(|(_, [p, q, r])| (p + q + r) * (1.0 / 3.0)).collect()
+}
+
+/// The faces of a body, each with one triangle of its mesh.
+fn face_triangles(b: &ModelBody) -> Vec<(usize, [Vec3; 3])> {
     let m = b.mesh();
-    let mut out: Vec<Option<Vec3>> = Vec::new();
+    let mut out: Vec<Option<[Vec3; 3]>> = Vec::new();
     for (t, f) in m.triangles.iter().zip(&m.tri_face) {
         let f = *f as usize;
         if out.len() <= f {
             out.resize(f + 1, None);
         }
-        if let (Some(slot @ None), Some([a, bb, c])) = (out.get_mut(f), m.tri(t)) {
-            *slot = Some((a + bb + c) * (1.0 / 3.0));
+        if let (Some(slot @ None), Some(corners)) = (out.get_mut(f), m.tri(t)) {
+            *slot = Some(corners);
         }
     }
-    out.into_iter().flatten().collect()
+    out.into_iter().enumerate().filter_map(|(f, corners)| Some((f, corners?))).collect()
+}
+
+/// [`face_samples`] with the face of each, and which way the face looks at those of the points where
+/// another lies on it, for [`kernel::meant_faces_scope`]. Where two solids of one body touch, a point
+/// on the wall of the one can lie on the wall of the other too, and names the first of the two
+/// (#41481). No two of the points are the same, and none is one of `picks`, which name faces of their
+/// own, so each has one answer.
+fn face_samples_told_apart(b: &ModelBody, picks: &[Vec3]) -> (Vec<(usize, Vec3)>, Vec<(Vec3, Vec3)>) {
+    // On the faces themselves where those are curved, `k` steps beside the triangles' centres.
+    let beside = |triangles: &[(usize, [Vec3; 3])], k: u32| -> Vec<(usize, Vec3)> {
+        let aside = f64::from(k) / 30.0;
+        let centre = |[p, q, r]: [Vec3; 3]| p * (1.0 / 3.0 + aside) + q * (1.0 / 3.0) + r * (1.0 / 3.0 - aside);
+        let centres: Vec<(usize, Vec3)> = triangles.iter().map(|(face, corners)| (*face, centre(*corners))).collect();
+        let pairs: Vec<(usize, [f64; 3])> = centres.iter().map(|(face, p)| (*face, [p.x, p.y, p.z])).collect();
+        let mut feet = b.body.closest_on_faces(&pairs).unwrap_or_default().into_iter();
+        let on_face = |(face, centre)| (face, feet.next().flatten().map_or(centre, |foot| Vec3::from(foot.to)));
+        centres.into_iter().map(on_face).collect()
+    };
+    let triangles = face_triangles(b);
+    let mut samples: Vec<(usize, Vec3)> = Vec::new();
+    for (triangle, first) in triangles.iter().zip(beside(&triangles, 0)) {
+        let taken = |(_, at): &(usize, Vec3)| samples.iter().map(|(_, other)| other).chain(picks).any(|other| other.dist(*at) <= b.body.tolerance());
+        let elsewhere = || (1..8).flat_map(|k| beside(&[*triangle], k)).find(|at| !taken(at));
+        let sample = if taken(&first) { elsewhere().unwrap_or(first) } else { first };
+        samples.push(sample);
+    }
+    let points: Vec<Vec3> = samples.iter().map(|(_, p)| *p).collect();
+    // (a body the kernel can't measure is picked by the points alone, as before)
+    let there = b.body.faces_on_each_other(&points).unwrap_or_default();
+    let looks = |(&(face, p), there): (&(usize, Vec3), Vec<(usize, Vec3)>)| there.into_iter().find(|(f, _)| *f == face).map(|(_, looks)| (p, looks));
+    let meant = samples.iter().zip(there).filter_map(looks).collect();
+    (samples, meant)
 }
 
 /// The picked faces and every face joined to them smoothly (across tangent edges).
@@ -38807,6 +38910,8 @@ fn eval_feature(
     };
     let _plain = crate::name_lookup::plain_face_names(f.plain_face_names);
     let _old = crate::old_cap_names::reading(&f.old_cap_names);
+    // Of two faces that lie on each other at a pick, the one its name says (#41255).
+    let _meant = kernel::meant_faces_scope(faces_meant_by(st, f));
     // What a Fillet's rounds do at the far edge of a face they are bigger than (#30466): keep it
     // or roll past it, as the feature says, for a constant round of the radius asked (a radius
     // reduced or tapered to fit rolls past, as before); every other feature's blends roll past.
@@ -39743,13 +39848,21 @@ fn eval_feature_kind(
                             ));
                         }
                         let (out, inn) = if direction == "outside" { (t, 0.0) } else { (t / 2.0, t / 2.0) };
-                        let samples = face_samples(&mb);
                         // Each pick's face found once, not again for every sample (#28161: up to
                         // 4096 picks); a pick on no face still matches a sample on none.
                         let open_faces: std::collections::HashSet<Option<usize>> =
                             open.iter().map(|q| crate::appearance::face_index_at(&mb, *q)).collect();
-                        let opened = |p: &Vec3| open_faces.contains(&crate::appearance::face_index_at(&mb, *p));
-                        let walls: Vec<Vec3> = samples.iter().filter(|p| !opened(p)).copied().collect();
+                        let (walls, mut meant): (Vec<Vec3>, _) = if mb.body.material_region_count() < 2 {
+                            let opened = |p: &Vec3| open_faces.contains(&crate::appearance::face_index_at(&mb, *p));
+                            (face_samples(&mb).into_iter().filter(|p| !opened(p)).collect(), Vec::new())
+                        } else {
+                            let (samples, meant) = face_samples_told_apart(&mb, &open);
+                            let walls = samples.into_iter().filter(|(face, _)| !open_faces.contains(&Some(*face)));
+                            (walls.map(|(_, p)| p).collect(), meant)
+                        };
+                        // (with the opened faces' own, which this scope would hide)
+                        meant.extend(faces_meant_by(st, f));
+                        let _meant = kernel::meant_faces_scope(meant);
                         let outer = Traced::step(kernel::offset_faces(&mb.body, &walls, out)?, &[&input]);
                         // The cavity's faces are the shell's inner walls, named after the faces they offset.
                         let inner = mb.before_as(crate::lineage::Operand::Inner(mb.name.clone()));

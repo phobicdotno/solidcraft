@@ -3249,6 +3249,8 @@ fn edit_feature(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             s.flush_deferred_edits();
             let before = s.model.state_before(id);
+            // (of two faces that lie on each other at a point, the one the feature had there, #41255)
+            let _meant = solidcraft_kernel::meant_faces_scope(super::face::faces_meant_in(&before, &nf.kind, Some(&f), &[])?);
             nf.face_names = solidcraft_doc::face_point_names(&s.doc, &before, &nf.kind, nf.component)?;
             nf.sheet_walls = solidcraft_doc::sheet_walls(&s.doc, &before, &nf.kind, &nf.face_names, nf.component);
             nf.plain_face_names = false;

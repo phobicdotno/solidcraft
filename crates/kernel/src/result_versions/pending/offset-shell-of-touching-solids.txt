@@ -1,0 +1,1 @@
+offset: a shell of a body whose solids touch at faces hollows each of them, whichever comes first, where one could be left filled in, and its walls to the outside or to both sides are made of every face, where one of two that lie on each other was left out (#41481)
