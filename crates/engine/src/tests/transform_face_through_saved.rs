@@ -205,6 +205,29 @@ fn a_round_top_0_71_0_made_wider_than_its_wall_is_right_after_undo() {
     assert!(s.model.results.iter().all(|r| r.error.is_none()), "{:?}", s.model.results);
 }
 
+/// `transform-face-short-pin-far-up-0.73.0.sc`, saved by SolidCraft 0.73.0 (`solidcraft-cli run
+/// --save`): a pin of radius 8, 1 high, its top moved up 40, the seam of its side in two pieces
+/// (#41165), so that 0.73.0 refused every further move of the top. The rebuild has the seam in one
+/// piece, which is the same shape: nothing is said, and the top moves again.
+#[test]
+fn a_short_pin_0_73_0_moved_far_up_moves_again() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/transform-face-short-pin-far-up-0.73.0.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    let edges = |s: &mut Session| run(s, "model.edges", json!({"body": "Pin"}))["edges"].as_array().unwrap().len();
+    assert_eq!(edges(&mut s), 4, "shown as 0.73.0 saved it");
+    let said = s.settle_recheck(true);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(edges(&mut s), 3, "the rebuild");
+    for (from, up) in [(41.0, -5.0), (36.0, -35.0), (1.0, 60.0)] {
+        run(&mut s, "solid.transform_face", json!({"body": "Pin", "face": [3, 2, from], "translate": [0, 0, up]}));
+        assert!(s.model.results.iter().all(|r| r.error.is_none()), "{from} by {up}: {:?}", s.model.results);
+        let want = 64.0 * PI * (from + up);
+        assert!(rel(volume(&mut s), want) < 1e-9, "{from} by {up}: {} not {want}", volume(&mut s));
+        assert_eq!(edges(&mut s), 3, "{from} by {up}");
+    }
+}
+
 /// A 20 x 10 x 8 box whose top is given a freeform net with one corner `raised`.
 fn box_with_freeform_top(raised: f64) -> Session {
     let mut s = Session::default();

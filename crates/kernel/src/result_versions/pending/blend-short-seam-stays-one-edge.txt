@@ -1,0 +1,1 @@
+blend: a round that moves a face further than ten lengths of a short straight seam beside it keeps that seam as one edge (#41165)
