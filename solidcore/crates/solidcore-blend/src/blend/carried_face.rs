@@ -1001,7 +1001,7 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
         }
         out.lids.push(closing);
     }
-    let section_just_at = |depth: f64| -> Result<Vec<Region2>> {
+    let section_at = |depth: f64| -> Result<Vec<Region2>> {
         let at = c.origin - up * depth;
         let below = Frame {
             origin: [at.x, at.y, at.z],
@@ -1010,21 +1010,64 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
         };
         plane_section_regions(k, b, &below, tol)
     };
-    // A face of the part can lie just there, as the bottom of a boss that reaches so far into the
-    // hole beside it: its section does not close, and is read a little nearer to the face.
-    let section_at = |depth: f64| match section_just_at(depth) {
-        Err(e) if !e.is_cancelled() => {
-            section_just_at(NEARER * depth)
-                .map_err(|again| if again.is_cancelled() { again } else { e })
+    // The holes at a depth and at half of it, with the depth. A face of the part can lie at either, as
+    // the bottom of a boss that reaches so far into the hole beside it: that section does not close,
+    // and both are read a little nearer to the face.
+    let holes_at = |depth: f64| -> Result<(Vec<Loop2>, Vec<Loop2>, f64)> {
+        let read = |depth: f64| -> Result<(Vec<Loop2>, Vec<Loop2>, f64)> {
+            let holes = |depth: f64| -> Result<Vec<Loop2>> {
+                let regions = section_at(depth)?;
+                Ok(regions.into_iter().flat_map(|r| r.holes).collect())
+            };
+            Ok((holes(depth)?, holes(0.5 * depth)?, depth))
+        };
+        match read(depth) {
+            Err(e) if !e.is_cancelled() => {
+                read(NEARER * depth).map_err(|again| if again.is_cancelled() { again } else { e })
+            }
+            read => read,
         }
-        read => read,
-    };
-    let holes_at = |depth: f64| -> Result<Vec<Loop2>> {
-        let regions = section_at(depth)?;
-        Ok(regions.into_iter().flat_map(|r| r.holes).collect())
     };
     let depth = c.reach * BORE_BELOW;
-    let (deep, half) = (holes_at(depth)?, holes_at(0.5 * depth)?);
+    let shallow = mouth_depth(&mouths, contact, tol).min(depth);
+    // What stands on the face, read as little above it. What can't be read there is not known to cover
+    // a hole.
+    let above = if mouths.iter().any(Mouth::is_covered) {
+        match section_at(-shallow).or_else(|e| {
+            if e.is_cancelled() {
+                Err(e)
+            } else {
+                section_at(-NEARER * shallow)
+            }
+        }) {
+            Err(e) if e.is_cancelled() => return Err(e),
+            above => above.ok(),
+        }
+    } else {
+        None
+    };
+    // Nothing is told of the holes: where something covers one in part a blend over it is refused.
+    let untold = |faces, out: Raised| -> Result<Raised> {
+        let mut unsure = Vec::new();
+        for m in mouths.iter().filter(|m| m.is_covered()) {
+            unsure.extend(perhaps_over(m, above.as_deref(), tol)?);
+        }
+        Ok(Raised {
+            faces,
+            unopened: !out.lids.is_empty(),
+            unsure,
+            lids: out.lids,
+            lid_depth: out.lid_depth,
+            short: out.short,
+            ledge: out.ledge,
+            ..Raised::default()
+        })
+    };
+    let (deep, half, depth) = match holes_at(depth) {
+        Ok(read) => read,
+        Err(e) if e.is_cancelled() || !mouths.iter().any(Mouth::is_covered) => return Err(e),
+        Err(_) => return untold(faces, out),
+    };
     // most of its corners: one may lie within a sampled outline's own error of the foot
     let in_a_foot = |hole: &Loop2| {
         feet.iter().any(|foot| {
@@ -1043,39 +1086,19 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
         crate::math::det::hypot(a.x - b.x, a.y - b.y) <= BORE_ASIDE * depth
     };
     let square = |hole: &Loop2| half.iter().any(|o| still(hole, o, depth));
+    if !feet.is_empty() && !deep.iter().all(square) {
+        return untold(faces, out);
+    }
     // Under the mouths the holes are read less far down, by their own size: they may be shallow, or
     // run through a thin lip, however large the part is.
-    let shallow = mouth_depth(&mouths, contact, tol).min(depth);
-    // What stands on the face, read as little above it. What can't be read there is not known to cover
-    // a hole.
-    let above = if mouths.iter().any(Mouth::is_covered) {
-        match section_at(-shallow) {
-            Err(e) if e.is_cancelled() => return Err(e),
-            above => above.ok(),
-        }
+    let (under_mouths, halfway, shallow) = if mouths.is_empty() || shallow >= depth {
+        (deep.clone(), half.clone(), depth)
     } else {
-        None
-    };
-    if !feet.is_empty() && !deep.iter().all(square) {
-        let mut unsure = Vec::new();
-        for m in mouths.iter().filter(|m| m.is_covered()) {
-            unsure.extend(perhaps_over(m, above.as_deref(), tol)?);
+        match holes_at(shallow) {
+            Ok(read) => read,
+            Err(e) if e.is_cancelled() || !mouths.iter().any(Mouth::is_covered) => return Err(e),
+            Err(_) => return untold(faces, out),
         }
-        return Ok(Raised {
-            faces,
-            unopened: !out.lids.is_empty(),
-            unsure,
-            lids: out.lids,
-            lid_depth: out.lid_depth,
-            short: out.short,
-            ledge: out.ledge,
-            ..Raised::default()
-        });
-    }
-    let (under_mouths, halfway) = if mouths.is_empty() || shallow >= depth {
-        (deep.clone(), half.clone())
-    } else {
-        (holes_at(shallow)?, holes_at(0.5 * shallow)?)
     };
     for beside in &mouths {
         let Mouth {
