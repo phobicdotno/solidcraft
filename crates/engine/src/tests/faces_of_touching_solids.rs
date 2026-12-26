@@ -3,6 +3,7 @@
 //! when it was given by name.
 
 use super::*;
+use cad_values::Vec3;
 
 /// A box from its low corner to its high one.
 type Cuboid = [[f64; 3]; 2];
