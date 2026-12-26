@@ -2592,17 +2592,14 @@ fn local_operation_on(
 ///
 /// [`OffsetFailure::Unsound`] naming what the body fails; those of the copy and the
 /// measurement.
-fn refuse_unsound(k: &mut Kernel, b: &Brep, input: &mut InputStanding) -> Result<()> {
+fn refuse_unsound(k: &mut Kernel, b: &mut Brep, input: &mut InputStanding) -> Result<()> {
     use crate::error::offset::Unsoundness;
-    let mut copy = b.clone_standing_for_self()?;
-    let found = validation::standing(k, &mut copy)?;
-    // (not upstream) a check that finds nothing adds nothing, whatever the input's: the
-    // input is measured only where the body fails something
-    let added = if found.check.failure_classes().is_empty() {
-        Vec::new()
-    } else {
-        found.check.failures_beyond(&input.standing(k)?.check)
-    };
+    let (mut copy, mut found, mut added) = measure_result(k, b, input)?;
+    // (not upstream, #37554) a vertex that misses its tolerance by the rounding of a second
+    // measure only is covered and the body measured again
+    if !added.is_empty() && validation::cover_rounding_gaps(k, b)? {
+        (copy, found, added) = measure_result(k, b, input)?;
+    }
     let what = if let Some(&(class, _)) = added.first() {
         Unsoundness::Check {
             failures: added.iter().fold(0, |n, &(_, more)| n.saturating_add(more)),
@@ -2633,6 +2630,30 @@ fn refuse_unsound(k: &mut Kernel, b: &Brep, input: &mut InputStanding) -> Result
         return Ok(());
     };
     Err(Failure::new(OP, OffsetFailure::Unsound { what }).into_error())
+}
+
+/// (not upstream) What [`measure_result`] finds: the private copy checked, its standing, and the
+/// failure classes it has more of than the input, with how many.
+type MeasuredResult = (Brep, validation::Standing, Vec<(FailureClass, usize)>);
+
+/// (not upstream) The body a local operation built, as its final gate ([`refuse_unsound`])
+/// measures it: the private copy checked, its [`validation::standing`], and the failure
+/// classes it has more of than the input.
+///
+/// # Errors
+///
+/// Those of the copy and the measurements.
+fn measure_result(k: &mut Kernel, b: &Brep, input: &mut InputStanding) -> Result<MeasuredResult> {
+    let mut copy = b.clone_standing_for_self()?;
+    let found = validation::standing(k, &mut copy)?;
+    // (not upstream) a check that finds nothing adds nothing, whatever the input's: the
+    // input is measured only where the body fails something
+    let added = if found.check.failure_classes().is_empty() {
+        Vec::new()
+    } else {
+        found.check.failures_beyond(&input.standing(k)?.check)
+    };
+    Ok((copy, found, added))
 }
 
 /// (not upstream) The input of a local operation as it was before anything changed, for its
@@ -4963,6 +4984,10 @@ pub struct MovedSupport {
     /// direction on the face and the same direction moved may then be opposite, so comparing the
     /// two tells nothing (`OffsetExecutive::set_turned_over`, solidcraft#39008).
     pub turned_over: bool,
+    /// The support of a ball or a cylinder moved by the whole motion, where `surface` leaves out
+    /// a turn onto itself of less than a right angle: the same points with the poles and the seam
+    /// elsewhere. [`local_operation_moved`] takes it where `surface` is refused.
+    pub as_asked: Option<Surface>,
 }
 
 /// Not upstream (solidcraft#39008): `motion` as it moves the support `own` of a face whose middle
@@ -5138,9 +5163,27 @@ pub fn transformed_face_surface(
         }
         return Ok(None);
     }
+    // (solidcraft#39008) a tilt of a shallow ball top about its apex shifts the ball's centre far
+    // sideways, and shifted only, its pole leaves the top, where the turn as asked holds it: the
+    // extended offset keeps a pole and a seam where the face has them. So a cylinder's seam. From a
+    // right angle on, a direction on the face and the same one turned tell nothing of each other,
+    // and the wrong side of the ball was taken without a message
+    let ball = matches!(
+        AnalyticSupport::of(own),
+        Some(AnalyticSupport::Sphere { .. })
+    );
+    let turned_onto_itself = left.is_some() && det::cos(angle) > 0.0;
+    let as_asked = if turned_onto_itself && (ball || cylinder_axis(own).is_some()) {
+        let mut asked = own.copy(k)?;
+        asked.transform(k, &motion.placement, None)?;
+        Some(asked)
+    } else {
+        None
+    };
     Ok(Some(MovedSupport {
         surface: moved,
         turned_over,
+        as_asked,
     }))
 }
 
@@ -7829,9 +7872,9 @@ mod tests {
     #[test]
     fn a_sound_result_leaves_its_input_unmeasured() {
         let mut k = Kernel::default();
-        let b = create_box(&mut k, Point3::ZERO, 2.0, 2.0, 2.0).unwrap();
+        let mut b = create_box(&mut k, Point3::ZERO, 2.0, 2.0, 2.0).unwrap();
         let mut input = InputStanding::of(&b).unwrap();
-        refuse_unsound(&mut k, &b, &mut input).unwrap();
+        refuse_unsound(&mut k, &mut b, &mut input).unwrap();
         assert!(input.measured.is_none() && input.copy.is_some());
     }
 
@@ -7841,7 +7884,7 @@ mod tests {
     #[test]
     fn the_gate_refuses_a_body_whose_sign_it_cannot_prove() {
         let mut k = Kernel::default();
-        let b = crate::primitive::api_primitives::create_cylindrical_box(
+        let mut b = crate::primitive::api_primitives::create_cylindrical_box(
             &mut k,
             Point3::ZERO,
             10.0,
@@ -7852,7 +7895,7 @@ mod tests {
         )
         .unwrap();
         let mut input = InputStanding::of(&b).unwrap();
-        let e = refuse_unsound(&mut k, &b, &mut input).unwrap_err();
+        let e = refuse_unsound(&mut k, &mut b, &mut input).unwrap_err();
         assert!(
             matches!(
                 e.failure().map(|f| &f.reason),
@@ -7874,7 +7917,7 @@ mod tests {
         let e = b.edges().ids().next().unwrap();
         b.edge_mut(e).unwrap().curve = None;
         let mut input = InputStanding::of(&b).unwrap();
-        let e = refuse_unsound(&mut k, &b, &mut input).unwrap_err();
+        let e = refuse_unsound(&mut k, &mut b, &mut input).unwrap_err();
         // a body that fails the check has the input measured, to hold it to what it adds
         let measured = input.measured.as_ref().expect("the input measured");
         assert!(
