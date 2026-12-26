@@ -586,6 +586,19 @@ pub(crate) fn uv_line(a: [f64; 2], z: [f64; 2], [t0, t1]: [f64; 2]) -> Curve2 {
 /// boundary row or column of its net on its knots, exact for a clamped surface), as a surface
 /// body with no history.
 pub(crate) fn tensor_sheet(n: &NurbsSurface) -> Result<Body> {
+    tensor_face(n, false)
+}
+
+/// [`tensor_sheet`] of a surface that closes on itself in u, its last column of control points on its
+/// first: a tube of one face, its two sides there one edge, the face's own seam, as an extruded
+/// circle's are. As two edges in one place the tube was open along that line: Thicken gave each a side
+/// wall and could not take the two away again (#41233).
+pub(crate) fn tensor_tube(n: &NurbsSurface) -> Result<Body> {
+    tensor_face(n, true)
+}
+
+/// [`tensor_sheet`], or with `closed` [`tensor_tube`].
+fn tensor_face(n: &NurbsSurface, closed: bool) -> Result<Body> {
     let [nu, nv] = n.count();
     if nu < 2 || nv < 2 {
         return Err(invalid("a face needs at least 2 x 2 control points"));
@@ -595,7 +608,14 @@ pub(crate) fn tensor_sheet(n: &NurbsSurface) -> Result<Body> {
     let corner = |i: usize, j: usize| n.point(i, j).project().ok_or_else(|| failed("a corner of the surface has no position"));
     let corners = [corner(0, 0)?, corner(nu - 1, 0)?, corner(nu - 1, nv - 1)?, corner(0, nv - 1)?];
     let mut parts = Parts { tolerance: tolerance_of(corners.into_iter()), ..Parts::default() };
-    parts.vertices = corners.iter().map(|p| b::Vertex { point: a3(*p), tolerance: parts.tolerance }).collect();
+    let [near_start, near_end, far_end, far_start] = corners;
+    if closed && near_start.dist(near_end).max(far_start.dist(far_end)) > parts.tolerance {
+        return Err(failed("a surface that is to close on itself ends elsewhere than it starts"));
+    }
+    // On a tube the right side is the left one's edge again, and each end closes on its one vertex.
+    let kept = if closed { vec![near_start, far_start] } else { corners.to_vec() };
+    let vertex = |corner: usize| if closed { corner / 2 } else { corner };
+    parts.vertices = kept.into_iter().map(|p| b::Vertex { point: a3(p), tolerance: parts.tolerance }).collect();
     let row = |j: usize| (0..nu).map(|i| n.point(i, j)).collect::<Vec<_>>();
     let column = |i: usize| (0..nv).map(|j| n.point(i, j)).collect::<Vec<_>>();
     // Bottom (v0) and top (v1) run along u, left (u0) and right (u1) along v; the loop goes bottom,
@@ -609,8 +629,12 @@ pub(crate) fn tensor_sheet(n: &NurbsSurface) -> Result<Body> {
     let mut uses = Vec::with_capacity(4);
     for (i, (ctrl, knots, [a, z], [pa, pz], forward)) in sides.into_iter().enumerate() {
         let (curve, interval) = spline_curve(&ctrl, knots)?;
-        parts.edges.push(b::Edge { nurbs: None, curve, interval, vertices: [index(a)?, index(z)?], tolerance: parts.tolerance, uses: Vec::new() });
-        uses.push(b::OrientedEdge { edge: index(i)?, forward, pcurve: uv_line(pa, pz, interval) });
+        let edge = if closed && i == 3 { 1 } else { i };
+        if edge == i {
+            let vertices = [index(vertex(a))?, index(vertex(z))?];
+            parts.edges.push(b::Edge { nurbs: None, curve, interval, vertices, tolerance: parts.tolerance, uses: Vec::new() });
+        }
+        uses.push(b::OrientedEdge { edge: index(edge)?, forward, pcurve: uv_line(pa, pz, interval) });
     }
     let face = b::Face { nurbs: None, surface: spline_surface(n), domain: n.domain(), loops: vec![b::Loop::Edges { edges: uses }] };
     parts.faces.push((face, true));
