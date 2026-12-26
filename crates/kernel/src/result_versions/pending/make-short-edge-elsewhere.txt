@@ -1,1 +1,1 @@
-make: a feature joined from pieces reads which crossings are one point the same way whether or not the part has a very short edge somewhere else (#41309)
+make: a feature joined from pieces that is refused is tried again with a very short edge counting only near where it is, so it no longer has a cut at the part's other end refused (#41309)

@@ -1499,12 +1499,15 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         if nearest.is_finite() {
             capture_distance = capture_distance.min(max2(0.5 * nearest, topo_int_tol));
         }
-        // Two close vertices bound it only near them (solidcraft#41309): a blind hole that ended
-        // tangent to a bore left an edge 0.003 long, and the same hole at the part's other end
-        // was refused, its rim's tangent point and the bore's end 0.003 beside it no longer one
-        // point. Elsewhere it is upstream's 0.01, never more: with coarser tolerances the one
-        // distance stays.
-        let wider = if capture_distance < CAPTURE_DISTANCE {
+        // In the try after a refusal two close vertices bound it only near them (solidcraft#41309,
+        // `ContactReadings::bounding_near`): a blind hole that ended tangent to a bore left an
+        // edge 0.003 long, and the same hole at the part's other end was refused, its rim's
+        // tangent point and the bore's end 0.003 beside it no longer one point. Elsewhere it is
+        // upstream's 0.01, never more: with coarser tolerances the one distance stays. Not in the
+        // first try: two holes that overlap by 2e-5 cross at two points 0.002 apart, and with
+        // the tool's seam between them the wider distance took the seam's vertex and a crossing
+        // for one point, or not, by rounding.
+        let wider = if capture_distance < CAPTURE_DISTANCE && k.contact_readings().bounds_near() {
             let [this_points, other_points] = &points;
             CloseVertices::of([this_points, other_points], CAPTURE_DISTANCE)
         } else {

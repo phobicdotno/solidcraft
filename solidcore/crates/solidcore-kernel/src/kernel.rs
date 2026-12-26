@@ -386,6 +386,8 @@ pub struct ContactReadings {
     kept_short: KeptShort,
     /// Where a vertex beside a seam goes ([`Self::on_loose_edges`]).
     loose_edges: LooseEdges,
+    /// Where two close vertices bound the capture distance ([`Self::bounding_near`]).
+    close_vertices: CloseVerticesBound,
 }
 
 /// Whether an operation kept a face on a sphere short of a pole, where a sphere that takes its poles
@@ -420,6 +422,18 @@ struct LooseEdges {
     kept: bool,
     /// Whether some vertex was put on the seam that would have been merged otherwise.
     left: Arc<AtomicBool>,
+}
+
+/// Where two close vertices of an operand bound the distance a boolean looks for points that are one
+/// (not upstream, tangency-labs/solidcraft#41309): everywhere, or only near them. A very short edge
+/// at one end of a part then decides at the other end or it does not, and near the tolerance a
+/// boolean may build only the one way or only the other. A clone notes into the same record.
+#[derive(Clone, Debug, Default)]
+struct CloseVerticesBound {
+    /// They bound it only near them ([`ContactReadings::bounding_near`]).
+    near: bool,
+    /// Whether some two bounded it everywhere.
+    everywhere: Arc<AtomicBool>,
 }
 
 /// The crossings of a plane that a curve's solve left out and that are read from the curve's
@@ -796,6 +810,34 @@ impl ContactReadings {
     #[must_use]
     pub fn left_a_loose_edge(&self) -> bool {
         self.loose_edges.left.load(Ordering::Relaxed)
+    }
+
+    /// These readings with two close vertices of an operand bounding the distance within which points
+    /// are looked at as one only near them, and not in the whole operation. They note into the same
+    /// record.
+    #[must_use]
+    pub fn bounding_near(&self) -> Self {
+        let mut readings = self.clone();
+        readings.close_vertices.near = true;
+        readings
+    }
+
+    /// Whether two close vertices bound that distance only near them ([`Self::bounding_near`]), asked
+    /// where there are such; where they do not, that is noted ([`Self::bounded_everywhere`]).
+    pub(crate) fn bounds_near(&self) -> bool {
+        if !self.close_vertices.near {
+            self.close_vertices
+                .everywhere
+                .store(true, Ordering::Relaxed);
+        }
+        self.close_vertices.near
+    }
+
+    /// Whether two close vertices bounded that distance everywhere, so an operation that failed with
+    /// these may succeed with [`Self::bounding_near`].
+    #[must_use]
+    pub fn bounded_everywhere(&self) -> bool {
+        self.close_vertices.everywhere.load(Ordering::Relaxed)
     }
 }
 

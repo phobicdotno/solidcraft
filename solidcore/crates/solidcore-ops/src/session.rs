@@ -272,8 +272,9 @@ pub fn second_try() -> bool {
 
 /// Runs `f` as a later try of an operation whose first answer did not stand: the tries that only
 /// the first is given do not start again inside it. Those are the one with the points beside a
-/// pole off it ([`settling_poles`], tangency-labs/solidcraft#29854) and the one with a vertex left
-/// on its loose edge ([`settling_splits`], tangency-labs/solidcraft#36678): inside every later try
+/// pole off it ([`settling_poles`], tangency-labs/solidcraft#29854) and those with a vertex left on
+/// its loose edge and with close vertices bounding only near them ([`settling_splits`],
+/// tangency-labs/solidcraft#36678, tangency-labs/solidcraft#41309): inside every later try
 /// they made a refusal of a ball's cut six times as long. Puts the thread's own state back after
 /// it, also when `f` panics.
 fn trying_again<R>(f: impl FnOnce() -> R) -> R {
@@ -725,10 +726,14 @@ pub(crate) fn ball_reading() -> BallReading {
 /// where one was moved off an edge whose tolerance covers the seam, or by more than a tenth of that
 /// tolerance ([`ContactReadings::on_loose_edges`]): an edge read from a file can lie 0.04 beside its
 /// face, and two bodies' walls can run a hair apart.
-/// In a later try of the operation ([`trying_again`]) that is not tried again.
+/// And where two close vertices of an operand bounded in the whole operation how far apart points are
+/// looked at as one, it is tried with them bounding it only near them
+/// ([`ContactReadings::bounding_near`], tangency-labs/solidcraft#41309): a very short edge at one end
+/// of a part must not have a hole at its other end refused.
+/// In a later try of the operation ([`trying_again`]) neither is tried again.
 ///
-/// `stands` and `whole` are asked only where a contact was in doubt, an edge was split so or a
-/// vertex was moved so.
+/// `stands` and `whole` are asked only where a contact was in doubt, an edge was split so, a
+/// vertex was moved so or close vertices bounded that distance.
 /// Both are to be `true` for stopped work, which is then passed on and not tried again.
 pub fn settling_splits<T>(
     attempt: impl FnMut() -> T,
@@ -749,6 +754,7 @@ pub fn settling_splits_held<T>(
 ) -> T {
     let split = Cell::new(false);
     let left_edge = Cell::new(false);
+    let bounded = Cell::new(false);
     let first = settling_contacts_held(
         || {
             let answer = attempt();
@@ -756,13 +762,14 @@ pub fn settling_splits_held<T>(
                 let readings = c.borrow();
                 split.set(split.get() || readings.split_at_tolerance());
                 left_edge.set(left_edge.get() || readings.left_a_loose_edge());
+                bounded.set(bounded.get() || readings.bounded_everywhere());
             });
             answer
         },
         &stands,
         &refuted,
     );
-    if !split.get() && !left_edge.get() {
+    if !split.get() && !left_edge.get() && !bounded.get() {
         return first;
     }
     // (asked of the answer given, which is not always the last one made)
@@ -793,6 +800,12 @@ pub fn settling_splits_held<T>(
         let (on_edge, stands) = again(ContactReadings::on_loose_edges);
         if stands {
             return on_edge;
+        }
+    }
+    if bounded.get() && !stood && !TRYING_AGAIN.with(Cell::get) {
+        let (near, stands) = again(ContactReadings::bounding_near);
+        if stands {
+            return near;
         }
     }
     DETAIL.with(|d| d.replace(words));
