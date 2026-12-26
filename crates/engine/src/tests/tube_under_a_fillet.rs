@@ -982,18 +982,57 @@ fn a_round_over_a_hole_that_a_tapered_boss_covers_in_part_is_refused() {
 }
 
 /// #39498: a design saved by 0.73.0 with the round open over the boss too opens with the body it was saved
-/// with and says that it came out differently.
+/// with and says that it came out differently, also where the hole leans by 0.3 degrees.
 #[test]
 fn a_round_0_73_0_left_open_over_a_boss_beside_a_hole_says_so_when_opened() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/fillet-open-over-a-boss-beside-a-hole-0.73.0.sc");
-    let (open, right) = (79_957.532, 79_961.907_9);
-    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
-    run(&mut s, "doc.open", json!({"path": path}));
-    assert!((volume(&mut s) - open).abs() < 1e-3, "as saved: {}", volume(&mut s));
-    let said = s.settle_recheck(true).join(" ");
-    assert!(said.contains("came out differently"), "{said}");
-    run(&mut s, "edit.undo", json!({}));
-    assert!((volume(&mut s) - right).abs() < 1e-3, "{}", volume(&mut s));
+    for (saved, open, right) in [
+        ("fillet-open-over-a-boss-beside-a-hole-0.73.0.sc", 79_957.532, 79_961.907_9),
+        ("fillet-open-over-a-boss-beside-a-leaning-hole-0.73.0.sc", 79_957.265_4, 79_960.061_3),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures").join(saved);
+        let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+        run(&mut s, "doc.open", json!({"path": path}));
+        assert!((volume(&mut s) - open).abs() < 1e-3, "{saved} as saved: {}", volume(&mut s));
+        let said = s.settle_recheck(true).join(" ");
+        assert!(said.contains("came out differently"), "{saved}: {said}");
+        run(&mut s, "edit.undo", json!({}));
+        assert!((volume(&mut s) - right).abs() < 1e-3, "{saved}: {}", volume(&mut s));
+    }
+}
+
+/// #39498: a round hole that leans by up to 1.1 degrees, with the foot of a boss over part of it, is open
+/// along its axis over the rest: the round of 9 mm over it is the round made first, less the hole outside
+/// the boss, with the boss and its bore on it.
+#[test]
+fn a_round_over_a_leaning_hole_that_a_boss_covers_in_part_is_open_along_its_axis() {
+    let bare = [
+        ("solid.box", json!({"corner": [0, -40, -20], "length": 60, "width": 60, "height": 20, "operation": "new", "body_name": "B"})),
+        ("solid.box", json!({"corner": [0, 0, -20], "length": 60, "width": 20, "height": 26, "operation": "join", "targets": ["B"]})),
+    ];
+    let round = ("solid.fillet", json!({"edges": [[2, 0, 0]], "radius": 9}));
+    for (degrees, turn, deep, bore) in [(0.3_f64, 0.0_f64, 30.0, None), (0.5, 2.0, 30.0, Some(0.4)), (0.5, 4.5, 2.5, None), (1.1, 5.0, 0.6, None)] {
+        let lean = degrees.to_radians();
+        let axis = [lean.det_sin() * turn.det_cos(), lean.det_sin() * turn.det_sin(), lean.det_cos()];
+        let base = [30.0 - deep * axis[0], -3.0 - deep * axis[1], -deep * axis[2]];
+        let hole = |operation: &str| {
+            let mut hole = json!({"base": base, "axis": axis, "radius": 1, "height": deep + 40.0, "operation": operation});
+            if operation == "new" {
+                hole["body_name"] = json!("T");
+            } else {
+                hole["targets"] = json!(["B"]);
+            }
+            ("solid.cylinder", hole)
+        };
+        let mut stands = vec![upright([31.2, -3.4, -1.0], 0.9, 1.5, "join")];
+        stands.extend(bore.map(|r| upright([31.3, -3.4, -9.0], r, 80.0, "cut")));
+        let made = [&bare[..], &[hole("cut")], &stands, &[round.clone()]].concat();
+        let covered = json!({"base": [31.2, -3.4, -1], "axis": [0, 0, 1], "radius": 0.9, "height": 80, "operation": "cut", "targets": ["T"]});
+        let less =
+            [round.clone(), hole("new"), ("solid.cylinder", covered), ("solid.combine", json!({"target": "B", "tools": ["T"], "operation": "cut"}))];
+        let right = [&bare[..], &less, &stands].concat();
+        let (made, right) = (built(&made).unwrap(), built(&right).unwrap());
+        assert!((made - right).abs() < 1e-3, "{degrees} degrees, {deep} deep, bore {bore:?}: {made} against {right}");
+    }
 }
 
 /// A block with a wall across its 60, `high` over the floor, and holes and low bosses on the floor before
@@ -1127,31 +1166,65 @@ fn a_round_over_a_chamfered_hole_partly_under_a_boss_is_open_to_its_mouth() {
     assert!((got - 79_957.140).abs() < 1e-3, "{got}");
 }
 
-/// #41489: a hole that leans by 0.3 degrees, a boss over part of it. The opening runs along the hole and
-/// leaves the boss covered, as in the issue's order: 170715.418, where it was 16.301 mm³ too little.
+/// #41489: a hole that leans, a boss over part of it, where the wall is higher than the round or the boss is
+/// set on the floor. Up to 1.14 degrees the opening runs along the hole and leaves the boss covered: the
+/// round made first, then the hole less the boss, then the boss. From there on the round is refused;
+/// it was 2.5 to 3 mm³ too little.
 #[test]
-fn a_round_over_a_leaning_hole_partly_under_a_boss_is_open_along_it() {
-    let mut s = Session::default();
-    run(&mut s, "sketch.create", json!({"plane": {"origin": [0, 0, 0], "x_dir": [0, 1, 0], "y_dir": [0, 0, 1]}, "name": "S"}));
-    let wall = 7.946_991_962_942_505;
-    let outline = [[-60.0, -22.0], [12.0, -22.0], [12.0, wall], [0.0, wall], [0.0, 0.0], [-60.0, 0.0]];
-    run(&mut s, "sketch.line", json!({"points": outline, "closed": true}));
-    run(&mut s, "sketch.finish", json!({}));
-    run(&mut s, "solid.extrude", json!({"sketch": "S", "distance": 100, "operation": "new", "body_name": "B"}));
-    let hole = json!({
-        "base": [47.538_159_187_726_48, -2.429_654_861_023_742_7, -29.999_588_767_422_804],
-        "axis": [0.004_910_277_227_635_975, -0.001_817_826_942_173_970_6, 0.999_986_292_247_426_7],
-        "radius": 1.028_174_287_751_056_2, "height": 90, "operation": "cut", "targets": ["B"]
-    });
-    run(&mut s, "solid.cylinder", hole);
-    let boss = json!({
-        "base": [46.926_188_378_885_94, -2.273_718_127_157_422, -1], "axis": [0, 0, 1],
-        "radius": 1.144_730_047_167_131_8, "height": 1.646_408_971_135_122_6, "operation": "join", "targets": ["B"]
-    });
-    run(&mut s, "solid.cylinder", boss);
-    run(&mut s, "solid.fillet", json!({"edges": [[3, 0, 0]], "radius": 14.079_749_668_438_7}));
-    let got = volume(&mut s);
-    assert!((got - 170_715.418).abs() < 1e-3, "{got}");
+fn a_round_over_a_leaning_hole_partly_under_a_boss_is_open_along_it_or_refused() {
+    let round = ("solid.fillet", json!({"edges": [[2, 0, 0]], "radius": 9}));
+    for (high, deep, degrees) in [(30.0, 1.0, 0.3_f64), (30.0, 0.0, 1.1), (6.0, 0.0, 0.3), (6.0, 1.0, 1.5), (30.0, 1.0, 1.5), (6.0, 0.0, 3.0)] {
+        let bare = [
+            ("solid.box", json!({"corner": [0, -40, -20], "length": 60, "width": 60, "height": 20, "operation": "new", "body_name": "B"})),
+            ("solid.box", json!({"corner": [0, 0, -20], "length": 60, "width": 20, "height": 20.0 + high, "operation": "join", "targets": ["B"]})),
+        ];
+        let lean = degrees.to_radians();
+        let (base, axis) = ([30.0 - 30.0 * lean.det_sin(), -3.0, -30.0 * lean.det_cos()], [lean.det_sin(), 0.0, lean.det_cos()]);
+        let hole = json!({"base": base, "axis": axis, "radius": 1, "height": 80, "operation": "cut", "targets": ["B"]});
+        let tool = json!({"base": base, "axis": axis, "radius": 1, "height": 80, "operation": "new", "body_name": "T"});
+        let covered = json!({"base": [31.2, -3.4, -deep], "axis": [0, 0, 1], "radius": 0.9, "height": 80, "operation": "cut", "targets": ["T"]});
+        let boss = [upright([31.2, -3.4, -deep], 0.9, 0.5 + deep, "join")];
+        let made = built(&[&bare[..], &[("solid.cylinder", hole)], &boss, &[round.clone()]].concat());
+        if degrees > 1.14 {
+            assert!(made.is_err(), "wall {high}, boss {deep} deep, {degrees} degrees: {made:?}");
+            continue;
+        }
+        let less = [
+            round.clone(),
+            ("solid.cylinder", tool),
+            ("solid.cylinder", covered),
+            ("solid.combine", json!({"target": "B", "tools": ["T"], "operation": "cut"})),
+        ];
+        let (made, right) = (made.unwrap(), built(&[&bare[..], &less, &boss].concat()).unwrap());
+        assert!((made - right).abs() < 1e-3, "wall {high}, boss {deep} deep, {degrees} degrees: {made} against {right}");
+    }
+}
+
+/// #41489: beside a wall 30 high, a leaning hole that a boss covers in part changes nothing over another one 20
+/// away that leans by 1.1 degrees with no boss: the two together take from the round what each does alone.
+#[test]
+fn a_round_over_a_covered_leaning_hole_leaves_a_bare_one_as_it_is() {
+    let hole = |x: f64, degrees: f64| {
+        let lean = degrees.to_radians();
+        let base = [x - 30.0 * lean.det_sin(), -3.0, -30.0 * lean.det_cos()];
+        (
+            "solid.cylinder",
+            json!({"base": base, "axis": [lean.det_sin(), 0, lean.det_cos()], "radius": 1, "height": 80, "operation": "cut", "targets": ["B"]}),
+        )
+    };
+    let (covered, bare, boss) = (hole(20.0, 0.3), hole(40.0, 1.1), upright([21.2, -3.4, -1.0], 0.9, 1.5, "join"));
+    let added = |features: &[(&'static str, serde_json::Value)]| {
+        let block = [
+            ("solid.box", json!({"corner": [0, -40, -20], "length": 60, "width": 60, "height": 20, "operation": "new", "body_name": "B"})),
+            ("solid.box", json!({"corner": [0, 0, -20], "length": 60, "width": 20, "height": 50, "operation": "join", "targets": ["B"]})),
+        ];
+        let part = [&block[..], features].concat();
+        let round = [("solid.fillet", json!({"edges": [[2, 0, 0]], "radius": 9}))];
+        built(&[&part[..], &round].concat()).unwrap() - built(&part).unwrap()
+    };
+    let (none, one, other) = (added(&[]), added(&[covered.clone(), boss.clone()]), added(&[bare.clone()]));
+    let both = added(&[covered, boss, bare]);
+    assert!((both - (one + other - none)).abs() < 1e-4, "{both} against {}", one + other - none);
 }
 
 /// #41489 where it can't be told how much of the hole the boss covers, since it narrows from its foot on:

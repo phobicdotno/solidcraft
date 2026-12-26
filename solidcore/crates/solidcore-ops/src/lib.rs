@@ -261,7 +261,6 @@ pub use blend::FitRefusal;
 pub use blend::FitSearch;
 pub use blend::Hole;
 pub use blend::HoleEdge;
-pub use blend::LeaningOpening;
 pub use blend::Lids;
 pub use blend::OverHoles;
 pub use blend::Raised;
