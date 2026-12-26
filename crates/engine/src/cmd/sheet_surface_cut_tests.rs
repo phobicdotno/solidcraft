@@ -3542,7 +3542,7 @@ fn overlapping_holes_inside_a_wide_bend_never_take_the_whole_bend() {
 
 /// `steps` (from x, to x, up to z) of boxes through the bend of [`bend_of`]'s part, from y = -5 to 8,
 /// joined to one tool and cut at once. `dz` puts them on a part whose sheet lies that much higher.
-fn stepped_cut(s: &mut Session, steps: &[(f64, f64, f64)], dz: f64) -> Result<Value> {
+fn stepped_cut(s: &mut Session, steps: &[(f64, f64, f64)], dz: f64) -> crate::Result<Value> {
     for (i, &(x, to, z)) in steps.iter().enumerate() {
         let mut p = json!({"corner": [x, -5, -10], "length": to - x, "width": 13, "height": z + dz + 10.0, "operation": "new", "body_name": "Tool"});
         if i > 0 {
