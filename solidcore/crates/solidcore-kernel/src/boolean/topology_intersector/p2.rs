@@ -1769,10 +1769,19 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
             std::collections::BTreeMap::new();
         let mut span_boxes: std::collections::BTreeMap<O, Option<Vec<Extent3d>>> =
             std::collections::BTreeMap::new();
+        let t_mode = std::env::var("SC39048REACH").unwrap_or_default(); // TEMP-39048
         for (ii, &f1) in faces1.iter().enumerate() {
             k.check_cancelled(OP_INTERSECT_TOPOLOGY)?;
             let pairs: Vec<usize> = match (&pair_search, boxes1.get(ii)) {
-                (Some(search), Some(box1)) => search.boxes_in_box(box1, self.this_approx_tol_3d()),
+                (Some(search), Some(box1)) => {
+                    let mut widest: f64 = 0.0;
+                    if !t_mode.is_empty() {
+                        for &f in faces1.iter().chain(&faces2) {
+                            widest = widest.max(tol_of(brep, f)?);
+                        }
+                    }
+                    search.boxes_in_box(box1, self.this_approx_tol_3d().max(2.0 * widest))
+                }
                 _ => (0..faces2.len()).collect(),
             };
             for jj in pairs {
@@ -1797,7 +1806,23 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
                 }
 
                 // No existing SSI, check coincidence or intersection.
-                let tol = self.this_approx_tol_3d();
+                let near = self.this_approx_tol_3d();
+                let mut tol = near;
+                if !t_mode.is_empty() {
+                    let plane = |s: Option<O>| s.and_then(|s| brep.surface(s)).and_then(plane_of);
+                    if let (Some(p1), Some(p2)) = (plane(s1), plane(s2)) {
+                        let (t1, t2) = (tol_of(brep, f1)?, tol_of(brep, f2)?);
+                        let sine = p1.1.cross(p2.1).length();
+                        // steep pairs only where the mode ends in s
+                        if sine > if t_mode.ends_with('s') { 0.17 } else { 0.0 } {
+                            tol = tol.max(if t_mode.contains('1') {
+                                max2(t1, t2)
+                            } else {
+                                xsect_tol_3d_from_zones(k, t1, t2)
+                            });
+                        }
+                    }
+                }
 
                 // (WR-527) no work - faces farther apart than the intersection
                 // tolerance cannot meet
@@ -1904,6 +1929,11 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
                     }
                     _ => tol,
                 };
+                let coinc_tol = if tol > near && coinc_tol <= tol {
+                    near
+                } else {
+                    coinc_tol
+                };
                 let (are_coincident, _coincident_distance) =
                     surface_coincidence_check(k, brep, surf1, surf2, coinc_tol, false)?;
 
@@ -1911,6 +1941,16 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
                 // whose crossing lies inside a coincident pair of their faces make no curve,
                 // no edge definition and no vertex definitions for it
                 if !are_coincident && crossing_inside_coincident_pair(k, brep, f1, f2)? {
+                    // (#35697) kept, for the result check that the merge left at most one
+                    // face of the pair where both lie
+                    if let (Some(a), Some(b)) = (
+                        super::coincident_strip::plane_axis(brep, f1),
+                        super::coincident_strip::plane_axis(brep, f2),
+                    ) {
+                        if !self.coincident_strip_normals.contains(&[a, b]) {
+                            self.coincident_strip_normals.push([a, b]);
+                        }
+                    }
                     continue;
                 }
 
@@ -1924,7 +1964,7 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
                     brep,
                     f1,
                     f2,
-                    tol,
+                    if t_mode.starts_with('b') { near } else { tol },
                     ang_tol_deg,
                     Some(&mut uv_curves1),
                     Some(&mut uv_curves2),
@@ -1938,6 +1978,33 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
                     },
                     Some(are_coincident),
                 )?;
+                if t_mode.starts_with('b')
+                    && tol > near
+                    && fi.curves_3d.is_empty()
+                    && int_pts.is_empty()
+                {
+                    uv_curves1.clear();
+                    uv_curves2.clear();
+                    fi = face_face_intersect_curves(
+                        k,
+                        brep,
+                        f1,
+                        f2,
+                        tol,
+                        ang_tol_deg,
+                        Some(&mut uv_curves1),
+                        Some(&mut uv_curves2),
+                        Some(&mut int_pts),
+                        &FaceIntersectOutputs {
+                            this_crv_classes: true,
+                            other_crv_classes: true,
+                            cc_3d_crvs: true,
+                            this_cc_uv_crvs: true,
+                            other_cc_uv_crvs: true,
+                        },
+                        Some(are_coincident),
+                    )?;
+                }
 
                 // All of the curves created in FaceIntersect() are copied into new
                 // EdgeDefinition objects and deleted here (SmObjsDelete).

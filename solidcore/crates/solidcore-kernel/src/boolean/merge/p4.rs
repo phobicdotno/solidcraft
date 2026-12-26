@@ -461,6 +461,10 @@ pub trait ManifoldIntersector {
         faces: &[FaceId],
         keep_wires: Option<&[EdgeId]>,
     ) -> Result<()>;
+    /// Not upstream (#35697): the planar face pairs whose crossing the intersection declared
+    /// to lie inside one coincident pair of their pieces, each as the z axes of the two
+    /// planes' frames (`TopologyIntersector::coincident_strip_normals`).
+    fn coincident_strip_normals(&self) -> &[[Vec3; 2]];
 }
 
 /// Typed entities used for attribute identities; ids stay operand-local.
@@ -495,6 +499,47 @@ fn ignored<T>(result: Result<T>) -> Result<Option<T>> {
         Err(error) if error.is_unported_or_cancelled() => Err(error),
         Err(_) => Ok(None),
     }
+}
+
+/// TEMP-39048: the rules of #35700 and #35743
+pub(crate) fn t_sheet() -> bool {
+    std::env::var_os("SC39048SHEET").is_some()
+}
+
+/// TEMP-39048
+fn t_on() -> bool {
+    std::env::var_os("SC39048DIAG").is_some()
+}
+
+/// TEMP-39048
+fn t_face(b: &Brep, f: FaceId) -> String {
+    let points: Vec<String> = crate::topology::face::p4::vertices(b, f, None, false, None)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| b.vertex(v).ok())
+        .map(|v| format!("({:.6} {:.6} {:.6})", v.point.x, v.point.y, v.point.z))
+        .collect();
+    format!("{f:?} [{}]", points.join(" "))
+}
+
+/// TEMP-39048
+fn t_edge(b: &Brep, e: EdgeId) -> String {
+    let Ok(record) = b.edge(e) else {
+        return format!("{e:?}");
+    };
+    let (start, end) = edge::start_end_vertices(b, e).unwrap_or((None, None));
+    let points: Vec<String> = [start, end]
+        .into_iter()
+        .flatten()
+        .filter_map(|v| b.vertex(v).ok())
+        .map(|v| {
+            format!(
+                "({:.7} {:.7} {:.7} tol {:.2e})",
+                v.point.x, v.point.y, v.point.z, v.tolerance
+            )
+        })
+        .collect();
+    format!("{e:?} tol {:.2e} [{}]", record.tolerance, points.join(" "))
 }
 
 fn pairs<A>(a: &[A], b: &[A]) -> Result<()> {
@@ -1758,6 +1803,128 @@ fn remate_edges_beside(
     Ok(())
 }
 
+/// Not upstream (#39048): marks and lists every pair of planar faces, one of each operand, that the
+/// same common edges bound, as one coincident pair ([`coincident_keep`]).
+///
+/// Every edge of the one is mated with an edge of the other and the other has no more. A planar
+/// face is what its boundary encloses, so two of them inside one boundary are one face, to the
+/// tolerance of its edges. Read edge by edge they are not always taken so: where the two planes
+/// cross at 1e-5 rad the radial sector is read on whichever side rounding puts it, and a tool's end
+/// face lying on the part's side was kept as a sheet in the outside while the part's was deleted.
+///
+/// # Errors
+///
+/// Those of the topology walks and of relating the faces.
+fn pair_faces_of_one_boundary(
+    kernels: &BooleanKernels<'_>,
+    primary: &mut Brep,
+    other: &mut Brep,
+    state: &mut ManifoldState,
+    intersector: &mut impl ManifoldIntersector,
+    operation: BooleanOperation,
+    marks: (MarkType, MarkType),
+    faces: &mut Faces,
+) -> Result<()> {
+    use crate::surface::surface::{Surface, SurfaceKind};
+    let mates: BTreeMap<EdgeId, EdgeId> = state
+        .edges
+        .iter()
+        .copied()
+        .zip(state.other_edges.iter().copied())
+        .collect();
+    let normal = |b: &Brep, f: FaceId| -> Result<Option<Vec3>> {
+        let Some(SurfaceKind::Plane(plane)) = b.face(f)?.surface.as_ref().map(Surface::kind) else {
+            return Ok(None);
+        };
+        Ok(Some(plane.position().z_axis()))
+    };
+    // the face's plane's normal turned as its upward face use, and that use's two regions
+    let sides =
+        |b: &Brep, f: FaceId, normal: Vec3| -> Result<Option<(Vec3, (RegionId, RegionId))>> {
+            let Some(fu) = face::upward_faceuse(b, f)? else {
+                return Ok(None);
+            };
+            let turned = if eu::faceuse_orientation(b, fu)? == OrientType::Opposite {
+                -normal
+            } else {
+                normal
+            };
+            Ok(Some((turned, region_pair(b, fu)?)))
+        };
+    let mut asked = BTreeSet::new();
+    for &edge in &state.edges {
+        for pf in edge::faces(primary, edge, None)? {
+            if !asked.insert(pf) {
+                continue;
+            }
+            let Some(pn) = normal(primary, pf)? else {
+                continue;
+            };
+            let boundary: BTreeSet<EdgeId> =
+                traverser::face_edges(primary, pf)?.into_iter().collect();
+            let mated: BTreeSet<EdgeId> = boundary
+                .iter()
+                .filter_map(|e| mates.get(e).copied())
+                .collect();
+            let Some(&first) = mated.first().filter(|_| mated.len() == boundary.len()) else {
+                continue;
+            };
+            for of in edge::faces(other, first, None)? {
+                let Some(on) = normal(other, of)? else {
+                    continue;
+                };
+                let theirs: BTreeSet<EdgeId> =
+                    traverser::face_edges(other, of)?.into_iter().collect();
+                if theirs != mated {
+                    continue;
+                }
+                let (Some((pn, p)), Some((on, o))) =
+                    (sides(primary, pf, pn)?, sides(other, of, on)?)
+                else {
+                    continue;
+                };
+                let o = if pn.dot(on) < 0.0 { (o.1, o.0) } else { o };
+                let (Some(p0), Some(p1), Some(o0), Some(o1)) = (
+                    decided_void(primary, p.0)?,
+                    decided_void(primary, p.1)?,
+                    decided_void(other, o.0)?,
+                    decided_void(other, o.1)?,
+                ) else {
+                    continue;
+                };
+                let same_side = p0 == o0 && p1 == o1;
+                let non_solid = p0 == o0 && p1 != o1;
+                let Some(keep) = coincident_keep(operation, same_side, non_solid, None) else {
+                    continue;
+                };
+                if t_on() {
+                    eprintln!(
+                        "S39048 one boundary {} | {} same {same_side} keep {keep}",
+                        t_face(primary, pf),
+                        t_face(other, of)
+                    );
+                }
+                intersector.relate_faces(primary, pf, other, of)?;
+                state
+                    .primary_marks
+                    .mark(kernels.primary, Entity::Face(pf), marks.0);
+                state
+                    .other_marks
+                    .mark(kernels.other(), Entity::Face(of), marks.1);
+                if keep {
+                    faces.keep.push(pf);
+                    faces.other_keep.push(of);
+                } else {
+                    faces.delete.push(pf);
+                    faces.other_delete.push(of);
+                }
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 // One direction of the common-edge face classification. Coincidence is always
 // recorded primary-to-other, including when reached from an other edge use.
 fn classify_edge_faces(
@@ -2029,6 +2196,14 @@ fn classify_edge_faces(
                     | BooleanOperation::Intersection
             ) && within_partner(kernels, primary, pf, other, of, reverse)?;
             let keep = coincident_keep(operation, same_side, non_solid, None);
+            if t_on() {
+                eprintln!(
+                    "S39048 coincident rev {reverse} pf {} of {} zero {} same {same_side} keep {keep:?}",
+                    t_face(primary, pf),
+                    t_face(other, of),
+                    sector.zero_sector
+                );
+            }
             let partner_marked = if reverse {
                 state
                     .primary_marks
@@ -2312,6 +2487,14 @@ fn classify_edge_faces(
             } else {
                 None
             };
+            if t_on() {
+                eprintln!(
+                    "S39048 sector rev {reverse} source {} void {} flood {:?}",
+                    t_face(if reverse { other } else { primary }, source_face),
+                    void(opposite, r)?,
+                    collected
+                );
+            }
             if let Some(mut keep) =
                 region_keep(operation, reverse, void(opposite, r)? != 0, slice_same)
             {
@@ -3420,6 +3603,14 @@ fn classify_remaining(
                     faces.other_sets.push(collected.clone());
                 }
             }
+            if t_on() {
+                eprintln!(
+                    "S39048 remaining rev {reverse} source {} region void {} flood {:?}",
+                    t_face(source, f),
+                    void(opposite, region)?,
+                    collected
+                );
+            }
             if let Some(keep) = region_keep(operation, reverse, void(opposite, region)? != 0, None)
             {
                 match (reverse, keep) {
@@ -4464,18 +4655,16 @@ fn delete_stale_caches(primary: &mut Brep) -> Result<()> {
     crate::topology::brep::p2::delete_stale_caches::<()>(primary, &mut BTreeMap::new())
 }
 
-/// A non-separating cone patch in the outside region is removable only when its
-/// interior lies in open void after omitting the patch. Imprinting has already
-/// split faces at boundary crossings, so this class applies to the whole patch.
-/// The exact trimmed-surface query checks the remaining boundary too: an on-face,
-/// edge or vertex answer is not proof of void on both sides. No offset is needed.
-fn void_sided_cone(k: &mut Kernel, b: &mut Brep, f: FaceId) -> Result<bool> {
-    use crate::surface::implicit::{AnalyticSupport, Implicit};
-    let cone = b.face(f)?.surface.as_ref().and_then(AnalyticSupport::of);
-    if !matches!(cone.map(|s| s.implicit()), Some(Implicit::Cone { tan_angle, .. }) if tan_angle != 0.0)
-    {
-        return Ok(false);
-    }
+/// A non-separating patch in the outside region (the infinite region on both sides) is
+/// removable only when its interior lies in open void after omitting the patch. Imprinting
+/// has already split faces at boundary crossings, so this class applies to the whole patch.
+/// The exact trimmed-surface query checks the remaining boundary too: an on-face, edge or
+/// vertex answer is not proof of void on both sides. No offset is needed. Neither proof
+/// reads the patch's surface kind: a cone (#2963) and a plane (#35742) are removed alike.
+///
+/// Each face of a piece whose material has joined the outside passes here too, so the patch goes
+/// only when [`sheets_bounding_nothing`] proved it as well.
+fn void_sided_sheet(k: &mut Kernel, b: &mut Brep, f: FaceId) -> Result<bool> {
     let sides = face::face_side_regions(b, f)?;
     let Some(infinite) = b.infinite_region() else {
         return Ok(false);
@@ -4493,6 +4682,421 @@ fn void_sided_cone(k: &mut Kernel, b: &mut Brep, f: FaceId) -> Result<bool> {
     let pc = query.point_3d_classify(k, &mut without, point, 0.0, true)?;
     Ok(pc.point_class() == PointClassType::Region
         && pc.object() == without.infinite_region().map(EntityRef::Region))
+}
+
+/// Not upstream (#35742): a face and whether each side of it lies in material (`None` where the
+/// region's flag is undecided), the sides in [`face::face_side_regions`]' order.
+type SideMaterials = (FaceId, [Option<bool>; 2]);
+
+/// The [`SideMaterials`] of `b`'s faces.
+fn side_materials(b: &Brep) -> Result<Vec<SideMaterials>> {
+    let material = |r: Option<RegionId>| -> Result<Option<bool>> {
+        Ok(match r {
+            Some(r) => decided_void(b, r)?.map(|is_void| !is_void),
+            None => None,
+        })
+    };
+    let mut out = Vec::new();
+    for f in bp::faces(b, None)? {
+        let [one, two] = face::face_side_regions(b, f)?;
+        out.push((f, [material(one)?, material(two)?]));
+    }
+    Ok(out)
+}
+
+/// Not upstream (#35742): the faces that stay when `delete` goes and whose two sides both join
+/// the outside then: the outside grows from the infinite region across the deleted faces.
+fn faces_left_in_the_outside(b: &Brep, delete: &[FaceId]) -> Result<Vec<FaceId>> {
+    let Some(infinite) = b.infinite_region() else {
+        return Ok(Vec::new());
+    };
+    let deleted: BTreeSet<FaceId> = delete.iter().copied().collect();
+    let mut across: BTreeMap<RegionId, Vec<RegionId>> = BTreeMap::new();
+    for &f in &deleted {
+        if let [Some(one), Some(two)] = face::face_side_regions(b, f)? {
+            across.entry(one).or_default().push(two);
+            across.entry(two).or_default().push(one);
+        }
+    }
+    let mut outside = BTreeSet::from([infinite]);
+    let mut reached = vec![infinite];
+    while let Some(r) = reached.pop() {
+        for &next in across.get(&r).into_iter().flatten() {
+            if outside.insert(next) {
+                reached.push(next);
+            }
+        }
+    }
+    let mut left = Vec::new();
+    for f in bp::faces(b, None)? {
+        if deleted.contains(&f) {
+            continue;
+        }
+        if let [Some(one), Some(two)] = face::face_side_regions(b, f)? {
+            if outside.contains(&one) && outside.contains(&two) {
+                left.push(f);
+            }
+        }
+    }
+    Ok(left)
+}
+
+/// Whether the regularized `operation`'s result has material at a point, from whether the point
+/// lies in the material of the first and of the second operand (`None` undecided).
+fn material_of_result(
+    operation: BooleanOperation,
+    first: Option<bool>,
+    second: Option<bool>,
+) -> Option<bool> {
+    let both = |one: Option<bool>, two: Option<bool>| match (one, two) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    };
+    match operation {
+        BooleanOperation::Intersection => both(first, second),
+        BooleanOperation::Difference => both(first, second.map(|m| !m)),
+        BooleanOperation::Union => both(first.map(|m| !m), second.map(|m| !m)).map(|void| !void),
+        _ => None,
+    }
+}
+
+/// Whether `at` lies in the material of `b`, whose regions `material` tells; `None` on or
+/// within `b`'s own tolerance of its boundary, and where that isn't decided.
+fn material_at(
+    k: &Kernel,
+    query: &BrepQuery<'_>,
+    b: &mut Brep,
+    material: &BTreeMap<RegionId, Option<bool>>,
+    at: Point3,
+) -> Result<Option<bool>> {
+    let pc = p1::classify_point_editing_disabled(k, query, b, at, 0.0, true)?;
+    Ok(match (pc.point_class(), pc.object()) {
+        (PointClassType::Region, Some(EntityRef::Region(r))) => material.get(&r).copied().flatten(),
+        _ => None,
+    })
+}
+
+/// The points `off` from face `f` of `b` on both its sides, at every point
+/// [`face::interior_line_samples`] gives.
+fn points_beside(k: &Kernel, b: &mut Brep, f: FaceId, off: f64) -> Result<Vec<Point3>> {
+    k.check_cancelled(OP)?;
+    let mut out = Vec::new();
+    for p in face::interior_line_samples(k, b, f, 0.45)? {
+        let (_, normal) = interior_face_sides(k, b, f, p)?;
+        let step = normal.unitize_or_z() * off;
+        out.extend([p + step, p - step]);
+    }
+    Ok(out)
+}
+
+/// Not upstream (#35742): the faces [`faces_left_in_the_outside`] finds, when the operands
+/// themselves prove that none of them bounds material of the result; none of them otherwise.
+/// It runs before `delete` goes, while both operands still stand: `other` as it is, the first
+/// one in a copy of `primary` less the faces the merge has put in (those not in `before`, which
+/// holds the first operand's faces with the material on their sides).
+///
+/// A stray sheet and the faces of a piece whose material has leaked into the outside look the
+/// same in the result: the outside on both sides, and open void round each face once it alone
+/// is left out. The operands tell them apart. Each face is tested at every point
+/// [`face::interior_line_samples`] gives, on both sides, and there the result must be void by
+/// the operands' own classes and the operation's truth table.
+///
+/// The points lie twice the intersection tolerance off the face. A face may stand for one of the
+/// other operand up to that tolerance away (a coincident pair), and a point nearer to a boundary
+/// than the operand's own tolerance has no class; at twice the distance it is past both. An
+/// undecided class proves nothing.
+///
+/// What is lost of a real piece can only be a crumb: every face it has left is tested, those
+/// across its width too, whose points inside it find material or no class. So it is taken for
+/// sheets only when it is thinner than twice the tolerance along each face's normal at every
+/// point tested. One face that isn't proved therefore keeps them all, and the result is refused
+/// for them where it is not a closed solid.
+///
+/// What stays must show material by the same test, at one point at least. A result thinner than
+/// that all over is a sliver the operands' tolerances leave open, and dropping sheets from it
+/// would only make it look closed.
+///
+/// # Errors
+///
+/// Those of the copies, the topology walks and the removal of the faces; cancellation.
+fn sheets_bounding_nothing(
+    kernels: &mut BooleanKernels<'_>,
+    primary: &Brep,
+    other: &Brep,
+    before: &[SideMaterials],
+    delete: &[FaceId],
+    operation: BooleanOperation,
+) -> Result<BTreeSet<FaceId>> {
+    use crate::geom::tol::{brep_zone_tol_3d, xsect_tol_3d_from_zones, SmallTopoType};
+    let left = faces_left_in_the_outside(primary, delete)?;
+    if left.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let zone = |k: &Kernel, b: &Brep| brep_zone_tol_3d(k, b, SmallTopoType::NormalSize);
+    let off = 2.0
+        * xsect_tol_3d_from_zones(
+            kernels.primary,
+            zone(kernels.primary, primary),
+            zone(kernels.other(), other),
+        );
+    let mut first = primary.clone_for_trial_keeping_definitions()?;
+    let mut second = other.clone_for_trial_keeping_definitions()?;
+    let mut beside = Vec::new();
+    for &f in &left {
+        let points = points_beside(kernels.primary, &mut first, f, off)?;
+        if points.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        beside.extend(points);
+    }
+    // the other faces that stay, for the material they must show below
+    let gone: BTreeSet<FaceId> = delete.iter().chain(&left).copied().collect();
+    let mut around = Vec::new();
+    for f in bp::faces(&first, None)? {
+        if !gone.contains(&f) {
+            around.extend(ignored(points_beside(kernels.primary, &mut first, f, off))?);
+        }
+    }
+    let own: BTreeSet<FaceId> = before.iter().map(|&(f, _)| f).collect();
+    let put_in: Vec<FaceId> = bp::faces(&first, None)?
+        .into_iter()
+        .filter(|f| !own.contains(f))
+        .collect();
+    crate::topology::brep::p5::remove_faces(kernels.primary, &mut first, true, &put_in)?;
+    // the regions the removal joined again are told by the sides of the operand's own faces
+    let mut first_material: BTreeMap<RegionId, Option<bool>> = BTreeMap::new();
+    for &(f, sides) in before {
+        for (r, material) in face::face_side_regions(&first, f)?.into_iter().zip(sides) {
+            if let Some(r) = r {
+                let known = first_material.entry(r).or_insert(material);
+                if *known != material {
+                    *known = None;
+                }
+            }
+        }
+    }
+    let mut second_material = BTreeMap::new();
+    for r in bp::regions(&second, None)? {
+        second_material.insert(r, decided_void(&second, r)?.map(|is_void| !is_void));
+    }
+    let first_query = BrepQuery::of_brep(&first);
+    let second_query = BrepQuery::of_brep(&second);
+    let mut material_beside = |kernels: &BooleanKernels<'_>, at: Point3| -> Result<Option<bool>> {
+        kernels.primary.check_cancelled(OP)?;
+        let in_first = material_at(
+            kernels.primary,
+            &first_query,
+            &mut first,
+            &first_material,
+            at,
+        )?;
+        let in_second = material_at(
+            kernels.other(),
+            &second_query,
+            &mut second,
+            &second_material,
+            at,
+        )?;
+        Ok(material_of_result(operation, in_first, in_second))
+    };
+    for at in beside {
+        if material_beside(kernels, at)? != Some(false) {
+            return Ok(BTreeSet::new());
+        }
+    }
+    for at in around.into_iter().flatten() {
+        if ignored(material_beside(kernels, at))?.flatten() == Some(true) {
+            return Ok(left.into_iter().collect());
+        }
+    }
+    Ok(BTreeSet::new())
+}
+
+/// Not upstream (#35742): whether `b` without the faces `sheets` is closed and encloses a
+/// positive volume, by the certified enclosure of it. A sliver thinner than the tolerance can
+/// come out of the merge inside out, two planes that cross within the tolerance taken in the
+/// wrong order along part of it: not closed with its sheets, it would look like a solid without.
+///
+/// # Errors
+///
+/// Those of the copy; cancellation.
+fn encloses_material_without(k: &mut Kernel, b: &Brep, sheets: &[FaceId]) -> Result<bool> {
+    use crate::mass::enclosure::{volume_sign, VolumeSign};
+    let mut without = b.clone_for_trial_keeping_definitions()?;
+    let removed = crate::topology::brep::p5::remove_faces(k, &mut without, true, sheets);
+    if ignored(removed)?.is_none() {
+        return Ok(false);
+    }
+    without.set_editing_enabled(false);
+    without.refresh_cached_topology();
+    let sign = ignored(volume_sign(k, &mut without))?;
+    Ok(matches!(sign, Some(VolumeSign::Positive(_))))
+}
+
+/// Not upstream: whether at each edge of `b` with more than two faces, where the radial order is
+/// the merge's reading of faces that meet there, the faces read in order round the edge
+/// (`edges_read_in_radial_order`, which reads the order alone from the geometry: it needs no
+/// naming scheme, which a result of B-reps recording none lacks though it is valid). Such edges
+/// are few, so the check costs little.
+///
+/// # Errors
+///
+/// Those of the topology walks and of the radial walk.
+pub(crate) fn crowded_edges_in_radial_order(k: &mut Kernel, b: &mut Brep) -> Result<bool> {
+    let mut crowded = Vec::new();
+    for e in bp::edges(b, None)? {
+        if edge::faces(b, e, None)?.len() > 2 {
+            crowded.push(e);
+        }
+    }
+    Ok(crowded.is_empty()
+        || crate::topology::brep::validation::edges_read_in_radial_order(k, b, &crowded)?)
+}
+
+/// Not upstream (#35697): a region of a Boolean's result that a declared coincident pair closes
+/// by itself ([`coincident_pair_lens`]).
+struct PairLens {
+    /// The region between the pair's faces.
+    region: RegionId,
+    /// The one region on the other side of every face that bounds it.
+    around: RegionId,
+    /// The faces that bound it, all on the pair's two planes.
+    faces: Vec<FaceId>,
+}
+
+/// Not upstream (#35697): the first region of `b` that the faces of one declared coincident pair
+/// close by themselves, a separate piece that is no solid (or a gap that is no void). `pairs`
+/// are the z axes of the two planes of each pair of faces the intersection took for one
+/// coincident pair and made no edge for where they cross
+/// ([`ManifoldIntersector::coincident_strip_normals`]).
+///
+/// The region is told by its boundary alone: every face with the region on one side lies on a
+/// plane with one of the pair's two axes, both axes are among them, and the other side of all of
+/// them is one region, solid where this one is void and void where it is solid.
+///
+/// No part, however small, is bounded so. The boundary of a bounded solid whose faces are planar
+/// has face normals that span space: with every normal in the span of two directions `a` and
+/// `b`, a line along `a x b` through an inside point would never leave the solid. So a region
+/// with such a boundary has no wall across `a x b`: the walls it should have there were less
+/// than the tolerance high, and the imprint made each one edge. Its thickness is bounded by those
+/// edges too, with no tolerance of this rule's own: each lies on both planes within its
+/// tolerance, and the distance from one plane is affine over a face on the other, so it is
+/// largest on the face's boundary. The two faces are the one coincident pair the intersection
+/// declared, which bounds nothing between them.
+///
+/// A sliver joined to the body round it (a face of the region on a third plane, or on a curved
+/// surface, or two regions on the other side) is part of that body and is not returned, nor is a
+/// solid lens when `b` has no other solid region: nothing would be left.
+///
+/// # Errors
+///
+/// Those of the topology walks.
+fn coincident_pair_lens(b: &Brep, pairs: &[[Vec3; 2]]) -> Result<Option<PairLens>> {
+    use crate::surface::surface::{Surface, SurfaceKind};
+    if pairs.is_empty() {
+        return Ok(None);
+    }
+    // each face with the axis of its plane (none on another surface) and its two sides
+    let mut sides = Vec::new();
+    for f in bp::faces(b, None)? {
+        let axis = match b.face(f)?.surface.as_ref().map(Surface::kind) {
+            Some(SurfaceKind::Plane(plane)) => Some(plane.position().z_axis()),
+            _ => None,
+        };
+        sides.push((f, axis, face::face_side_regions(b, f)?));
+    }
+    let infinite = b.infinite_region();
+    let regions = bp::regions(b, None)?;
+    let mut solids = 0_usize;
+    for &r in &regions {
+        solids += usize::from(Some(r) != infinite && void(b, r)? == 0);
+    }
+    // the same direction, either way round: the merge reverses a face, not its plane's axis
+    let on = |axis: Vec3, z: Vec3| axis == z || axis == -z;
+    for &region in &regions {
+        let is_void = void(b, region)?;
+        if Some(region) == infinite || (is_void == 0 && solids < 2) {
+            continue;
+        }
+        let bounding: Vec<_> = sides
+            .iter()
+            .filter(|(_, _, s)| s.contains(&Some(region)))
+            .collect();
+        let closed_by = |[p, q]: &[Vec3; 2]| {
+            let on_plane = |n: Vec3| {
+                bounding
+                    .iter()
+                    .any(|(_, axis, _)| axis.is_some_and(|z| on(n, z)))
+            };
+            on_plane(*p)
+                && on_plane(*q)
+                && bounding
+                    .iter()
+                    .all(|(_, axis, _)| axis.is_some_and(|z| on(*p, z) || on(*q, z)))
+        };
+        if !pairs.iter().any(closed_by) {
+            continue;
+        }
+        let beyond: BTreeSet<Option<RegionId>> = bounding
+            .iter()
+            .map(|(_, _, s)| match s {
+                [Some(one), other] if *one == region => *other,
+                [one, _] => *one,
+            })
+            .collect();
+        let (Some(&Some(around)), 1) = (beyond.first(), beyond.len()) else {
+            continue;
+        };
+        if around == region || !matches!((is_void, void(b, around)?), (0, 1) | (1, 0)) {
+            continue;
+        }
+        return Ok(Some(PairLens {
+            region,
+            around,
+            faces: bounding.iter().map(|(f, _, _)| *f).collect(),
+        }));
+    }
+    Ok(None)
+}
+
+/// Not upstream (#35697): deletes every piece of the result that a declared coincident pair
+/// closes by itself ([`coincident_pair_lens`]), and leaves the region round it as it was. The
+/// merge's rule for a coincident pair (`coincident_keep`) leaves at most one face of it; a pair
+/// both of whose faces were kept, each classified without the other, is deleted whole where the
+/// two close a piece of their own. One left in the body is refused by the result's check
+/// (`api_brep::coincident_strips_kept_once`).
+///
+/// The regions are read from the faces' order round the edges, so where that order is wrong at
+/// an edge of more than two faces ([`crowded_edges_in_radial_order`]) they say nothing and no
+/// piece is deleted: the result's check refuses the body for it.
+///
+/// # Errors
+///
+/// Those of the topology walks and of the deletion; cancellation.
+fn drop_coincident_pair_lenses(
+    kernels: &mut BooleanKernels<'_>,
+    primary: &mut Brep,
+    intersector: &mut impl ManifoldIntersector,
+    attributes: &mut AttributeStore,
+) -> Result<()> {
+    // each turn deletes the faces of one region, so the loop ends with the faces
+    while let Some(lens) = coincident_pair_lens(primary, intersector.coincident_strip_normals())? {
+        kernels.primary.check_cancelled(OP)?;
+        if !crowded_edges_in_radial_order(kernels.primary, primary)? {
+            break;
+        }
+        let flag = void(primary, lens.around)?;
+        // no edge of the piece stays behind as a wire
+        intersector.delete_faces(kernels, primary, attributes, &lens.faces, Some(&[]))?;
+        // the deletion joins the two regions and keeps either
+        for r in [lens.around, lens.region] {
+            if primary.region(r).is_ok() {
+                primary.region_mut(r)?.set_is_void(flag);
+            }
+        }
+    }
+    Ok(())
 }
 
 // true means imprint-only or imprint/classify: preserve normal topology and exit.
@@ -4558,6 +5162,18 @@ fn editing_stages(
             BooleanOperation::Union | BooleanOperation::Difference | BooleanOperation::Intersection
         ) {
             mark_edges_beside_common(kernels, primary, other, state, marks)?;
+            if std::env::var_os("SC39048PAIR").is_some() {
+                pair_faces_of_one_boundary(
+                    kernels,
+                    primary,
+                    other,
+                    state,
+                    intersector,
+                    operation,
+                    marks,
+                    faces,
+                )?;
+            }
         }
         let mut done = true;
         // A snapshot is required: coincidence repair can invalidate the current
@@ -4618,9 +5234,35 @@ fn editing_stages(
         open_loop_evidence(kernels, primary, other, state, operation, faces)?
     };
     resolve_tangent_patches(kernels, state, faces, marks);
+    if t_on() {
+        eprintln!(
+            "S39048 {operation:?} loop closed {} settled {settled}",
+            state.intersection_loop_closed
+        );
+        for (&e, &oe) in state.edges.iter().zip(&state.other_edges) {
+            eprintln!(
+                "S39048 common {} | {}",
+                t_edge(primary, e),
+                t_edge(other, oe)
+            );
+        }
+    }
     let candidates = classify_remaining(kernels, primary, other, state, operation, marks, faces)?;
     if solid_operands && manifold && !options.cookie_cutter && !options.imprint_and_classify_faces {
         decide_live_faces(kernels, primary, other, operation, faces, &candidates)?;
+    }
+    if t_on() {
+        for (what, b, list) in [
+            ("keep", &*primary, &faces.keep),
+            ("delete", &*primary, &faces.delete),
+            ("other_keep", &*other, &faces.other_keep),
+            ("other_delete", &*other, &faces.other_delete),
+        ] {
+            for &f in list {
+                eprintln!("S39048 {what} {}", t_face(b, f));
+            }
+        }
+        eprintln!("S39048 open loop {open_loop:?}");
     }
     if operation != BooleanOperation::ExtractSeparate {
         repair_lists(primary, other, operation, faces)?;
@@ -4681,6 +5323,17 @@ fn editing_stages(
     } else {
         None
     };
+    // #35742: of two solids, what the first one's faces bound, before the other's are put in
+    let regularized = solid_operands
+        && matches!(
+            operation,
+            BooleanOperation::Union | BooleanOperation::Difference | BooleanOperation::Intersection
+        );
+    let before = if regularized {
+        side_materials(primary)?
+    } else {
+        Vec::new()
+    };
     if !options.cookie_cutter && operation != BooleanOperation::ExtractSeparate {
         if matches!(
             operation,
@@ -4717,6 +5370,20 @@ fn editing_stages(
         solid_leaks(primary, &faces.delete)?
     } else {
         Vec::new()
+    };
+    // a failed proof is none: what it would have proved stays
+    let sheets_proved = if regularized {
+        ignored(sheets_bounding_nothing(
+            kernels,
+            primary,
+            other,
+            &before,
+            &faces.delete,
+            operation,
+        ))?
+        .unwrap_or_default()
+    } else {
+        BTreeSet::new()
     };
     let joined = joined_without_data(primary, intersector, attributes, &faces.delete)?;
     intersector.delete_faces(
@@ -4793,24 +5460,40 @@ fn editing_stages(
         primary.region_mut(r)?.set_is_void(flag);
     }
     intersector.propagate_regions(kernels, primary, other, attributes, operation)?;
-    // #2963: remove only an extraneous cone sheet in an otherwise solid result.
-    // Region flags alone are provisional during extrusion and cannot prove this.
-    if solid_operands
-        && matches!(
-            operation,
-            BooleanOperation::Union | BooleanOperation::Difference | BooleanOperation::Intersection
-        )
+    if regularized {
+        // before the sheets below: until it goes, a piece only a coincident pair closes (#35697)
+        // passes for the solid region they need beside them
+        if t_sheet() {
+            drop_coincident_pair_lenses(kernels, primary, intersector, attributes)?;
+        }
+    }
+    // #2963, #35742: remove only an extraneous sheet (the outside region on both sides, proved
+    // by an exact classification without it) in an otherwise solid result. Region flags alone
+    // are provisional during extrusion and cannot prove this. The faces of a piece that leaked
+    // into the outside pass for sheets one by one, so none goes unless the operands proved of
+    // every face in the outside that it bounds nothing (`sheets_bounding_nothing`).
+    if t_sheet()
+        && !sheets_proved.is_empty()
         && bp::regions(primary, None)?
             .into_iter()
             .any(|r| primary.region(r).is_ok_and(|r| r.is_void() == 0))
     {
+        let outside = primary.infinite_region();
         let mut sheets = Vec::new();
+        let mut all_proved = true;
         for f in bp::faces(primary, None)? {
-            if ignored(void_sided_cone(kernels.primary, primary, f))? == Some(true) {
+            if face::face_side_regions(primary, f)? != [outside, outside] {
+                continue;
+            }
+            all_proved &= sheets_proved.contains(&f);
+            if ignored(void_sided_sheet(kernels.primary, primary, f))? == Some(true) {
                 sheets.push(f);
             }
         }
-        if !sheets.is_empty() {
+        if all_proved
+            && !sheets.is_empty()
+            && encloses_material_without(kernels.primary, primary, &sheets)?
+        {
             intersector.delete_faces(kernels, primary, attributes, &sheets, Some(&keep_wires))?;
         }
     }
