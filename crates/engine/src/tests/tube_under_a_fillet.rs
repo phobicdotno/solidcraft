@@ -1074,8 +1074,10 @@ fn a_round_over_a_hole_partly_under_a_boss_is_whole_over_the_boss() {
     let sunk = [31.0, -3.0, 1.0, 0.5, 1.0];
     let on_floor = [31.0, -3.0, 1.0, 0.5, 0.0];
     let into = |deep: f64| [31.0, -3.0, 1.0, 0.5, deep];
+    // where the kernel reads the holes: a thousandth of four times the part's diagonal and the round
+    let read_at = |high: f64| 0.004 * ((2.0 * 60.0 * 60.0 + (20.0 + high) * (20.0 + high)).sqrt() + CoveredHoles::ROUND);
     let shallow = |deep: f64| [30.0, -3.0, 1.0, deep];
-    let cases: [Covered; 17] = [
+    let cases: [Covered; 23] = [
         ("a boss on the floor's plane", 6.0, &[hole], &[on_floor]),
         ("a high wall", 30.0, &[hole], &[sunk]),
         ("a high wall, on the floor's plane", 30.0, &[hole], &[on_floor]),
@@ -1084,6 +1086,12 @@ fn a_round_over_a_hole_partly_under_a_boss_is_whole_over_the_boss() {
         ("0.01 into the floor, a high wall", 30.0, &[hole], &[into(0.01)]),
         ("0.009 into the floor, a high wall", 30.0, &[hole], &[into(0.009)]),
         ("0.003 into the floor", 6.0, &[hole], &[into(0.003)]),
+        ("0.005 into the floor", 6.0, &[hole], &[into(0.005)]),
+        ("0.3 into the floor", 6.0, &[hole], &[into(0.3)]),
+        ("as deep as the holes are read", 6.0, &[hole], &[into(read_at(6.0))]),
+        ("half as deep", 6.0, &[hole], &[into(0.5 * read_at(6.0))]),
+        ("as deep as the holes are read, a high wall", 30.0, &[hole], &[into(read_at(30.0))]),
+        ("half as deep, a high wall", 30.0, &[hole], &[into(0.5 * read_at(30.0))]),
         ("the hole alone", 30.0, &[hole], &[]),
         ("the boss alone", 30.0, &[], &[sunk]),
         ("two bosses", 6.0, &[hole], &[[31.2, -3.0, 1.0, 0.5, 0.0], [28.9, -3.2, 0.9, 0.3, 2.0]]),
