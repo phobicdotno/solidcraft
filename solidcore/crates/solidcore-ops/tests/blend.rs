@@ -45747,4 +45747,32 @@ fn a_foot_round_just_as_high_as_a_cross_hole_s_top_builds() {
             assert!((got - want).abs() < 1e-3, "{case}: {got}, want {want}");
         }
     }
+    // where the hole's column would come out behind the hole's end, on the far side of the boss, the
+    // round is refused rather than built with a piece missing there (#41236)
+    let part = with(
+        up(0.0, 40.0, 12.0),
+        up(12.0, 20.0, 30.0),
+        solidcore_ops::BooleanOp::Union,
+    );
+    let hole = round_bar(
+        [5.0, 0.0, 12.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        8.0,
+        60.0,
+    );
+    let b = with(part, hole, solidcore_ops::BooleanOp::Subtract);
+    let before = volume(&b);
+    let foot = edge_at(&b, [-20.0, 0.0, 12.0]);
+    let made = blend(&b, Blend::Round, &[foot], &[8.0], &[], Corners::Filled);
+    let want = if made.is_ok() {
+        boss_with_a_cross_hole(8.0, 12.0, 5.0, 8.0)
+    } else {
+        before
+    };
+    assert!(
+        (volume(&b) - want).abs() < 1e-3,
+        "{made:?}: {} for {want}",
+        volume(&b)
+    );
 }

@@ -6527,7 +6527,9 @@ fn blend_routes(
                 // stands, with that note
                 let note = crate::session::note();
                 match crate::attempts::run_opt("ops.blend.round_past_opening", || {
-                    past_opening::round_past_opening(body, order, edges, &each, options, split)
+                    past_opening::round_past_opening(
+                        body, order, edges, &each, options, split, false,
+                    )
                 }) {
                     Ok(Some(made)) => {
                         return Ok(Blended {
@@ -6914,7 +6916,8 @@ fn blend_routes(
         // an opening's wall and that the kernel fails to build: the round on the part before the
         // opening was cut, as where the end overflows its side edge above. A round just as high as
         // a cross hole's top touches the hole's rim in one point, and the executive finds no
-        // surface for it. On the filled part there is no such touch
+        // surface for it. On the filled part there is no such touch. Not where the opening's column
+        // comes out behind its floor: that round would lose a piece on the part's far side
         Err(refused)
             if matches!(
                 refused,
@@ -6932,7 +6935,7 @@ fn blend_routes(
             let note = crate::session::note();
             let failed = crate::session::failed_so_far();
             match crate::attempts::run_opt("ops.blend.round_past_opening", || {
-                past_opening::round_past_opening(body, order, edges, &each, options, split)
+                past_opening::round_past_opening(body, order, edges, &each, options, split, true)
             }) {
                 Ok(Some(made)) => Ok(Blended {
                     dropped: vec![false; edges.len()],

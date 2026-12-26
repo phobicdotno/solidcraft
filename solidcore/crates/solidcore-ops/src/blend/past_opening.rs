@@ -170,7 +170,9 @@ fn within(column: &Body, s: Support) -> Result<Option<Body>> {
 /// `body` takes the result; the faces the round made, by index in its face list. `None`,
 /// `body` untouched, where the kernel plans no such end, a boolean gives nothing, the edges are
 /// not found again on the filled part, one of them runs on past the openings there into an edge
-/// that was not picked, or the round there is refused.
+/// that was not picked, or the round there is refused. With `one_piece`, neither is it built where
+/// an opening's column comes out again behind the opening's floor: what is cut away at the end would
+/// take a piece of the round on the part's far side with it (#41236).
 ///
 /// # Errors
 /// The round's cancellation, the session running out of fuel, and [`Error::ChangedMeanwhile`]
@@ -182,6 +184,7 @@ pub(super) fn round_past_opening(
     each: &[f64],
     options: BlendOptions,
     split: SplitEnds,
+    one_piece: bool,
 ) -> Result<Option<Vec<usize>>> {
     let Some(&radius) = each.first() else {
         return Ok(None);
@@ -262,6 +265,9 @@ pub(super) fn round_past_opening(
         else {
             return Ok(None);
         };
+        if one_piece && tool.solid_count()? != 1 {
+            return Ok(None);
+        }
         columns.push(col);
         tools.push(tool);
     }
