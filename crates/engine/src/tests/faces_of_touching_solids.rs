@@ -1,6 +1,6 @@
 //! #41255: two solids of one body that touch each have a face at a point in the wall between them. A
 //! feature that changes a face took the one that came first in the file, whichever was meant, also
-//! when it was given by name.
+//! when it was given by name. #41481: a shell of such a body left one of them filled in, or a wall out.
 
 use super::*;
 use cad_values::Vec3;
@@ -313,5 +313,60 @@ fn a_move_between_touching_solids_saved_by_older_releases_keeps_its_face() {
         assert_eq!(built["errors"], 0, "{release}: {built}");
         let again = volume_of_all(&mut s);
         assert!((again - want).abs() < 1e-6, "{release}: {again} for {want}");
+    }
+}
+
+/// #41481: a shell of 1 hollows every one of the boxes that touch, whichever comes first in the file:
+/// each closed box keeps its volume less that of the box 1 further in all round, and one open at its
+/// top is hollow up to there. One of them came out filled in, by the order of the boxes.
+#[test]
+fn a_shell_hollows_every_solid_that_touches_another() {
+    let small: Cuboid = [[30.0, 0.0, 0.0], [38.0, 10.0, 10.0]];
+    let size = |[low, high]: Cuboid| [0, 1, 2].map(|k| high[k] - low[k]);
+    let wall = |cuboid: Cuboid, open: bool| {
+        let [x, y, z] = size(cuboid);
+        x * y * z - (x - 2.0) * (y - 2.0) * (z - if open { 1.0 } else { 2.0 })
+    };
+    let orders: [&[Cuboid]; 8] = [
+        &[LOW, TALL],
+        &[TALL, LOW],
+        &[LOW, TALL, small],
+        &[LOW, small, TALL],
+        &[TALL, LOW, small],
+        &[TALL, small, LOW],
+        &[small, LOW, TALL],
+        &[small, TALL, LOW],
+    ];
+    for order in orders {
+        for open in std::iter::once(None).chain(order.iter().copied().map(Some)) {
+            let mut s = inserted(order);
+            let top = |[low, high]: Cuboid| json!([(low[0] + high[0]) / 2.0, 4.0, high[2]]);
+            let faces: Vec<Value> = open.into_iter().map(top).collect();
+            run(&mut s, "solid.shell", json!({"faces": faces, "body": "Import", "thickness": 1}));
+            let want: f64 = order.iter().map(|cuboid| wall(*cuboid, open == Some(*cuboid))).sum();
+            let got = volume_of_all(&mut s);
+            assert!((got - want).abs() < 1e-6, "{order:?} open at {open:?}: {got} for {want}");
+        }
+    }
+}
+
+/// #41481: the walls of a shell to the outside, or half in and half out, stand on every face of two
+/// boxes that touch over a part of their sides, whichever comes first in the file. Moved out by `d`,
+/// the boxes of 10 are 10 + 2d wide and share 2d x (7 + 2d) x (7 + 2d). One of the two walls that lie
+/// on each other was taken for the other and stayed where it was.
+#[test]
+fn a_shell_to_the_outside_has_walls_on_every_face_of_touching_solids() {
+    let beside: Cuboid = [[10.0, 3.0, 3.0], [20.0, 13.0, 13.0]];
+    for order in [[LOW, beside], [beside, LOW]] {
+        for thickness in [0.3, 0.7, 1.3] {
+            for (direction, out) in [("outside", thickness), ("both", thickness / 2.0)] {
+                let mut s = inserted(&order);
+                run(&mut s, "solid.shell", json!({"faces": [], "body": "Import", "thickness": thickness, "direction": direction}));
+                let outer = 2.0 * (10.0 + 2.0 * out).powi(3) - 2.0 * out * (7.0 + 2.0 * out).powi(2);
+                let want = outer - 2.0 * (10.0 - 2.0 * (thickness - out)).powi(3);
+                let got = volume_of_all(&mut s);
+                assert!((got - want).abs() < 1e-6, "{order:?}, {thickness} {direction}: {got} for {want}");
+            }
+        }
     }
 }

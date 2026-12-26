@@ -32,10 +32,9 @@ fn shells_of_touching_boxes_0_73_0_got_wrong_say_so_when_opened() {
     near(&volumes(&mut s), by_hand, "rebuilt");
 
     // the second one's walls half inside: 11 x 11 x 11 twice less the 1 x 8 x 8 they share, less
-    // 9 x 9 x 9 twice
-    let shell = s.model.doc.features.iter().find(|f| f.name == "Shell2").unwrap().id;
-    run(&mut s, "timeline.edit", json!({"id": shell, "direction": "both"}));
-    near(&volumes(&mut s), [1896.0, 1140.0], "to both sides");
-    run(&mut s, "timeline.edit", json!({"id": shell, "direction": "inside"}));
-    near(&volumes(&mut s), [1896.0, 976.0], "inside");
+    // 9 x 9 x 9 twice; all inside: 1000 - 8 x 8 x 8 twice
+    for (direction, second) in [("both", 1140.0), ("inside", 976.0)] {
+        run(&mut s, "timeline.edit", json!({"feature": "Shell2", "set": {"direction": direction}}));
+        near(&volumes(&mut s), [1896.0, second], direction);
+    }
 }

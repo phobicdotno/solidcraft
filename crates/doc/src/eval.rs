@@ -37939,18 +37939,54 @@ fn trim_to_plane(tools: Vec<Traced>, face_plane: &Plane, plane: &Plane, start: f
 
 /// One point on each face of a body (a triangle centre, so it lies on the face).
 fn face_samples(b: &ModelBody) -> Vec<Vec3> {
+    face_triangles(b).into_iter().map(|(_, [p, q, r])| (p + q + r) * (1.0 / 3.0)).collect()
+}
+
+/// The faces of a body, each with one triangle of its mesh.
+fn face_triangles(b: &ModelBody) -> Vec<(usize, [Vec3; 3])> {
     let m = b.mesh();
-    let mut out: Vec<Option<Vec3>> = Vec::new();
+    let mut out: Vec<Option<[Vec3; 3]>> = Vec::new();
     for (t, f) in m.triangles.iter().zip(&m.tri_face) {
         let f = *f as usize;
         if out.len() <= f {
             out.resize(f + 1, None);
         }
-        if let (Some(slot @ None), Some([a, bb, c])) = (out.get_mut(f), m.tri(t)) {
-            *slot = Some((a + bb + c) * (1.0 / 3.0));
+        if let (Some(slot @ None), Some(corners)) = (out.get_mut(f), m.tri(t)) {
+            *slot = Some(corners);
         }
     }
-    out.into_iter().flatten().collect()
+    out.into_iter().enumerate().filter_map(|(f, corners)| Some((f, corners?))).collect()
+}
+
+/// [`face_samples`] with the face of each, and which way the face looks at those of the points where
+/// another lies on it, for [`kernel::meant_faces_scope`]. Where two solids of one body touch, a point
+/// on the wall of the one can lie on the wall of the other too, and names the first of the two
+/// (#41481). No two of the points are the same, so each has one answer.
+fn face_samples_told_apart(b: &ModelBody) -> (Vec<(usize, Vec3)>, Vec<(Vec3, Vec3)>) {
+    // On the faces themselves where those are curved, `k` steps beside the triangles' centres.
+    let beside = |triangles: &[(usize, [Vec3; 3])], k: u32| -> Vec<(usize, Vec3)> {
+        let aside = f64::from(k) / 30.0;
+        let centre = |[p, q, r]: [Vec3; 3]| p * (1.0 / 3.0 + aside) + q * (1.0 / 3.0) + r * (1.0 / 3.0 - aside);
+        let centres: Vec<(usize, Vec3)> = triangles.iter().map(|(face, corners)| (*face, centre(*corners))).collect();
+        let pairs: Vec<(usize, [f64; 3])> = centres.iter().map(|(face, p)| (*face, [p.x, p.y, p.z])).collect();
+        let mut feet = b.body.closest_on_faces(&pairs).unwrap_or_default().into_iter();
+        let on_face = |(face, centre)| (face, feet.next().flatten().map_or(centre, |foot| Vec3::from(foot.to)));
+        centres.into_iter().map(on_face).collect()
+    };
+    let triangles = face_triangles(b);
+    let mut samples: Vec<(usize, Vec3)> = Vec::new();
+    for (triangle, first) in triangles.iter().zip(beside(&triangles, 0)) {
+        let taken = |(_, at): &(usize, Vec3)| samples.iter().any(|(_, other)| other.dist(*at) <= b.body.tolerance());
+        let elsewhere = || (1..8).flat_map(|k| beside(&[*triangle], k)).find(|at| !taken(at));
+        let sample = if taken(&first) { elsewhere().unwrap_or(first) } else { first };
+        samples.push(sample);
+    }
+    let points: Vec<Vec3> = samples.iter().map(|(_, p)| *p).collect();
+    // (a body the kernel can't measure is picked by the points alone, as before)
+    let there = b.body.faces_on_each_other(&points).unwrap_or_default();
+    let looks = |(&(face, p), there): (&(usize, Vec3), Vec<(usize, Vec3)>)| there.into_iter().find(|(f, _)| *f == face).map(|(_, looks)| (p, looks));
+    let meant = samples.iter().zip(there).filter_map(looks).collect();
+    (samples, meant)
 }
 
 /// The picked faces and every face joined to them smoothly (across tangent edges).
@@ -39784,13 +39820,21 @@ fn eval_feature_kind(
                             ));
                         }
                         let (out, inn) = if direction == "outside" { (t, 0.0) } else { (t / 2.0, t / 2.0) };
-                        let samples = face_samples(&mb);
                         // Each pick's face found once, not again for every sample (#28161: up to
                         // 4096 picks); a pick on no face still matches a sample on none.
                         let open_faces: std::collections::HashSet<Option<usize>> =
                             open.iter().map(|q| crate::appearance::face_index_at(&mb, *q)).collect();
-                        let opened = |p: &Vec3| open_faces.contains(&crate::appearance::face_index_at(&mb, *p));
-                        let walls: Vec<Vec3> = samples.iter().filter(|p| !opened(p)).copied().collect();
+                        let (walls, mut meant): (Vec<Vec3>, _) = if mb.body.material_region_count() < 2 {
+                            let opened = |p: &Vec3| open_faces.contains(&crate::appearance::face_index_at(&mb, *p));
+                            (face_samples(&mb).into_iter().filter(|p| !opened(p)).collect(), Vec::new())
+                        } else {
+                            let (samples, meant) = face_samples_told_apart(&mb);
+                            let walls = samples.into_iter().filter(|(face, _)| !open_faces.contains(&Some(*face)));
+                            (walls.map(|(_, p)| p).collect(), meant)
+                        };
+                        // (with the opened faces' own, which this scope would hide)
+                        meant.extend(faces_meant_by(st, f));
+                        let _meant = kernel::meant_faces_scope(meant);
                         let outer = Traced::step(kernel::offset_faces(&mb.body, &walls, out)?, &[&input]);
                         // The cavity's faces are the shell's inner walls, named after the faces they offset.
                         let inner = mb.before_as(crate::lineage::Operand::Inner(mb.name.clone()));
