@@ -26,7 +26,7 @@
 //! whose shapes in the flat overlap.
 
 use cad_geom::det::DetMath;
-use cad_geom::loop_close::{OpenChain, close_chains, orient_open_chain as orient_chain, unhook_ends};
+use cad_geom::loop_close::{OpenChain, close_chains, orient_open_chain as orient_chain, unhook_ends, without_doubling_back};
 use cad_geom::vector::square_or_parallel_to_any;
 use solidcraft_geom::prelude::*;
 use std::cell::OnceCell;
@@ -1332,7 +1332,7 @@ fn cycle_to_segs(
     } else {
         runs
     };
-    let junctions: Vec<Vec2> = runs.iter().filter_map(Run::start).collect();
+    let mut junctions: Vec<Vec2> = runs.iter().filter_map(Run::start).collect();
     let segs: Vec<Seg2> = runs
         .iter()
         .flat_map(|run| match run {
@@ -1344,8 +1344,17 @@ fn cycle_to_segs(
             Run::Exact(segs) => segs.clone(),
         })
         .collect();
+    // A wall edge-on to the fibers has both its rims on one line of the flat. Where the wall it
+    // meets ends on the farther rim, their edge leads back over that line to the nearer one, and
+    // the rim out over it again: the outline has no side there (#41391).
+    let count = segs.len();
+    let near = r.tol * scale;
+    let segs = without_doubling_back(segs, closed, near);
     if segs.is_empty() {
         return Err(broken());
+    }
+    if segs.len() != count {
+        junctions.retain(|j| segs.iter().any(|s| s.point_at(s.closest_param(*j).clamp(0.0, 1.0)).dist(*j) <= near));
     }
     Ok(Some((segs, junctions)))
 }
