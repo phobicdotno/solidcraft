@@ -8288,7 +8288,13 @@ fn a_short_pin_moved_far_up_keeps_its_seam_in_one_piece() {
 #[test]
 fn a_short_cone_moved_far_keeps_its_seam_in_one_piece() {
     all_fixes();
-    for (top, up) in [(7.5, 9.0), (7.5, 12.0), (7.5, 14.9), (8.5, 12.0), (8.5, 90.0)] {
+    for (top, up) in [
+        (7.5, 9.0),
+        (7.5, 12.0),
+        (7.5, 14.9),
+        (8.5, 12.0),
+        (8.5, 90.0),
+    ] {
         let b = crate::make_cone([0.0; 3], 8.0, top, 1.0).unwrap();
         let o = order(&b);
         let face = through(&b, &o, [3.0, 2.0, 1.0]);
