@@ -3348,6 +3348,8 @@ fn a_copy_of_a_chamfer_that_cannot_keep_its_edges_cuts_past_and_says_so() {
     let chamfer = doc.add_feature(kind, None).unwrap();
     let kind = FeatureKind::Mirror {
         features: vec![FeatureId(chamfer)],
+        faces: Vec::new(),
+        faces_body: None,
         plane: PlaneRef::Offset { base: Box::new(PlaneRef::Origin { name: "YZ".into() }), distance: "10 mm".into() },
         bodies: Vec::new(),
         combine: false,
@@ -11163,6 +11165,8 @@ fn a_copy_of_a_knife_chamfer_saved_before_is_by_the_ball() {
     let mut doc = knife_chamfer_doc(D, crate::ChamferMeasure::AsBefore);
     let kind = FeatureKind::Mirror {
         features: doc.features.iter().map(|f| FeatureId(f.id)).collect(),
+        faces: Vec::new(),
+        faces_body: None,
         plane: PlaneRef::Offset { base: Box::new(PlaneRef::Origin { name: "YZ".into() }), distance: "-10 mm".into() },
         bodies: Vec::new(),
         combine: false,
