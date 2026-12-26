@@ -956,6 +956,7 @@ fn moved_face_fold(
 ) -> Result<Option<MovedFaceFold>> {
     use crate::nurbs::knots::Side;
     use crate::offset::construction::sheets::{singular_at, FaceRegion};
+    use crate::topology::edge;
     let Some(surface) = original.face(face)?.surface.as_ref() else {
         return Ok(None);
     };
