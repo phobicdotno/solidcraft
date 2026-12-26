@@ -1680,8 +1680,8 @@ impl OffsetExecutive {
     /// the face; across, its bound grows by the closed-form Chebyshev factor of the span
     /// continued (`surface::extend::blend`). A margin is a ruled piece of surface for the
     /// neighbours' offsets to meet, which the net continued gives at any distance, as for
-    /// every other spline face (#17373). So is the offset of one, as the offset of its net
-    /// (solidcraft#41246).
+    /// every other spline face (#17373). So is the offset of one, as the offset of its net, where its
+    /// definition does not reach the margin (solidcraft#37088, solidcraft#41246).
     ///
     /// The margin is how far the face's offset must reach past the face for its
     /// neighbours' offsets to meet it ([`Self::original_extension_margin`],
@@ -6448,10 +6448,21 @@ fn held_uv_trims(brep: &Brep, f: FaceId) -> Result<Vec<(EdgeuseId, Curve)>> {
 
 /// The extension [`OffsetExecutive::get_create_extended_surface`] makes of `base` on a
 /// miss other than a thread's support: `base` itself for a margin of zero, else `base`
-/// (a blend as its net, [`blend_as_net`]) extended `margin` past every side
+/// (a blend as its net) extended `margin` past every side
 /// ([`super::reach::carried_on_by_margin`], `round` its flag, the executive's
 /// `carries_round`). It reads nothing but its arguments, so a worker making a mate's
 /// intersection ahead makes the same one.
+///
+/// The offset of a blend with no offset definition of its own (a support that is no plane,
+/// cylinder or the like, a radius law, a smooth section) is an offset surface over the blend. It
+/// is carried on by the blend's definition where that reaches the whole margin, else all of it is
+/// the offset of the net carried on straight from its sides, never the net's own polynomials past
+/// them. A net is what the face ends as in any case
+/// ([`OffsetExecutive::replace_implicit_offsets`]): a margin the definition does not reach was
+/// refused, though the net goes any distance (#37088, #41246). How far the definition reaches is known
+/// only by solving and certifying its stations there, which is the extension itself: its refusal
+/// is the answer. The net is not taken always: some shells the definition carries fail the body
+/// check on it.
 ///
 /// # Errors
 ///
@@ -6465,34 +6476,50 @@ pub(super) fn extension_of(
     if margin == 0.0 {
         return Ok(base.clone());
     }
-    let net = blend_as_net(kernel, base)?;
-    let base = net.as_ref().unwrap_or(base);
-    super::reach::carried_on_by_margin(kernel, base, margin, round)
+    // a blend as its net
+    let net;
+    let base = match base.kind() {
+        SurfaceKind::ProceduralBlend(pb) => {
+            net = Surface::from(pb.net.clone());
+            &net
+        }
+        _ => base,
+    };
+    let made = super::reach::carried_on_by_margin(kernel, base, margin, round);
+    if matches!(
+        made,
+        Err(SolidError::ExtendRefused { .. } | SolidError::Unsupported { .. })
+    ) {
+        if let Some(net) = offset_of_blend_net(kernel, base)? {
+            return super::reach::carried_on_by_margin(kernel, &net, margin, round);
+        }
+    }
+    made
 }
 
-/// The blend that `base` is, as its net; for the offset of a blend, as the offset body's faces have, the
-/// offset of that net. Extended by its definition such an offset went on only as far as the round's feet
-/// were found, and a wall thicker than that was refused (solidcraft#41246). `None` for any other surface.
+/// `surface`, an offset of a procedural blend, as the same offset of the blend's net, over the
+/// same parameters; `None` for any other surface.
 ///
 /// # Errors
 ///
-/// Those of the offset of the net.
-fn blend_as_net(kernel: &Kernel, base: &Surface) -> Result<Option<Surface>> {
-    let mut distances = Vec::new();
-    let mut carrier = base;
-    while let SurfaceKind::OffsetSurface(o) = carrier.kind() {
-        distances.push(o.offset_distance());
-        carrier = o.base_surface();
-    }
-    let SurfaceKind::ProceduralBlend(pb) = carrier.kind() else {
+/// Those of [`OffsetSurface::new`].
+fn offset_of_blend_net(kernel: &Kernel, surface: &Surface) -> Result<Option<Surface>> {
+    let SurfaceKind::OffsetSurface(outer) = surface.kind() else {
         return Ok(None);
     };
-    let mut net = Surface::from(pb.net.clone());
-    for distance in distances.into_iter().rev() {
-        let offset = OffsetSurface::new(kernel, distance, net, true, SS_UNKNOWN)?;
-        net = Surface::from(offset);
+    // an offset of an offset lies at the sum of their distances
+    let mut distance = outer.offset_distance();
+    let mut base = outer.base_surface();
+    while let SurfaceKind::OffsetSurface(inner) = base.kind() {
+        distance += inner.offset_distance();
+        base = inner.base_surface();
     }
-    Ok(Some(net))
+    let SurfaceKind::ProceduralBlend(pb) = base.kind() else {
+        return Ok(None);
+    };
+    let net = Surface::from(pb.net.clone());
+    let offset = OffsetSurface::new(kernel, distance, net, true, SS_UNKNOWN)?;
+    Ok(Some(Surface::from(offset)))
 }
 
 #[cfg(test)]
@@ -7412,44 +7439,59 @@ mod tests {
         assert!(end(grown.min().x) <= -15.0 + 1e-6, "{}", end(grown.min().x));
     }
 
-    /// solidcraft#41246: so is the offset of a round, which the offset body's face has: the round above, the
-    /// margin its definition refuses, offset by 0.25. It stays the round's offset over the face, and its
-    /// base is a net.
+    /// The same round, a quarter of the cylinder of radius 2 about the line y = z = 2, moved by
+    /// 0.25 as an offset surface over its definition, as a round on a swept wall is (#37088). Its
+    /// margin of 15 is refused by the definition too, and is the offset of the net: at radius
+    /// 2 - 0.25 or 2 + 0.25 all the way from x = -15 to 25. So is the offset made in two steps.
     #[test]
-    fn the_offset_of_a_round_is_continued_as_the_offset_of_its_net() {
+    fn an_offset_rounds_margin_is_its_nets_past_its_supports() {
         let (kernel, pb) = crate::surface::extend::test_support::round_blend(1, true);
-        let offset = OffsetSurface::new(&kernel, 0.25, Surface::from(pb), true, SS_UNKNOWN);
-        let offset = Surface::from(offset.unwrap());
+        let round = Surface::from(pb);
         let margin = 15.0;
-        assert!(offset
-            .extended_sides_keeping_parameters(&kernel, &BoxSide::ALL, Continuity::Ruled, margin)
-            .is_err());
-        let mut executive = executive();
-        let made = executive
-            .get_create_extended_surface(&kernel, 7, &offset, margin)
-            .unwrap()
-            .clone();
-        let SurfaceKind::OffsetSurface(grown) = made.kind() else {
-            panic!("{:?}", made.kind());
+        let offset = |d: f64, base: Surface| {
+            Surface::from(OffsetSurface::new(&kernel, d, base, true, SS_UNKNOWN).unwrap())
         };
-        assert!(matches!(
-            grown.base_surface().kind(),
-            SurfaceKind::BSpline(_)
-        ));
-        let face = offset.natural_uv_domain_with_nurb(&kernel).unwrap();
-        for i in 0..=4 {
-            for j in 0..=4 {
-                let uv = face.evaluate(f64::from(i) / 4.0, f64::from(j) / 4.0);
-                let a = made.evaluate_point(&kernel, uv).unwrap();
-                let b = offset.evaluate_point(&kernel, uv).unwrap();
-                assert!(a.distance(b) <= 1e-9, "{uv:?}: {a:?} {b:?}");
+        let once = offset(0.25, round.clone());
+        let twice = offset(0.15, offset(0.1, round));
+        for (key, moved) in [(7, once), (8, twice)] {
+            assert!(moved
+                .extended_sides_keeping_parameters(
+                    &kernel,
+                    &BoxSide::ALL,
+                    Continuity::Ruled,
+                    margin
+                )
+                .is_err());
+            let mut executive = executive();
+            let made = executive
+                .get_create_extended_surface(&kernel, key, &moved, margin)
+                .unwrap()
+                .clone();
+            let face = moved.natural_uv_domain_with_nurb(&kernel).unwrap();
+            let grown = made.natural_uv_domain_with_nurb(&kernel).unwrap();
+            let at = |u: f64, v: f64| made.evaluate_point(&kernel, Vec2::new(u, v)).unwrap();
+            for i in 0..=8 {
+                for j in 0..=4 {
+                    let u = grown.evaluate(f64::from(i) / 8.0, 0.5).x;
+                    let v = face.evaluate(0.5, f64::from(j) / 4.0).y;
+                    let p = at(u, v);
+                    let (y, z) = (p.y - 2.0, p.z - 2.0);
+                    let off = ((y * y + z * z).sqrt() - 2.0).abs();
+                    assert!((off - 0.25).abs() <= 1e-6, "{key} ({u}, {v}): {p:?}");
+                }
+            }
+            let mid = 0.5 * (face.min().y + face.max().y);
+            let (low, high) = (at(grown.min().x, mid).x, at(grown.max().x, mid).x);
+            assert!(
+                low <= -15.0 + 1e-6 && high >= 25.0 - 1e-6,
+                "{key}: {low} {high}"
+            );
+            for i in 0..=4 {
+                let uv = face.evaluate(f64::from(i) / 4.0, 0.25);
+                let there = moved.evaluate_point(&kernel, uv).unwrap();
+                assert!(at(uv.x, uv.y).distance(there) <= 1e-6, "{key} {uv:?}");
             }
         }
-        let all = made.natural_uv_domain_with_nurb(&kernel).unwrap();
-        let mid = 0.5 * (face.min().y + face.max().y);
-        let end = |u: f64| made.evaluate_point(&kernel, Vec2::new(u, mid)).unwrap().x;
-        assert!(end(all.max().x) >= 25.0 - 1e-6, "{}", end(all.max().x));
-        assert!(end(all.min().x) <= -15.0 + 1e-6, "{}", end(all.min().x));
     }
 
     #[test]
