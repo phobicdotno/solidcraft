@@ -2519,7 +2519,8 @@ type LineRoot = ([f64; 3], [[f64; 3]; 3]);
 
 /// Newton root and inverse Jacobian for `G(a, b) − mx0 − τ mu = 0`, warm-started from
 /// `guess` (falling back to the grid when Newton fails, and with `near` when it leads nowhere, on
-/// an open net, or jumps to a far branch).
+/// an open net). Where an open net was searched, or with `near` where Newton jumps to a far branch,
+/// the crossing nearer the line's foot is kept, from the net's point nearest it.
 fn solve_line_root(
     net: &Net,
     mx0: Vec3,
@@ -2576,32 +2577,48 @@ fn solve_line_root(
             root = None;
         }
     }
+    let mut searched = carried.is_none();
     if root.is_none() && carried.is_some() {
         if let Some(g) = first(net)? {
+            searched = true;
             root = newton(g, &at, &inverse_of_columns3)?;
         }
     }
-    // Jumping between distant pieces in `interval_maximum`'s heap can carry a start from the
-    // opposite side of a closed net's loop, or from the other end of an open net's edge, and
-    // converge to a far crossing (on an open net, one of its extension). When `|tau|` jumps far
-    // past the carried root's, also try Newton from the nearest point on the net and keep the
-    // nearer crossing.
-    if let (Some([_, _, tau_g]), Some([_, _, tau_r])) = (carried.filter(|_| near), root) {
-        if tau_r.abs() > tau_g.abs() * 2.0 + 1e-3 {
-            let near_uv = if net.offset.is_some() {
-                net.foot(mx0, None)?.map(|[a, b]| (a, b))
-            } else {
-                net.nearest_on_grid(mx0)?
-            };
-            if let Some((a, b)) = near_uv {
-                if let Some((p, _, _)) = net.at(a, b)? {
-                    if let Some(near) =
-                        newton([a, b, (p - mx0).dot(mu)], &at, &inverse_of_columns3)?
-                    {
-                        let [_, _, tau_n] = near;
-                        if tau_n.abs() < tau_r.abs() && (closed || meets(near)?) {
-                            root = Some(near);
+    // The line can meet the net more than once. Jumping between distant pieces in
+    // `interval_maximum`'s heap can carry a start from the opposite side of a closed net's loop, or
+    // from the other end of an open net's edge, and converge to a far crossing (on an open net, one
+    // of its extension): so where `|tau|` jumps far past the carried root's. And where the net was
+    // searched, the point nearest the *line* can lie at a far one however little it moved: across a
+    // groove whose sides stand steep, the line square to one rim passes the other rim, or its
+    // extension, a groove's width off (solidcraft#40439). Then Newton also starts from the net's
+    // point nearest the edge's, and the nearer crossing is kept. (A closed net's first search is
+    // left as it was: its walls build.)
+    let jumped = matches!(
+        (carried, root),
+        (Some([_, _, tau_g]), Some([_, _, tau_r])) if tau_r.abs() > tau_g.abs() * 2.0 + 1e-3
+    );
+    if (near && jumped) || (searched && !closed) {
+        let near_uv = if net.offset.is_some() {
+            net.foot(mx0, None)?.map(|[a, b]| (a, b))
+        } else {
+            net.nearest_on_grid(mx0)?
+        };
+        if let Some((a, b)) = near_uv {
+            if let Some((p, _, _)) = net.at(a, b)? {
+                if let Some(nearest) = newton([a, b, (p - mx0).dot(mu)], &at, &inverse_of_columns3)?
+                {
+                    let [_, _, tau_n] = nearest;
+                    // (where Newton stopped off the net from the grid's point there is no crossing
+                    // for the nearer one to be compared with)
+                    let nearer = match root {
+                        Some(r) => {
+                            let [_, _, tau_r] = r;
+                            tau_n.abs() < tau_r.abs() || (searched && !closed && !meets(r)?)
                         }
+                        None => true,
+                    };
+                    if nearer && (closed || meets(nearest)?) {
+                        root = Some(nearest);
                     }
                 }
             }
@@ -4044,6 +4061,48 @@ mod tests {
             "{hit:?}"
         );
         assert!(horizons.is_empty());
+    }
+
+    /// The section of a groove 16 wide at the top and 14 at the bottom, 12 deep, moved down by
+    /// 0.2 (solidcraft#40439). The line square to the right side through its old middle,
+    /// (7.5, 54), meets the moved side `0.2 / √145` away, and passes 0.04 from a grid point of the
+    /// left side, nearer than any of the right side's: the meeting kept is the near one.
+    #[test]
+    fn a_line_square_to_a_grooves_side_meets_that_side_not_the_one_across() {
+        let k = Kernel::default();
+        let row = |x: f64, y: f64| {
+            vec![
+                CPoint::new(x, y - 0.2, 0.0, NOW),
+                CPoint::new(x, y - 0.2, 10.0, NOW),
+            ]
+        };
+        let patch = Patch::new(
+            vec![
+                row(-8.0, 60.0),
+                row(-7.0, 48.0),
+                row(7.0, 48.0),
+                row(8.0, 60.0),
+            ],
+            1,
+            1,
+            vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+        )
+        .unwrap();
+        let n = net(&k, &Surface::from(BSplineSurface::from_gw_nurb(&patch)));
+        let size = 145.0_f64.sqrt();
+        let (x0, u) = (
+            Vec3::new(7.5, 54.0, 5.0),
+            Vec3::new(-12.0 / size, 1.0 / size, 0.0),
+        );
+        let tau = line_meets(&n, (point(x0), point(u)), (x0, u), &Cell::new(None))
+            .unwrap()
+            .unwrap();
+        let want = -0.2 / size;
+        assert!(
+            tau.lo <= want + 1e-12 && want - 1e-12 <= tau.hi && tau.hi - tau.lo < 1e-9,
+            "{tau:?} for {want}"
+        );
     }
 
     /// Newton's start for Krawczyk's box settles wherever the part lies: a quarter cylinder
