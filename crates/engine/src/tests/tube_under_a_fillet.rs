@@ -1073,12 +1073,17 @@ fn a_round_over_a_hole_partly_under_a_boss_is_whole_over_the_boss() {
     let hole = [30.0, -3.0, 1.0, 30.0];
     let sunk = [31.0, -3.0, 1.0, 0.5, 1.0];
     let on_floor = [31.0, -3.0, 1.0, 0.5, 0.0];
+    let into = |deep: f64| [31.0, -3.0, 1.0, 0.5, deep];
     let shallow = |deep: f64| [30.0, -3.0, 1.0, deep];
-    let cases: [Covered; 13] = [
+    let cases: [Covered; 17] = [
         ("a boss on the floor's plane", 6.0, &[hole], &[on_floor]),
         ("a high wall", 30.0, &[hole], &[sunk]),
         ("a high wall, on the floor's plane", 30.0, &[hole], &[on_floor]),
         ("a boss in the floor", 6.0, &[hole], &[sunk]),
+        ("0.01 into the floor", 6.0, &[hole], &[into(0.01)]),
+        ("0.01 into the floor, a high wall", 30.0, &[hole], &[into(0.01)]),
+        ("0.009 into the floor, a high wall", 30.0, &[hole], &[into(0.009)]),
+        ("0.003 into the floor", 6.0, &[hole], &[into(0.003)]),
         ("the hole alone", 30.0, &[hole], &[]),
         ("the boss alone", 30.0, &[], &[sunk]),
         ("two bosses", 6.0, &[hole], &[[31.2, -3.0, 1.0, 0.5, 0.0], [28.9, -3.2, 0.9, 0.3, 2.0]]),
@@ -1158,6 +1163,21 @@ fn a_round_over_a_hole_beside_a_boss_that_narrows_is_right_or_refused() {
             let added = volume(&mut s) - before;
             assert!((added - part.added()).abs() < 1e-4, "{added} against {}", part.added());
         }
+    }
+}
+
+/// #41489: a boss with a rounded foot over part of the hole. How much of the hole it covers can't be told, so
+/// a round that reaches it is refused, beside a low and a high wall. It was built with the wrong volume.
+#[test]
+fn a_round_over_a_hole_beside_a_boss_with_a_rounded_foot_is_refused() {
+    for high in [6.0, 30.0] {
+        let part = CoveredHoles { high, holes: &[], bosses: &[[32.0, -3.5, 1.5, 1.0, 1.0]] };
+        let mut s = part.part();
+        run(&mut s, "solid.fillet", json!({"edges": [[33.5, -3.5, 0]], "radius": 0.5}));
+        let hole = json!({"base": [30, -3.5, -30], "axis": [0, 0, 1], "radius": 0.4, "height": 70, "operation": "cut", "targets": ["B"]});
+        run(&mut s, "solid.cylinder", hole);
+        let made = s.execute("solid.fillet", &json!({"edges": [[2, 0, 0]], "radius": CoveredHoles::ROUND}));
+        assert!(made.is_err(), "{high}: {}", volume(&mut s));
     }
 }
 
