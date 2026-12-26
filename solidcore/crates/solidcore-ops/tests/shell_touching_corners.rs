@@ -441,8 +441,9 @@ const LOW: Block = ([0.0; 3], [10.0; 3]);
 /// Its side at x = 10 lies on the whole of [`LOW`]'s and reaches past it.
 const TALL: Block = ([10.0, 0.0, 0.0], [30.0, 10.0, 20.0]);
 
-/// Blocks that each lie on another at x = 10 or x = 30: with a whole side, one as large, a part
-/// of one, a smaller foot on the middle of it, and three in a row in every order.
+/// Blocks that each lie on another at x = 10 or x = 30, and the same across y and across z: with
+/// a whole side, one as large, a part of one, a smaller foot on the middle of it, and three in a
+/// row in every order.
 fn touching() -> Vec<Vec<Block>> {
     let third = ([30.0, 0.0, 0.0], [38.0, 10.0, 10.0]);
     let mut all = vec![
@@ -463,6 +464,21 @@ fn touching() -> Vec<Vec<Block>> {
         all.push(vec![LOW, other]);
         all.push(vec![other, LOW]);
     }
+    // the same with the sides that touch across y and across z
+    let turned = |by: usize| {
+        let turn = move |p: [f64; 3]| [0, 1, 2].map(|i| p[(i + by) % 3]);
+        move |blocks: &Vec<Block>| -> Vec<Block> {
+            blocks
+                .iter()
+                .map(|&(lo, hi)| (turn(lo), turn(hi)))
+                .collect()
+        }
+    };
+    let across: Vec<Vec<Block>> = [1, 2]
+        .into_iter()
+        .flat_map(|by| all.iter().map(turned(by)).collect::<Vec<_>>())
+        .collect();
+    all.extend(across);
     all
 }
 
@@ -474,6 +490,7 @@ fn a_point_in_a_solid_that_touches_another_is_inside() {
     for blocks in touching() {
         let b = blocks_side_by_side(&blocks);
         let steps = [0.05, 0.3, 0.5, 0.7, 0.95];
+        let mut points = Vec::new();
         for &(lo, hi) in &blocks {
             for (x, y, z) in steps
                 .iter()
@@ -482,31 +499,41 @@ fn a_point_in_a_solid_that_touches_another_is_inside() {
             {
                 let at = [x, y, z];
                 let p = [0, 1, 2].map(|i| lo[i] + at[i] * (hi[i] - lo[i]));
-                let class = b.classify_point(p).unwrap();
-                assert_eq!(class, PointClass::Inside, "{blocks:?} at {p:?}");
+                points.push((p, PointClass::Inside));
             }
         }
         for p in [
             [-5.0, 5.0, 5.0],
             [5.0, -5.0, 5.0],
-            [5.0, 5.0, 25.0],
-            [45.0, 5.0, 5.0],
-            [15.0, 5.0, -1.0],
+            [5.0, 5.0, -1.0],
+            [45.0; 3],
         ] {
-            let class = b.classify_point(p).unwrap();
-            assert_eq!(class, PointClass::Outside, "{blocks:?} at {p:?}");
+            points.push((p, PointClass::Outside));
+        }
+        let at: Vec<[f64; 3]> = points.iter().map(|(p, _)| *p).collect();
+        let classes = b.classify_points(&at).unwrap();
+        for ((p, want), class) in points.into_iter().zip(classes) {
+            assert_eq!(class.unwrap(), want, "{blocks:?} at {p:?}");
         }
     }
 }
 
-/// Shelled by 1, closed, and with the top of each block open in turn: each keeps its volume less
-/// the block 1 further in, which reaches the top where that is open. A block could come out
-/// filled: 2408 for the 1896 of LOW and TALL, with LOW first. Closed, as the app shells: two solids
-/// that share an edge list the faces round it out of order until they are read back.
+/// Shelled by 1, closed, and with each top no other block lies on open in turn: each keeps its
+/// volume less the block 1 further in, which reaches the top where that is open. A block could
+/// come out filled, 2408 for the 1896 of LOW and TALL with LOW first, and across y the shell was
+/// refused as one whose hollow lies outside its solid. Closed, as the app shells: two solids that
+/// share an edge list the faces round it out of order until they are read back.
 #[test]
 fn every_solid_that_touches_another_is_hollowed() {
     for blocks in touching() {
-        for open in std::iter::once(None).chain((0..blocks.len()).map(Some)) {
+        // (a top another block lies on stays closed)
+        let free = |&i: &usize| {
+            let (lo, hi) = blocks[i];
+            !blocks
+                .iter()
+                .any(|&(other, _)| other[2] == hi[2] && lo != other)
+        };
+        for open in std::iter::once(None).chain((0..blocks.len()).filter(free).map(Some)) {
             let b = blocks_side_by_side(&blocks);
             let order = b.to_record().unwrap().1;
             let tops: Vec<usize> = open
