@@ -130,7 +130,7 @@ use crate::nurbs::knots::Side;
 use crate::offset::offset_geometry_creation::{MateSsiAhead, OffsetGeometryCreation, SsiData};
 
 use crate::query::curve_surface_gap::point_face_gap_bound;
-use crate::surface::offset_surface::OffsetSurface;
+use crate::surface::offset_surface::{OffsetSurface, SS_UNKNOWN};
 use crate::surface::surface::p4::NoObject;
 use crate::surface::surface::p5::DropPointOptions;
 use crate::surface::surface::{Surface, SurfaceKind};
@@ -1695,7 +1695,8 @@ impl OffsetExecutive {
     /// the face; across, its bound grows by the closed-form Chebyshev factor of the span
     /// continued (`surface::extend::blend`). A margin is a ruled piece of surface for the
     /// neighbours' offsets to meet, which the net continued gives at any distance, as for
-    /// every other spline face (#17373).
+    /// every other spline face (#17373). So is the offset of one, as the offset of its net
+    /// (solidcraft#41246).
     ///
     /// The margin is how far the face's offset must reach past the face for its
     /// neighbours' offsets to meet it ([`Self::original_extension_margin`],
@@ -6462,7 +6463,7 @@ fn held_uv_trims(brep: &Brep, f: FaceId) -> Result<Vec<(EdgeuseId, Curve)>> {
 
 /// The extension [`OffsetExecutive::get_create_extended_surface`] makes of `base` on a
 /// miss other than a thread's support: `base` itself for a margin of zero, else `base`
-/// (a blend as its net) extended `margin` past every side
+/// (a blend as its net, [`blend_as_net`]) extended `margin` past every side
 /// ([`super::reach::carried_on_by_margin`], `round` its flag, the executive's
 /// `carries_round`). It reads nothing but its arguments, so a worker making a mate's
 /// intersection ahead makes the same one.
@@ -6479,16 +6480,34 @@ pub(super) fn extension_of(
     if margin == 0.0 {
         return Ok(base.clone());
     }
-    // a blend as its net
-    let net;
-    let base = match base.kind() {
-        SurfaceKind::ProceduralBlend(pb) => {
-            net = Surface::from(pb.net.clone());
-            &net
-        }
-        _ => base,
-    };
+    let net = blend_as_net(kernel, base)?;
+    let base = net.as_ref().unwrap_or(base);
     super::reach::carried_on_by_margin(kernel, base, margin, round)
+}
+
+/// The blend that `base` is, as its net; for the offset of a blend, as the offset body's faces have, the
+/// offset of that net. Extended by its definition such an offset went on only as far as the round's feet
+/// were found, and a wall thicker than that was refused (solidcraft#41246). `None` for any other surface.
+///
+/// # Errors
+///
+/// Those of the offset of the net.
+fn blend_as_net(kernel: &Kernel, base: &Surface) -> Result<Option<Surface>> {
+    let mut distances = Vec::new();
+    let mut carrier = base;
+    while let SurfaceKind::OffsetSurface(o) = carrier.kind() {
+        distances.push(o.offset_distance());
+        carrier = o.base_surface();
+    }
+    let SurfaceKind::ProceduralBlend(pb) = carrier.kind() else {
+        return Ok(None);
+    };
+    let mut net = Surface::from(pb.net.clone());
+    for distance in distances.into_iter().rev() {
+        let offset = OffsetSurface::new(kernel, distance, net, true, SS_UNKNOWN)?;
+        net = Surface::from(offset);
+    }
+    Ok(Some(net))
 }
 
 #[cfg(test)]
@@ -7406,6 +7425,46 @@ mod tests {
         let end = |u: f64| made.evaluate_point(&kernel, Vec2::new(u, mid)).unwrap().x;
         assert!(end(grown.max().x) >= 25.0 - 1e-6, "{}", end(grown.max().x));
         assert!(end(grown.min().x) <= -15.0 + 1e-6, "{}", end(grown.min().x));
+    }
+
+    /// solidcraft#41246: so is the offset of a round, which the offset body's face has: the round above, the
+    /// margin its definition refuses, offset by 0.25. It stays the round's offset over the face, and its
+    /// base is a net.
+    #[test]
+    fn the_offset_of_a_round_is_continued_as_the_offset_of_its_net() {
+        let (kernel, pb) = crate::surface::extend::test_support::round_blend(1, true);
+        let offset = OffsetSurface::new(&kernel, 0.25, Surface::from(pb), true, SS_UNKNOWN);
+        let offset = Surface::from(offset.unwrap());
+        let margin = 15.0;
+        assert!(offset
+            .extended_sides_keeping_parameters(&kernel, &BoxSide::ALL, Continuity::Ruled, margin)
+            .is_err());
+        let mut executive = executive();
+        let made = executive
+            .get_create_extended_surface(&kernel, 7, &offset, margin)
+            .unwrap()
+            .clone();
+        let SurfaceKind::OffsetSurface(grown) = made.kind() else {
+            panic!("{:?}", made.kind());
+        };
+        assert!(matches!(
+            grown.base_surface().kind(),
+            SurfaceKind::BSpline(_)
+        ));
+        let face = offset.natural_uv_domain_with_nurb(&kernel).unwrap();
+        for i in 0..=4 {
+            for j in 0..=4 {
+                let uv = face.evaluate(f64::from(i) / 4.0, f64::from(j) / 4.0);
+                let a = made.evaluate_point(&kernel, uv).unwrap();
+                let b = offset.evaluate_point(&kernel, uv).unwrap();
+                assert!(a.distance(b) <= 1e-9, "{uv:?}: {a:?} {b:?}");
+            }
+        }
+        let all = made.natural_uv_domain_with_nurb(&kernel).unwrap();
+        let mid = 0.5 * (face.min().y + face.max().y);
+        let end = |u: f64| made.evaluate_point(&kernel, Vec2::new(u, mid)).unwrap().x;
+        assert!(end(all.max().x) >= 25.0 - 1e-6, "{}", end(all.max().x));
+        assert!(end(all.min().x) <= -15.0 + 1e-6, "{}", end(all.min().x));
     }
 
     #[test]
