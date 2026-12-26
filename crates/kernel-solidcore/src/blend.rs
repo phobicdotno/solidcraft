@@ -2586,10 +2586,28 @@ struct BlendSide {
     off: f64,
 }
 
+/// What was measured of an edge, or nothing where it could not be: a blend far from the point must not
+/// refuse a copy.
+///
+/// # Errors
+/// Stopped work.
+fn measured<T>(found: Result<Option<T>>) -> Result<Option<T>> {
+    match found {
+        Err(e) if crate::smlib_boolean::stopped(&e) => Err(e),
+        found => Ok(found.ok().flatten()),
+    }
+}
+
+/// How near the copied edge's own angle, in cosines, a side of a blend has its faces for the copy to
+/// look for such a side ([`replaced_by_blends`]).
+const SUCH_A_SIDE: f64 = 0.1;
+
 /// The edges the blend faces `blends` replaced, for the edge sought. Two edges of such a face that run
-/// alike are its sides where the faces beyond them meet at an angle nearer the copied edge's own than
-/// either of them has: a copy of a blend on a chamfer's side looks for just such a side, and then they
-/// are edges like any other. The replaced edge ran where the two faces beyond met.
+/// alike are its sides. They are edges like any other only where the faces at one of them meet at the
+/// copied edge's own angle ([`SUCH_A_SIDE`]) and those beyond the two do not: a copy of a blend on a
+/// chamfer's side looks for just such a side. The replaced edge ran where the two faces beyond met,
+/// there taken as their tangent planes at the points nearest the one sought: exact for flat faces
+/// and for a round rim, but where the point lies on its axis; near enough for other curves.
 fn replaced_by_blends(body: &Body, blends: &[usize], s: &EdgeSought) -> Result<Replaced> {
     let mut replaced = Replaced { sides: BTreeSet::new(), nearest: None };
     let turn = |[a, b]: [Vec3; 2]| solidcore_ops::measure::cosine_between(a.into(), b.into());
@@ -2597,19 +2615,29 @@ fn replaced_by_blends(body: &Body, blends: &[usize], s: &EdgeSought) -> Result<R
     let off = |normals: [Vec3; 2]| (turn(normals) - want).abs();
     let tie = (body.size() * 1e-6).max(1e-6);
     for &face in blends {
-        let mut sides: Vec<BlendSide> = Vec::new();
+        let mut runs: Vec<(usize, EdgeBeside)> = Vec::new();
         for e in edges_of_face(body, face) {
-            let Some(beside) = crate::curvature_comb::edge_beside(body, e, s.at)? else { continue };
-            let Some([a, b]) = crate::curvature_comb::edge_normals(body, e, s.at)? else { continue };
-            let Some(foot) = crate::curvature_comb::edge_closest_point(body, e, s.at)? else { continue };
+            if let Some(beside) = measured(crate::curvature_comb::edge_beside(body, e, s.at))? {
+                runs.push((e, beside));
+            }
+        }
+        let alike = |a: &EdgeBeside, b: &EdgeBeside| solidcore_ops::measure::directions_aligned(a.direction.into(), b.direction.into(), ALONG, true);
+        let mut sides: Vec<BlendSide> = Vec::new();
+        for &(e, beside) in &runs {
+            if !runs.iter().any(|(other, b)| *other != e && alike(&beside, b)) {
+                continue;
+            }
+            let Some([a, b]) = measured(crate::curvature_comb::edge_normals(body, e, s.at))? else { continue };
+            let Some(foot) = measured(crate::curvature_comb::edge_closest_point(body, e, s.at))? else { continue };
             let (beyond, normal) = if a.0 == face { b } else { a };
             sides.push(BlendSide { edge: e, beside, foot, beyond, normal, off: off([a.1, b.1]) });
         }
         for (i, one) in sides.iter().enumerate() {
             for two in sides.iter().skip(i + 1) {
                 let normals = [one.normal, two.normal];
-                let alike = solidcore_ops::measure::directions_aligned(one.beside.direction.into(), two.beside.direction.into(), ALONG, true);
-                if one.beyond == two.beyond || !alike || off(normals) + 1e-6 >= one.off.min(two.off) {
+                let nearer = one.off.min(two.off);
+                let sought_itself = nearer < SUCH_A_SIDE && nearer < off(normals);
+                if one.beyond == two.beyond || !alike(&one.beside, &two.beside) || sought_itself {
                     continue;
                 }
                 let plane = |side: &BlendSide| -> ([f64; 3], [f64; 3]) { (side.foot.into(), side.normal.into()) };

@@ -4955,6 +4955,45 @@ fn a_chamfer_copied_to_an_upright_corner_of_a_turned_boss_is_refused_where_it_is
     }
 }
 
+/// #41125: a chamfered corner need not have been square. A chamfer of 0.5 on a square corner's upright
+/// edge, (15, 5), lands at (-9, 5), 0.5 from the corner (-9.5, 5) of a boss whose outline is an equal-sided
+/// triangle. With nothing there the copy takes that corner of 60 degrees; with a chamfer of 1 on it,
+/// the copy is refused, though the chamfer's sides are as far from a square corner as the old one was.
+#[test]
+fn a_chamfer_copied_to_a_chamfered_sharp_corner_is_refused() {
+    let tip = [-9.5, 5.0];
+    let half = 5.0;
+    let deep = half * 3.0_f64.sqrt();
+    for there in [false, true] {
+        for (copy, placed) in copies_24_along() {
+            let mut s = Session::default();
+            run(&mut s, "solid.box", json!({"corner": [-30, -10, 0], "length": 60, "width": 20, "height": 10}));
+            run(&mut s, "sketch.create", json!({"plane": {"origin": [0, 0, 10], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}}));
+            run(&mut s, "sketch.line", json!({"points": [tip, [tip[0] - half, tip[1] - deep], [tip[0] - 2.0 * half, tip[1]]], "closed": true}));
+            run(&mut s, "sketch.finish", json!({}));
+            run(&mut s, "solid.extrude", json!({"distance": "5", "operation": "join"}));
+            run(&mut s, "solid.box", json!({"corner": [9, -5, 10], "length": 6, "width": 10, "height": 5, "operation": "join"}));
+            if there {
+                run(&mut s, "solid.chamfer", json!({"edges": [[tip[0], tip[1], 12.5]], "distance": 1}));
+            }
+            run(&mut s, "solid.chamfer", json!({"edges": [[15, 5, 12.5]], "distance": 0.5, "name": "Blend"}));
+            let before = volume(&mut s);
+            let made = s.execute(copy, &placed);
+            let off = before - volume(&mut s);
+            if there {
+                let why = made.unwrap_err().to_string();
+                assert!(why.contains("Blend has no edge at (-9.000, 5.000, 12.500)"), "{copy}: {why}");
+                assert!(off.abs() < 1e-9, "{copy}: {off}");
+            } else {
+                assert!(made.is_ok(), "{copy}: {made:?}");
+                // 0.5 along both sides of a corner of 60 degrees, 5 high
+                let want = 0.5 * 0.5 * 3.0_f64.sqrt() / 4.0 * 5.0;
+                assert!((off - want).abs() < 1e-6, "{copy}: {off} for {want}");
+            }
+        }
+    }
+}
+
 /// #41125: `chamfer-copied-onto-a-chamfered-turned-boss-0.73.0.sc`, saved by the 0.73.0 release, is
 /// the issue's first part, its chamfer mirrored to a side of the one that was there: 36182.0635 mm³. It
 /// opens as saved. Built again, the mirror fails and names the chamfer, and the part is without it.
