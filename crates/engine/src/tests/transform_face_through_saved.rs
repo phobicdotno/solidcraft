@@ -372,6 +372,8 @@ fn a_corner_on_a_cut_seam_is_not_looked_for_on_the_other_half_of_a_split_pin() {
     assert!((height(&s) - 12.0).abs() < 1e-6, "{}", height(&s));
     run(&mut s, "parameters.change", json!({"name": "up", "expression": "15 mm"}));
     assert!((height(&s) - 17.0).abs() < 1e-6, "{}", height(&s));
+}
+
 /// `transform-face-leaves-round-0.70.0.sc`, saved by SolidCraft 0.70.0: a 30 x 30 x 10 block, a
 /// boss of radius 3 up to 6 above its top, a fillet of 0.8 round the boss's foot, and a Transform
 /// Face that moves the top 3 up. 0.70.0 left the fillet behind, in a pit 3 deep between the boss
