@@ -128,12 +128,6 @@ pub enum Snap {
         /// What turns the frame about z (default: any direction square to z).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         x: Option<XRef>,
-        /// The centre of a face with curved edges is read from its mesh, as builds before #34711
-        /// read it: set on the origins of a design they saved, as it is read
-        /// (`Assembly::keep_mesh_centres`), so its parts stay where they were saved. An origin
-        /// made or picked again has the exact centre.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        mesh_centre: bool,
     },
     /// The centre of a circular end of the cylindrical face at `pick`, z along its axis
     /// (pointing out of the face's end). `face` is the face's persistent name: when it names a
@@ -1621,36 +1615,7 @@ pub struct Assembly {
     pub mirrors: Vec<crate::occurrence_mirror::OccurrenceMirror>,
 }
 
-impl Snap {
-    /// Have a face's centre read from its mesh (`Snap::FaceCenter`'s `mesh_centre`), also where it
-    /// is the inner snap of a between-faces origin.
-    fn keep_mesh_centre(&mut self) {
-        match self {
-            Snap::FaceCenter { mesh_centre, .. } => *mesh_centre = true,
-            Snap::BetweenFaces { snap: Some(inner), .. } => inner.keep_mesh_centre(),
-            _ => {}
-        }
-    }
-}
-
 impl Assembly {
-    /// Keep every origin at a face's centre where a build before #34711 had it: on a face with
-    /// curved edges it took the centre from the face's mesh, short of the exact one by the chords'
-    /// error (0.44 mm on a half disc of radius 500, #39653). For a design such a build saved, as it
-    /// is read.
-    pub(crate) fn keep_mesh_centres(&mut self) {
-        let sides = self.joints.iter_mut().flat_map(|j| [&mut j.a, &mut j.b]);
-        let named = self.origins.iter_mut().map(|o| &mut o.origin);
-        let tips = self.links.iter_mut().filter_map(|l| match &mut l.coupling {
-            Some(Coupling::Cam(cam)) => cam.tip.as_mut(),
-            _ => None,
-        });
-        let traced = self.traces.iter_mut().map(|t| &mut t.point);
-        for origin in sides.chain(named).chain(tips).chain(traced) {
-            origin.snap.keep_mesh_centre();
-        }
-    }
-
     /// Every expression the joints, motion links, traces and motion studies keep, with the joint
     /// (or the driven joint of a link) and what it sets: `offset`, `angle`, a value's name, a
     /// coupling's length, a trace bound, or a motion study step.
@@ -1975,10 +1940,10 @@ fn named_pick(doc: &Document, st: &ModelState, component: u64, pick: Vec3, face:
     }
 }
 
-/// The centre (`face::flat_centre`, with `mesh_centre` as the snap has it) and outward normal of
-/// the planar face nearest `pick` (component coordinates; a body moved in from another component
+/// The centre (the middle of its outline, `face::outline_centre`) and outward normal of the
+/// planar face nearest `pick` (component coordinates; a body moved in from another component
 /// placed by its offset, as a named face is).
-fn nearest_plane(doc: &Document, st: &ModelState, o: &JointOrigin, pick: Vec3, mesh_centre: bool) -> Result<(Vec3, Vec3)> {
+fn nearest_plane(doc: &Document, st: &ModelState, o: &JointOrigin, pick: Vec3) -> Result<(Vec3, Vec3)> {
     let comp = component_of(doc, o.part())?;
     let mut best: Option<(f64, &crate::ModelBody, solidcraft_kernel::FaceInfo, Vec3)> = None;
     for b in component_bodies(doc, st, comp) {
@@ -1996,7 +1961,8 @@ fn nearest_plane(doc: &Document, st: &ModelState, o: &JointOrigin, pick: Vec3, m
         }
     }
     let (_, b, f, n) = best.ok_or_else(|| DocError::Invalid("joint origin: no planar face there".into()))?;
-    let c = face::flat_centre(b, &f, n, mesh_centre)?;
+    // The face's middle: its outline's on a face with holes.
+    let c = face::outline_centre(&b.body, f.index, f.centroid, n).unwrap_or(f.centroid);
     Ok(match doc.model_body_offset(b) {
         Some(m) => (apply_point(m, c), apply_vector(m, n)),
         None => (c, n),
@@ -2281,7 +2247,7 @@ fn resolve_snap(doc: &Document, st: &ModelState, o: &JointOrigin, side: &JointOr
     match &o.snap {
         Snap::Frame { origin, z, x } => frame_with_x_policy(*origin, *z, *x, matching && x.is_some()).ok_or_else(bad),
         Snap::Point { point, z, x } => frame_with_x_policy(*point, z.unwrap_or(Vec3::Z), *x, matching && x.is_some()).ok_or_else(bad),
-        Snap::FaceCenter { pick, face, x, mesh_centre } => {
+        Snap::FaceCenter { pick, face, x } => {
             // A named planar face gives its own centre and normal; a named round face (e.g. from
             // a design saved before cylindrical `face` picks became `circle_center`) gives its
             // round end; an unnamed pick takes the planar face nearest the point.
@@ -2289,7 +2255,7 @@ fn resolve_snap(doc: &Document, st: &ModelState, o: &JointOrigin, side: &JointOr
             let (c, n) = match face.as_deref() {
                 Some(n) => {
                     let nf = face::named_face(doc, st, comp, *pick, n)?;
-                    if let Some(cn) = nf.plane(*mesh_centre)? {
+                    if let Some(cn) = nf.plane()? {
                         cn
                     } else if let Some(r) = nf.round(*pick) {
                         (r.centre, r.z)
@@ -2297,7 +2263,7 @@ fn resolve_snap(doc: &Document, st: &ModelState, o: &JointOrigin, side: &JointOr
                         return Err(DocError::Invalid(format!("joint origin: face `{n}` is not planar or round")));
                     }
                 }
-                None => nearest_plane(doc, st, o, *pick, *mesh_centre)?,
+                None => nearest_plane(doc, st, o, *pick)?,
             };
             frame_with_x_policy(c, n, face::x_axis(doc, st, comp, x.as_ref(), c)?, strict(x)).ok_or_else(bad)
         }
@@ -2463,9 +2429,12 @@ fn round_of(doc: &Document, st: &ModelState, o: &JointOrigin) -> Result<face::Ro
     if let Some(cyl) = cyl {
         let s = (pick - cyl.axis_point).dot(cyl.axis);
         let (at, dir) = if (s - cyl.start).abs() <= (cyl.end - s).abs() { (cyl.start, -1.0) } else { (cyl.end, 1.0) };
-        return Ok(face::Round { cylinder: cyl, centre: cyl.axis_point + cyl.axis * at, z: cyl.axis * dir });
+        return Ok(face::Round { cylinder: Some(cyl), centre: cyl.axis_point + cyl.axis * at, z: cyl.axis * dir });
     }
     if let Some(r) = face::cone_round_at(doc, st, comp, pick) {
+        return Ok(r);
+    }
+    if let Some(r) = face::torus_round_at(doc, st, comp, pick) {
         return Ok(r);
     }
     Err(DocError::Invalid("joint origin: no cylindrical face there".into()))
@@ -2473,7 +2442,7 @@ fn round_of(doc: &Document, st: &ModelState, o: &JointOrigin) -> Result<face::Ro
 
 /// The cylindrical face of a circle-centre snap (component coordinates).
 fn circle_at(doc: &Document, st: &ModelState, o: &JointOrigin) -> Result<solidcraft_kernel::CylinderFace> {
-    round_of(doc, st, o).map(|r| r.cylinder)
+    round_of(doc, st, o)?.cylinder.ok_or_else(|| DocError::Invalid("joint origin: a torus face has no single cylinder radius".into()))
 }
 
 /// The radius of the round face a circle-centre origin names, found by that name alone (`None`:
@@ -2483,7 +2452,7 @@ pub fn named_round_radius(doc: &Document, st: &ModelState, o: &JointOrigin) -> O
     let Snap::CircleCenter { pick, face: Some(name), .. } = &o.snap else { return None };
     let comp = component_of(doc, o.part()).ok()?;
     // The end does not change the radius: none is looked for.
-    face::named_round(doc, st, comp, *pick, name, None).ok().flatten().map(|r| r.cylinder.radius)
+    face::named_round(doc, st, comp, *pick, name, None).ok().flatten().and_then(|r| r.cylinder).map(|c| c.radius)
 }
 
 /// Whether a circle-centre origin still takes the end it names: `Some(true)` when a rim of its
@@ -5557,8 +5526,8 @@ pub use reach::ball_values_from_rotation_vector;
 #[path = "joints_face.rs"]
 mod face;
 pub use face::{
-    between_face_pick, between_prism_ends, between_round_axis, end_faces, face_is_round, face_name_at, face_names_holding, named_face_spot, pin_end,
-    round_edge_axis_at, round_end_at, round_ends_at, round_face_end_near, single_rim_end,
+    between_face_pick, between_prism_ends, between_round_axis, end_faces, face_is_off_surface_torus, face_is_round, face_name_at, face_names_holding,
+    named_face_spot, pin_end, round_edge_axis_at, round_end_at, round_ends_at, round_face_end_near, single_rim_end, torus_flat_rim_centre,
 };
 #[path = "joints_relations.rs"]
 mod relations;
@@ -6863,7 +6832,6 @@ mod tests {
                     Snap::Plane { x, .. } => x,
                     _ => None,
                 },
-                mesh_centre: false,
             },
         );
         assert!(origin_key(&doc, &face, &|comp| component_bodies(&doc, &st, comp)).is_none());
