@@ -653,6 +653,8 @@ enum Work {
     /// Evaluated ahead: once in, the request runs here. `doc` and `revision` are the design it
     /// was computed for.
     /// `answers`: those of the readings a batch starts with, answered ahead ([`reads_ahead`]).
+    /// `together`: a run of sketch moves was evaluated once, so the designs between its moves are
+    /// not there ([`skips_moves`]).
     Ahead {
         commands: Vec<(String, Value)>,
         doc: Arc<solidcraft_engine::doc::Document>,
@@ -661,6 +663,7 @@ enum Work {
         kept: Arc<KeptResults>,
         evaluated: ComputedModel,
         answers: Option<Arc<ReadAnswers>>,
+        together: bool,
     },
     /// Run on a copy; the reply comes from there.
     Answer { inspection: Option<(u64, usize)>, writes_file: bool },
@@ -778,6 +781,7 @@ impl ControlJob {
                 kept: ahead.kept,
                 evaluated: ahead.evaluated,
                 answers: ahead.answers,
+                together: ahead.together,
             },
             done: ahead.done,
             started: ahead.started,
@@ -979,7 +983,8 @@ type Evaluation = (Receiver<Option<Value>>, Arc<KeptResults>, Arc<Steps>, Option
 /// Evaluate `commands` ahead on a copy of the session, on a worker (with the folder scope
 /// `request` names, stopping early once `ticket` is cancelled). What it computes is kept for the
 /// run here. The readings `reads` a batch starts with are answered first, on a copy of their own
-/// ([`reads_ahead`]): what they answer comes back too.
+/// ([`reads_ahead`]): what they answer comes back too. `shown`: `session` is the window's shown
+/// design, not a background tab's ([`leaves_moves_together`]).
 #[allow(clippy::too_many_arguments)]
 fn evaluate_ahead_for(
     session: &solidcraft_engine::Session,
@@ -990,12 +995,15 @@ fn evaluate_ahead_for(
     ticket: &Ticket,
     commands: Vec<(String, Value)>,
     reads: Vec<(String, Value)>,
+    shown: bool,
 ) -> Option<Evaluation> {
     let scope = crate::control::request_scope_for_request(session, method, request, in_chat_turn).ok()?;
     let ahead = if commands.is_empty() {
         session.ahead()
     } else {
-        session.ahead_for_batch(&commands, rolls_back(method, request), checkpoints_before(request, &commands))
+        session
+            .ahead_for_batch(&commands, rolls_back(method, request), checkpoints_before(request, &commands))
+            .with_moves_together(leaves_moves_together(method, request, shown))
     };
     let kept = ahead.kept();
     let steps = Steps::new_for(language, request, &commands, reads.len());
@@ -1039,7 +1047,7 @@ fn begin_ahead(
     tries: u8,
 ) -> Option<(Work, Receiver<Option<Value>>, Arc<Steps>)> {
     let reads = reads_ahead(&req.method, &req.params);
-    begin_ahead_for(&app.session, &app.preferences.language, req, commands, reads, tries)
+    begin_ahead_for(&app.session, &app.preferences.language, req, commands, reads, tries, true)
 }
 
 fn begin_ahead_for(
@@ -1049,10 +1057,12 @@ fn begin_ahead_for(
     commands: Vec<(String, Value)>,
     reads: Vec<(String, Value)>,
     tries: u8,
+    shown: bool,
 ) -> Option<(Work, Receiver<Option<Value>>, Arc<Steps>)> {
+    let together = skips_moves(&req.method, &req.params, shown);
     let (rx, kept, steps, answers, evaluated) =
-        evaluate_ahead_for(session, language, &req.method, &req.params, req.chat_turn.is_some(), &req.ticket, commands.clone(), reads)?;
-    Some((Work::Ahead { commands, doc: session.doc.clone(), revision: session.revision, tries, kept, evaluated, answers }, rx, steps))
+        evaluate_ahead_for(session, language, &req.method, &req.params, req.chat_turn.is_some(), &req.ticket, commands.clone(), reads, shown)?;
+    Some((Work::Ahead { commands, doc: session.doc.clone(), revision: session.revision, tries, kept, evaluated, answers, together }, rx, steps))
 }
 
 /// Start computing `component.break_link` whole on a worker thread, preserving `session.path` so
@@ -1367,6 +1377,8 @@ pub struct Ahead {
     tries: u8,
     /// The answers of the readings the batch starts with, computed ahead too ([`reads_ahead`]).
     pub(crate) answers: Option<Arc<ReadAnswers>>,
+    /// As in [`Work::Ahead`].
+    together: bool,
 }
 
 impl Ahead {
@@ -1396,9 +1408,10 @@ impl Ahead {
     ) -> Option<Ahead> {
         let label = label(app, &reads.first().or(commands.first())?.0);
         let (done, kept, steps, answers, evaluated) =
-            evaluate_ahead_for(&app.session, &app.preferences.language, method, request, in_chat_turn, ticket, commands.clone(), reads)?;
+            evaluate_ahead_for(&app.session, &app.preferences.language, method, request, in_chat_turn, ticket, commands.clone(), reads, true)?;
         let (doc, revision) = (app.session.doc.clone(), app.session.revision);
-        Some(Ahead { done, kept, started: crate::now_ms(), label, steps, commands, doc, revision, tries, answers, evaluated })
+        let together = skips_moves(method, request, true);
+        Some(Ahead { done, kept, started: crate::now_ms(), label, steps, commands, doc, revision, tries, answers, evaluated, together })
     }
 
     /// A person's edit went first (as for [`Work::Ahead`]): this was computed for another design.
@@ -1653,8 +1666,8 @@ fn measures_bodies(command: &str) -> bool {
 fn batch_ahead(p: &Value) -> Vec<(usize, (String, Value))> {
     let runs = batch_runs(p);
     // A batch that goes back to a checkpoint has its checkpoints taken on the copy too, so the
-    // copy has the one it goes back to (#32460), unless a deferred run of `timeline.edit` steps
-    // comes before it.
+    // copy has the one it goes back to (#32460), unless a deferred run of edits comes
+    // before it.
     let restores =
         runs.iter().flatten().any(|(command, params)| spec_id(command) == Some("edit.restore_checkpoint") && computes_ahead(command, params));
     let mut ahead = Vec::new();
@@ -1673,6 +1686,29 @@ fn batch_ahead(p: &Value) -> Vec<(usize, (String, Value))> {
 /// the default): it takes that checkpoint before its first step (`control::batch_steps`).
 fn rolls_back(method: &str, request: &Value) -> bool {
     method == "engine.batch" && request.get("rollback").and_then(Value::as_bool) != Some(false)
+}
+
+/// Whether the window runs each run of sketch moves of `request` evaluating the design once, as the
+/// copy it is computed on may then too (`Ahead::with_moves_together`): a batch of the shown design
+/// that goes back to a checkpoint (`control::batch_steps`), with no step the copy passes over
+/// ([`batch_ahead`]) between two moves. Else the window needs the design after each move.
+fn leaves_moves_together(method: &str, request: &Value, shown: bool) -> bool {
+    if !shown || !rolls_back(method, request) || !crate::control::defer_edit_runs() {
+        return false;
+    }
+    let ahead = batch_ahead(request);
+    !ahead.iter().zip(ahead.iter().skip(1)).any(|((i, (command, params)), (j, (next, next_params)))| {
+        i + 1 != *j && solidcraft_engine::batch_params::moves_together((command.as_str(), params), (next.as_str(), next_params))
+    })
+}
+
+/// Whether what is computed for `request` lacks the designs between the moves of a run: it leaves
+/// them together ([`leaves_moves_together`]) and there is a run to leave.
+fn skips_moves(method: &str, request: &Value, shown: bool) -> bool {
+    let ahead = if leaves_moves_together(method, request, shown) { batch_ahead(request) } else { Vec::new() };
+    ahead.iter().zip(ahead.iter().skip(1)).any(|((_, (step, params)), (_, (next, next_params)))| {
+        solidcraft_engine::batch_params::moves_together((step.as_str(), params), (next.as_str(), next_params))
+    })
 }
 
 /// How many of a batch's `edit.checkpoint` steps come before `commands`, the last of the steps it
@@ -2471,7 +2507,7 @@ impl SolveApp {
             let _ = job.req.reply.send(stopped_reply(&job.label, false));
             return;
         }
-        let Work::Ahead { commands, doc, revision, tries, kept, evaluated, answers } = job.work else { return };
+        let Work::Ahead { commands, doc, revision, tries, kept, evaluated, answers, .. } = job.work else { return };
         let s = &self.session;
         let same = Arc::ptr_eq(&s.doc, &doc);
         if !shows_design(s, &doc) {
@@ -2652,7 +2688,11 @@ impl SolveApp {
         saved_events: Vec<crate::control::BackgroundSavedEvent>,
         saved_recent_paths: Vec<String>,
         revoked_plugins: Vec<String>,
+        starred_look: bool,
     ) {
+        if starred_look {
+            crate::render_workspace::library::favorites_changed(self);
+        }
         if !saved_events.is_empty() || !saved_recent_paths.is_empty() {
             crate::control::post_background_saved(self, saved_events, saved_recent_paths);
         }
@@ -2694,11 +2734,12 @@ impl SolveApp {
         let mut need_repaint = false;
         let mut need_poll_repaint = false;
         let mut check_idle_release = false;
-        let (saved_events, saved_recent_paths, revoked_plugins) = {
-            let SolveApp { docs, preferences, policy, keymap, help, plugins, agent_chat, frame_watch, .. } = self;
+        let (saved_events, saved_recent_paths, revoked_plugins, starred_look) = {
+            let SolveApp { docs, preferences, library_places, policy, keymap, help, plugins, agent_chat, frame_watch, .. } = self;
             let mut shared_chat = preferences.agent_shared_session.then_some(agent_chat);
             let mut bg = crate::control::BackgroundContext {
                 preferences,
+                library_places,
                 policy,
                 keymap,
                 viewport_dark,
@@ -2716,6 +2757,7 @@ impl SolveApp {
                 saved_events: Vec::new(),
                 saved_recent_paths: Vec::new(),
                 revoked_plugins: Vec::new(),
+                starred_look: false,
                 read_answers: None,
             };
             for slot in docs.background_mut() {
@@ -2867,16 +2909,19 @@ impl SolveApp {
                     let _ = job.req.reply.send(stopped_reply(&job.label, false));
                     continue;
                 }
-                let Work::Ahead { commands, doc, revision, tries, kept, evaluated, answers } = job.work else { continue };
+                let Work::Ahead { commands, doc, revision, tries, kept, evaluated, answers, together } = job.work else { continue };
                 let same = Arc::ptr_eq(&slot.session.doc, &doc);
                 if !shows_design(&slot.session, &doc) {
                     let _ = job.req.reply.send(design_replaced(&job.label));
                     continue;
                 }
                 let reads = reads_ahead(&job.req.method, &job.req.params);
-                if (!same || slot.session.revision != revision)
-                    && tries < MAX_TRIES
-                    && let Some((work, rx, steps)) = begin_ahead_for(&slot.session, &bg.preferences.language, &job.req, commands, reads, tries + 1)
+                // Computed for the shown tab, whose batch evaluates a run of sketch moves once: here
+                // each move is evaluated, so the designs between them are computed first. Once: what
+                // is computed for a background tab leaves none out.
+                if (together || ((!same || slot.session.revision != revision) && tries < MAX_TRIES))
+                    && let Some((work, rx, steps)) =
+                        begin_ahead_for(&slot.session, &bg.preferences.language, &job.req, commands, reads, tries.saturating_add(1), false)
                 {
                     job.req.ticket.computing(false);
                     slot.jobs.chat_jobs.job = Some(ControlJob { work, done: rx, steps: Some(steps), ..job });
@@ -2906,9 +2951,9 @@ impl SolveApp {
                 bg.read_answers = None;
                 let _ = job.req.reply.send(reply);
             }
-            (bg.saved_events, bg.saved_recent_paths, bg.revoked_plugins)
+            (bg.saved_events, bg.saved_recent_paths, bg.revoked_plugins, bg.starred_look)
         };
-        self.finish_background_effects(saved_events, saved_recent_paths, revoked_plugins);
+        self.finish_background_effects(saved_events, saved_recent_paths, revoked_plugins, starred_look);
         if check_idle_release {
             crate::documents::release_idle_background_forms(self);
         }
@@ -2969,11 +3014,12 @@ impl SolveApp {
         let mut check_idle_release = false;
         // A request waits for its design's checks: a frame looks at them again soon.
         let mut checks_running = false;
-        let (saved_events, saved_recent_paths, revoked_plugins) = {
-            let SolveApp { docs, preferences, policy, keymap, help, plugins, agent_chat, frame_watch, .. } = self;
+        let (saved_events, saved_recent_paths, revoked_plugins, starred_look) = {
+            let SolveApp { docs, preferences, library_places, policy, keymap, help, plugins, agent_chat, frame_watch, .. } = self;
             let mut shared_chat = preferences.agent_shared_session.then_some(agent_chat);
             let mut bg = crate::control::BackgroundContext {
                 preferences,
+                library_places,
                 policy,
                 keymap,
                 viewport_dark,
@@ -2991,6 +3037,7 @@ impl SolveApp {
                 saved_events: Vec::new(),
                 saved_recent_paths: Vec::new(),
                 revoked_plugins: Vec::new(),
+                starred_look: false,
                 read_answers: None,
             };
             'slots: for slot in docs.background_mut() {
@@ -3085,9 +3132,9 @@ impl SolveApp {
                     }
                 }
             }
-            (bg.saved_events, bg.saved_recent_paths, bg.revoked_plugins)
+            (bg.saved_events, bg.saved_recent_paths, bg.revoked_plugins, bg.starred_look)
         };
-        self.finish_background_effects(saved_events, saved_recent_paths, revoked_plugins);
+        self.finish_background_effects(saved_events, saved_recent_paths, revoked_plugins, starred_look);
         if check_idle_release {
             crate::documents::release_idle_background_forms(self);
         }
@@ -3118,8 +3165,8 @@ impl SolveApp {
         let apply_off_thread = self.apply_off_thread;
         #[cfg(test)]
         let apply_gate = self.apply_gate.clone();
-        let (saved_events, saved_recent_paths, revoked_plugins) = {
-            let SolveApp { docs, preferences, policy, keymap, help, plugins, .. } = self;
+        let (saved_events, saved_recent_paths, revoked_plugins, starred_look) = {
+            let SolveApp { docs, preferences, library_places, policy, keymap, help, plugins, .. } = self;
             let Some(slot) = docs.slot_for_tab_mut(tab_id) else {
                 let _ = req.reply.send(json!({"ok": false, "error": "no open design matches `document` (document.list names the open designs)"}));
                 return;
@@ -3138,6 +3185,7 @@ impl SolveApp {
             req.started.store(true, Ordering::Relaxed);
             let mut bg = crate::control::BackgroundContext {
                 preferences,
+                library_places,
                 policy,
                 keymap,
                 viewport_dark,
@@ -3155,6 +3203,7 @@ impl SolveApp {
                 saved_events: Vec::new(),
                 saved_recent_paths: Vec::new(),
                 revoked_plugins: Vec::new(),
+                starred_look: false,
                 read_answers: None,
             };
             if let Some(req) = offload_background_chat_control(
@@ -3170,9 +3219,9 @@ impl SolveApp {
                 let reply = crate::control::handle_background_slot(slot, &mut bg, None, &req);
                 let _ = req.reply.send(reply);
             }
-            (bg.saved_events, bg.saved_recent_paths, bg.revoked_plugins)
+            (bg.saved_events, bg.saved_recent_paths, bg.revoked_plugins, bg.starred_look)
         };
-        self.finish_background_effects(saved_events, saved_recent_paths, revoked_plugins);
+        self.finish_background_effects(saved_events, saved_recent_paths, revoked_plugins, starred_look);
         crate::documents::release_background_forms_for_tab(self, tab_id);
         ctx.request_repaint();
     }
@@ -3469,6 +3518,9 @@ fn offload_background_chat_control(
     #[cfg(test)] apply_gate: &Option<Arc<std::sync::Mutex<Receiver<()>>>>,
 ) -> Option<ControlRequest> {
     crate::plugins::apply_policy(&mut slot.session, bg.preferences);
+    // A plugin reads them on a copy of the session.
+    crate::library_picks::sync(&mut slot.session, bg.preferences);
+    crate::library_places::give(&mut slot.session, bg.library_places);
     if cfg!(not(target_arch = "wasm32"))
         && matches!(req.method.as_str(), "engine.execute" | "command")
         && let Some((command, params)) = executed(&req.params)
@@ -3647,7 +3699,7 @@ fn offload_background_chat_control(
     // on a copy too, and the design changes after them computed ahead.
     let (reads, commands) = ahead_here(&req.method, &req.params);
     let Some(first) = reads.first().or(commands.first()).map(|(c, _)| c.clone()) else { return Some(req) };
-    let Some((work, rx, steps)) = begin_ahead_for(&slot.session, &bg.preferences.language, &req, commands, reads, 0) else { return Some(req) };
+    let Some((work, rx, steps)) = begin_ahead_for(&slot.session, &bg.preferences.language, &req, commands, reads, 0, false) else { return Some(req) };
     let job = ControlJob { label: label_for(&bg.preferences.language, &first), req, work, done: rx, started: crate::now_ms(), steps: Some(steps) };
     if within_wait_duration(apply_off_thread, &job.done).is_some() {
         let Work::Ahead { kept, evaluated, answers, .. } = job.work else { return Some(job.req) };
@@ -4629,6 +4681,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// #39688: the copy leaves a run of sketch moves to its last one only where the window does:
+    /// not for a script, a batch without `rollback`, a background tab, or moves with a step between
+    /// them that the copy passes over.
+    #[test]
+    fn a_copy_evaluates_sketch_moves_together_only_as_the_window_does() {
+        let step = |command: &str, params: Value| json!({"command": command, "params": params});
+        let moves = |x: i32| step("sketch.move_points", json!({"sketch": "Base", "moves": [{"near": [x, 0], "to": [x + 1, 0]}]}));
+        let run = json!({"commands": [moves(0), moves(1), step("view.front", json!({}))]});
+        assert!(leaves_moves_together("engine.batch", &run, true));
+        assert!(!leaves_moves_together("engine.batch", &run, false));
+        // Only a run of them leaves designs out.
+        assert!(skips_moves("engine.batch", &run, true) && !skips_moves("engine.batch", &run, false));
+        assert!(!skips_moves("engine.batch", &json!({"commands": [moves(0), step("view.front", json!({}))]}), true));
+        assert!(!leaves_moves_together("engine.script", &run, true));
+        let mut kept = run.clone();
+        kept["rollback"] = json!(false);
+        assert!(!leaves_moves_together("engine.batch", &kept, true));
+        let parted = json!({"commands": [moves(0), step("view.front", json!({})), moves(1)]});
+        assert!(!leaves_moves_together("engine.batch", &parted, true));
     }
 
     /// #25448: the steps of a batch that leave the design as it is (a measure, an inspection, a
