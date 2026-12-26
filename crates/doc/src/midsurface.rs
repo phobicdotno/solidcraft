@@ -1936,7 +1936,7 @@ fn freeform_beside_walls(look: &Look, freeform: &[usize], pairs: &[Pair]) -> Res
         if pairs.iter().any(|p| p.faces.iter().all(|f| beside.contains(f))) {
             continue;
         }
-        let (near, _) = rim_of(body, q, face, pairs, tol)?;
+        let (near, _) = rim_of(body, q, face, None, pairs, tol)?;
         let mut offered = vec![face];
         for g in near.iter().filter_map(|i| pairs.get(*i)).flat_map(|p| p.faces) {
             if !beside.contains(&g) && !freeform.contains(&g) && !offered.contains(&g) {
