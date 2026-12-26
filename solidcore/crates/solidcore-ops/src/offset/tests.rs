@@ -92,13 +92,13 @@ fn a_round_past_the_moved_edge_is_refused_where_it_is_named_a_fillet() {
     };
     let turned = Motion {
         axis: z,
-        angle: cad_geom::det::atan2(4.0, 21.0),
+        angle: det::atan2(4.0, 21.0),
         ..still
     };
     let leaned = Motion {
         origin: [40.3, 0.0, 20.0],
         axis: y,
-        angle: cad_geom::det::atan2(2.0, 20.0),
+        angle: det::atan2(2.0, 20.0),
         ..by(4.0)
     };
     for (motion, off, passes) in [
