@@ -56,6 +56,7 @@ use solidcraft_kernel::{Body, BoolOp, FaceSurface, face_surface, planar_regions_
 
 use crate::sheet::FlatWork;
 use crate::sheet_surface::{Piece, holds_clear};
+use crate::sheet_surface_convert::{COUNTERSINK_IN_BEND, reaches_bend};
 use crate::sheet_surface_fold::face_to_face;
 use crate::sheet_surface_shadow::{Carrier, Fibers, Folded, Slab, around, components, reached, same_surface, shadow, walls as made, within};
 use crate::{DocError, Feature, FeatureKind, ModelState, Result, SurfaceSheet};
@@ -426,6 +427,55 @@ fn lean(b: &Body, f: usize, frame: &Rigid3, t: f64, tol: f64) -> Lean {
         Some(_) => Lean::Leaning,
         None => Lean::Unclassified,
     }
+}
+
+/// Whether the walls `group` of a cut are those of a flared hole with the conical faces `cone`, in
+/// a flat panel's `frame`: they hold the cone, and no wall but cones leans. A tapered slot's round
+/// ends are cones too, between flat walls that lean: it is no countersink, and is cut as its shadow.
+fn flares_from(b: &Body, group: &[usize], cone: &[usize], frame: &Rigid3, t: f64, tol: f64) -> bool {
+    group.iter().any(|f| cone.contains(f))
+        && group.iter().all(|f| {
+            matches!(face_surface(b, *f), Some(FaceSurface::Cone { .. }))
+                || matches!(lean(b, *f, frame, t, tol), Lean::Square | Lean::Parallel(_) | Lean::Slight | Lean::Unclassified)
+        })
+}
+
+/// Whether the walls `group` of `q`'s body lie where bends end: they `reach` only zones of bends
+/// among the flat's `pieces`, and each of their edges runs along a tangent line of one, within
+/// `near`, at its points and its middle.
+fn ends_bends(
+    q: &Query,
+    folded: &Folded,
+    dev: &Development,
+    pieces: &[(Piece, Region2)],
+    (group, reach): (&[usize], &BTreeSet<usize>),
+    sag: f64,
+    near: f64,
+) -> bool {
+    let mut lines: Vec<[Vec2; 2]> = Vec::new();
+    for k in reach {
+        let Some((Piece::Zone(z), _)) = pieces.get(*k) else { return false };
+        let Some(zone) = dev.zones.get(*z) else { return false };
+        lines.extend([zone.near, zone.far]);
+    }
+    // Walls that reach no piece (a ball's, with no edges to read) end nothing.
+    if lines.is_empty() {
+        return false;
+    }
+    let on_line = |p: Vec3| folded.read(p).is_some_and(|(_, d)| lines.iter().any(|&[a, b]| to_segment(d.at, a, b) <= near));
+    let runs_on = |e: usize| {
+        let (Some(points), Some([t0, t1])) = (q.edge_points(e, sag), q.edge_interval(e)) else { return false };
+        let Some((middle, _)) = q.edge_at(e, 0.5 * (t0 + t1)) else { return false };
+        on_line(middle) && points.iter().all(|(_, p)| on_line(*p))
+    };
+    group.iter().all(|f| {
+        q.face_loops(*f).is_some_and(|loops| {
+            loops.iter().all(|l| match l {
+                TopoLoop::Edges(edges) => edges.iter().all(|&(e, _)| runs_on(e as usize)),
+                TopoLoop::Vertex(_) => false,
+            })
+        })
+    })
 }
 
 /// A round that gives a flat panel material back can grow both broad faces. The face comparison
@@ -2627,7 +2677,10 @@ fn onto_panels(
         let flat = if sk.unfolded { flat_gone(sk, (was, &qa), (now, &qb), walls, tol)? } else { None };
         if let Some(gone) = &flat {
             for g in gone {
-                if !spans_joint(&pieces, g, tol)? {
+                // A region within one flat panel is that panel's own, read below. One that lies
+                // on a roll alone is kept here too: laid flat, the roll's surface has no slab
+                // for a reading of its own.
+                if !spans_joint(&pieces, g, tol)? && !holder(&pieces, g).is_some_and(|p| rolled(sk, p)) {
                     continue;
                 }
                 let anchor = holder(&pieces, g).ok_or("leaves no panel of the sheet any material: not supported yet")?;
@@ -2640,6 +2693,13 @@ fn onto_panels(
             }
             taken.claimed.extend(crossing.iter().copied());
         }
+        // Unfolded, the countersinks of the whole flat, read as a panel's are: a panel's reading
+        // sees only those within its own chart, which one lying in a bend can be outside of.
+        let sunk = if sk.unfolded && flat.is_none() && walls.iter().any(|f| matches!(face_surface(now, *f), Some(FaceSurface::Cone { .. }))) {
+            on_panel(now, &qb, &sk.flat, t, &sk.regions, tol, level, None).map_err(|e| e.to_string())?.countersinks
+        } else {
+            Vec::new()
+        };
         let folded = Folded::new(carriers(sk, &dev, fold.as_ref(), &pieces)?, fold.as_ref(), t);
         let laps = match &fold {
             Some(fold) => face_to_face(&sk.sheet, fold, &dev, &pieces, t, &mut FlatWork::new()).map_err(|e| e.to_string())?,
@@ -2648,6 +2708,13 @@ fn onto_panels(
         for group in components(&qb, walls).map_err(|e| e.to_string())?.into_iter().filter(|_| flat.is_none()) {
             let reach = reached(&qb, &folded, &group, sag).map_err(|e| e.to_string())?;
             let piece = |k: &usize| pieces.get(*k).map(|p| p.0);
+            // Walls that lie where bends end are the ends of the panels beside them, whichever of
+            // the two a rounding reads them in: the panels' own reading takes them, and whether
+            // the cut took the bend is read below.
+            if !sk.unfolded && ends_bends(&qb, &folded, &dev, &pieces, (group.as_slice(), &reach), sag, tol * 10.0) {
+                taken.shadowed = true;
+                continue;
+            }
             let mut panels = reach.iter().map(|k| match piece(k) {
                 Some(Piece::Panel(i)) => Some(i),
                 _ => None,
@@ -2655,6 +2722,11 @@ fn onto_panels(
             let first = panels.next().flatten();
             if first.is_some() && panels.all(|i| i == first) {
                 continue;
+            }
+            // The shadow of a flared hole is a plain one as wide as its wide end: in a bend, which
+            // has no place for the cone, the hole is refused instead (#37943).
+            if sunk.iter().any(|(c, cone)| flares_from(now, &group, cone, &sk.flat, t, tol) && reaches_bend(&c.outer_loop(), &pieces)) {
+                return Err(COUNTERSINK_IN_BEND.into());
             }
             // A round can grow the two panel faces whose outlines meet the bend. Let the
             // panel's own reader keep the round when its walls run between those faces.
@@ -3031,24 +3103,37 @@ fn onto_panels(
     // Folded, a stretch of a bend beside which the cut took both panels' material, with no wall
     // of its own (the cut went through it whole), would come back with the sheet. A stretch that
     // a wall of the cut reaches was read with its walls (above). Whether a panel still holds one
-    // that no wall reaches is read by region (see [`held`]); where neither does, whether the body
-    // still has it is read at one point of it; where it has not, the stretch is a cut of the
-    // sheet's.
+    // that no wall reaches is read by region (see [`held`]), and whether the body still has it at
+    // one point of it; where it has not, the stretch is a cut of the sheet's. A cut that ends
+    // where the bend does takes the stretch and nothing of the panel beside it, which by region
+    // holds it still (#39520): there it went if the body had it before the cut.
     if let Some((fold, pieces)) = &whole {
         for (k, (piece, region)) in pieces.iter().enumerate() {
             let (Piece::Zone(z), false, false) = (*piece, region.outer.segs.is_empty(), touched.contains(&k)) else { continue };
             let Some(zone) = dev.zones.get(z) else { continue };
-            if held(&dev, zone, region, pieces, &gone_from, 0, tol)? || held(&dev, zone, region, pieces, &gone_from, 1, tol)? {
-                continue;
-            }
+            let holds = held(&dev, zone, region, pieces, &gone_from, 0, tol)? || held(&dev, zone, region, pieces, &gone_from, 1, tol)?;
             let Some(bent) = fold.bends.get(zone.joint).copied().flatten() else { continue };
             // One point answers for the whole stretch, exactly: no wall of the cut reaches it, so
             // no face of the body runs through its material, which the cut took all of or none of.
             // The point is inside it by construction, not by a chosen offset: halfway through the
             // thickness, at the region's inner point (its centroid, or the middle of a span across
             // it), so no face of the body lies at it.
-            let middle = bent.point(region.interior_point(), t / 2.0);
-            if now.classify_point(middle).map_err(|e| e.to_string())? != solidcraft_kernel::PointClass::Outside {
+            let inner = region.interior_point();
+            let middle = bent.point(inner, t / 2.0);
+            if holds {
+                // Read already with a cut across it, or not there to take (or not to be told).
+                let is = |b: &Body, class: solidcraft_kernel::PointClass| match shadow_step(b.classify_point(middle)) {
+                    Ok(c) => Ok(c == class),
+                    Err(ShadowStep::Cancel(why)) => Err(why),
+                    Err(ShadowStep::Keep) => Ok(false),
+                };
+                if across.iter().any(|r| region_holds(r, inner))
+                    || !is(now, solidcraft_kernel::PointClass::Outside)?
+                    || !is(was, solidcraft_kernel::PointClass::Inside)?
+                {
+                    continue;
+                }
+            } else if now.classify_point(middle).map_err(|e| e.to_string())? != solidcraft_kernel::PointClass::Outside {
                 continue;
             }
             let anchor = holder(pieces, region).ok_or("leaves no panel of the sheet any material: not supported yet")?;
@@ -3234,6 +3319,11 @@ fn spans_joint(pieces: &[(Piece, Region2)], g: &Region2, tol: f64) -> std::resul
         }
     }
     Ok(panels.len() > 1)
+}
+
+/// Whether panel `p` of `sk` is a roll: a panel of a curved surface.
+fn rolled(sk: &SurfaceSheet, p: usize) -> bool {
+    sk.sheet.panels.get(p).is_some_and(|panel| !matches!(panel.surface, Surface::Plane))
 }
 
 /// Unfolded, what went through the sheet, read over the whole flat at once in its chart (see
