@@ -284,14 +284,15 @@ fn a_chamfer_wider_than_the_round_strip_beside_its_edge_has_the_size_asked() {
 }
 
 /// With a hole in the next flat where the chamfer would run into it, the chamfer wider than the
-/// strip is refused, names a size that fits, and leaves the part alone. Main cut off 1,484.8 mm³.
+/// strip is refused, names a size that fits, and leaves the part alone, as before. One that ends on
+/// the strip, clear of the hole, is built.
 #[test]
 fn a_chamfer_wider_than_its_strip_is_refused_where_a_hole_is_in_its_way() {
     let mut s = between_two_flats(STRIP);
     run(
         &mut s,
         "solid.cylinder",
-        json!({"base": [11.5, -10, 12.485], "axis": [0, 1, 0], "radius": 1, "height": 9, "operation": "cut", "targets": ["A"]}),
+        json!({"base": [12.4, -10, 12.485], "axis": [0, 1, 0], "radius": 1, "height": 7.5, "operation": "cut", "targets": ["A"]}),
     );
     let before = volume(&mut s);
     let [r, h, _, l] = STRIP;

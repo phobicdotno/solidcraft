@@ -372,7 +372,7 @@ mod tests {
     }
 
     /// The shaft of solidcraft#41301, radius 14.03 and length 24.97 with flats 5.71 over its axis and
-    /// 2.92 under it, with a blind hole of radius 1 in the lower flat where asked, and the upper
+    /// 2.92 under it, with a square pocket in the lower flat where asked, and the upper
     /// flat's edge on the side of +x. The round strip beside the edge is 8.678 wide.
     fn strip(hole: bool) -> (Body, usize) {
         let cut = |a: Body, b: Body| {
@@ -385,8 +385,8 @@ mod tests {
         let round = crate::make_cylinder([0.0; 3], 14.03, 24.97).unwrap();
         let mut part = cut(cut(round, over), under);
         if hole {
-            let drill = crate::make_box([10.5, -4.0, 11.5], [2.0, 3.0, 2.0]).unwrap();
-            part = cut(part, drill);
+            let pocket = crate::make_box([11.4, -4.0, 11.5], [2.0, 1.5, 2.0]).unwrap();
+            part = cut(part, pocket);
         }
         let x = f64::sqrt(14.03 * 14.03 - 5.71 * 5.71);
         let edge = crate::pick::edges(&part, &[[x, 5.71, 12.485]], 1e-6)
