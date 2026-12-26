@@ -8054,7 +8054,7 @@ mod tests {
                 panic!("{built:?}");
             };
             assert!(
-                cone.top_radius() >= -EFF_ZERO,
+                cone.top_radius() >= -crate::math::EFF_ZERO,
                 "{angle}: {}",
                 cone.top_radius()
             );
