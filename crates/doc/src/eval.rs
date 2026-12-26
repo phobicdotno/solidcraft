@@ -31591,6 +31591,12 @@ fn thread_target_bodies<'a>(doc: &Document, st: &'a ModelState, kind: &FeatureKi
     Ok(Some(bodies))
 }
 
+/// The body a feature on picked faces works on when it names none: the one its `points` lie on, or the
+/// nearest.
+pub fn body_of_face_points<'a>(st: &'a ModelState, points: &[Vec3]) -> Option<&'a ModelBody> {
+    body_at(st, &None, points).ok().and_then(|i| st.bodies.get(i))
+}
+
 /// Which way the faces meant look, at those of `points` where faces of the body called `body` (the one
 /// body the points lie on, without one) lie on each other ([`kernel::meant_faces_scope`], #41255): the
 /// face its saved name finds among them, on the body in `st`. A point with no name, or whose name finds
@@ -31601,7 +31607,7 @@ fn faces_meant(st: &ModelState, body: Option<&str>, points: &[Vec3], names: &[St
     }
     let owner = match body {
         Some(name) => st.body(name),
-        None => body_at(st, &None, points).ok().and_then(|i| st.bodies.get(i)),
+        None => body_of_face_points(st, points),
     };
     let Some(owner) = owner.filter(|b| !b.body.is_mesh()) else { return Vec::new() };
     let Ok(there) = owner.body.faces_on_each_other(points) else { return Vec::new() };

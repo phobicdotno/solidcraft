@@ -1133,6 +1133,9 @@ impl Drop for MeantFaces {
 /// solids of one body touch, each has a face at a point of the wall between them, and the two look
 /// opposite ways: the point alone gives the first in the body's face order (#41255). Everywhere else,
 /// and where none of them looks that way, a pick is as without it.
+///
+/// It is this thread's alone: work handed to other threads (`crate::par`) does not take it along, so a
+/// feature finds its faces before it hands anything on.
 pub fn meant_faces_scope(picks: Vec<(Vec3, Vec3)>) -> MeantFaces {
     MeantFaces { before: MEANT.with(|m| m.replace(picks)) }
 }
@@ -2975,6 +2978,15 @@ impl Body {
             return Ok(Some(face));
         }
         Ok(holding(near, tolerance))
+    }
+
+    /// The face named at `p` ([`meant_faces_scope`]), `None` where none was: for a pick that is not read
+    /// by [`Body::face_at_point`] otherwise.
+    pub fn face_meant_at(&self, p: Vec3) -> Option<usize> {
+        if !is_meant(p) {
+            return None;
+        }
+        self.face_at_point(p).ok().flatten()
     }
 
     /// Of the faces answered `near` `p`, the one named there ([`meant_faces_scope`]) and how far it

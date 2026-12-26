@@ -347,29 +347,29 @@ pub(super) fn faces_meant_in(
 ) -> Result<Vec<(Vec3, Vec3)>> {
     use solidcraft_doc::FeatureKind;
     let points = kind.face_points();
-    let own = |b: &&solidcraft_doc::ModelBody| !b.body.is_mesh();
+    // Without a body the feature takes the one the points lie on, as it does when it is built.
     let body = match kind.face_body() {
-        Some(name) => st.body(name).filter(own),
-        None => {
-            let mut bodies = st.bodies.iter().filter(own);
-            bodies.next().filter(|_| bodies.next().is_none())
-        }
+        Some(name) => st.body(name),
+        None => solidcraft_doc::body_of_face_points(st, &points),
     };
-    let Some(body) = body else { return Ok(Vec::new()) };
+    let Some(body) = body.filter(|b| !b.body.is_mesh()) else { return Ok(Vec::new()) };
     let there = body.body.faces_on_each_other(&points).unwrap_or_default();
     if there.iter().all(Vec::is_empty) {
         return Ok(Vec::new());
     }
     let was = saved.map(|f| f.kind.face_points()).unwrap_or_default();
-    let changes_faces = matches!(
-        kind,
-        FeatureKind::OffsetFace { .. }
-            | FeatureKind::TransformFace { .. }
-            | FeatureKind::Shell { .. }
-            | FeatureKind::Draft { .. }
-            | FeatureKind::DeleteFace { .. }
-            | FeatureKind::ReplaceFace { .. }
-    );
+    // (one solid thinner than its own tolerance has two such faces as well: there the first is taken, as
+    // it always was)
+    let changes_faces = body.body.material_region_count() > 1
+        && matches!(
+            kind,
+            FeatureKind::OffsetFace { .. }
+                | FeatureKind::TransformFace { .. }
+                | FeatureKind::Shell { .. }
+                | FeatureKind::Draft { .. }
+                | FeatureKind::DeleteFace { .. }
+                | FeatureKind::ReplaceFace { .. }
+        );
     let mut meant: Vec<(Vec3, Vec3)> = Vec::new();
     for (k, (p, there)) in points.iter().zip(&there).enumerate().filter(|(_, (_, there))| !there.is_empty()) {
         let kept = || was.iter().position(|q| q == p).and_then(|k| saved?.face_names.get(k)).map(String::as_str).filter(|n| !n.is_empty());

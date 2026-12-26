@@ -924,8 +924,12 @@ fn joined(b: &crate::ModelBody, hits: &[usize], mut group: Vec<usize>) -> Vec<us
     group
 }
 
-/// The B-rep face of a body nearest a point (within 5% of the body's size).
+/// The B-rep face of a body nearest a point (within 5% of the body's size), or the one named there
+/// where faces lie on each other ([`solidcraft_kernel::meant_faces_scope`]).
 pub fn face_index_at(b: &crate::ModelBody, p: Vec3) -> Option<usize> {
+    if let Some(face) = b.body.face_meant_at(p) {
+        return Some(face);
+    }
     let (d, f) = nearest_face(b, p)?;
     (d <= pick_tolerance(b)).then_some(f)
 }

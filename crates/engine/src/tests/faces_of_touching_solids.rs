@@ -174,6 +174,49 @@ fn a_point_between_touching_solids_is_refused_with_both_names() {
     }
 }
 
+/// The same with a second body in the design, a box of 125 that stands apart, and none named: the face's
+/// name says which body, and a point is still refused.
+#[test]
+fn a_named_face_between_touching_solids_is_changed_beside_another_body() {
+    for (area, wants) in [(100.0, [4900.0, 1832.0]), (200.0, [4800.0, 1752.0])] {
+        for (k, want) in [0, 2].into_iter().zip(wants) {
+            let mut s = inserted(&[TALL, LOW]);
+            run(&mut s, "solid.box", json!({"corner": [100, 0, 0], "length": 5, "width": 5, "height": 5, "operation": "new", "body_name": "Apart"}));
+            let name = wall_face(&mut s, area);
+            let (command, params) = changes(&json!([10, 5, 5]), 1.0)[k].clone();
+            let why = s.execute(command, &params).unwrap_err().to_string();
+            assert!(why.contains("lie on each other at [10, 5, 5]"), "{command}: {why}");
+            let (command, params) = changes(&json!(name), 1.0)[k].clone();
+            run(&mut s, command, params);
+            let got = volume_of_all(&mut s);
+            assert!((got - want - 125.0).abs() < 1e-6, "{command} at {name}: {got} for {want} and 125");
+        }
+    }
+}
+
+/// Draft, Delete Face and Replace Face refuse such a point too. Replace Face by name brings the low
+/// box's face, and not the tall one's, to the plane x = 9.
+#[test]
+fn the_other_features_that_change_faces_refuse_a_point_between_touching_solids() {
+    let at = json!([[10, 5, 5]]);
+    let target = json!({"origin": [9, 0, 0], "normal": [1, 0, 0]});
+    for (command, params) in [
+        ("solid.draft", json!({"faces": at, "angle": "3 deg", "neutral": "XY", "pull": [0, 0, 1]})),
+        ("face.delete", json!({"faces": at})),
+        ("solid.replace_face", json!({"faces": at, "target": target})),
+    ] {
+        let mut s = inserted(&[TALL, LOW]);
+        let why = s.execute(command, &params).unwrap_err().to_string();
+        assert!(why.contains("lie on each other at [10, 5, 5]"), "{command}: {why}");
+        assert!((volume_of_all(&mut s) - 5000.0).abs() < 1e-6, "{command}");
+    }
+    let mut s = inserted(&[TALL, LOW]);
+    let name = wall_face(&mut s, 100.0);
+    run(&mut s, "solid.replace_face", json!({"faces": [name], "target": target}));
+    let got = volume_of_all(&mut s);
+    assert!((got - 4900.0).abs() < 1e-6, "{got}");
+}
+
 /// The face stays the one named when the feature is built again with another distance, and when an edit
 /// sends its point again as it is.
 #[test]
@@ -208,19 +251,24 @@ fn a_copied_move_between_touching_solids_moves_the_same_face() {
     }
 }
 
-/// `offset-face-between-touching-solids-0.73.0.sc`, saved by SolidCraft 0.73.0: the tall box first, the
-/// face at (10, 5, 5) moved in by 1, which was the tall box's, then a shell of 1 open there. It keeps
-/// that face, with nothing to say about it, also when all of it is built again.
+/// `offset-face-between-touching-solids-0.73.0.sc` and `-0.64.0.sc`, saved by those releases: the tall box
+/// first, the face at (10, 5, 5) moved in by 1, which was the tall box's, 4800; in the first one then a
+/// shell of 1 open at that face, 488 and 3800 - 18 × 8 × 18. Each keeps that face, with nothing to say about it,
+/// also when all of it is built again.
 #[test]
-fn a_move_between_touching_solids_saved_by_0_73_0_keeps_its_face() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/offset-face-between-touching-solids-0.73.0.sc");
-    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
-    run(&mut s, "doc.open", json!({"path": path}));
-    let saved = volume_of_all(&mut s);
-    let said = s.settle_recheck(true).join(" ");
-    assert!(!said.contains("came out differently"), "{said}");
-    let built = run(&mut s, "timeline.compute_all", json!({}));
-    assert_eq!(built["errors"], 0, "{built}");
-    let again = volume_of_all(&mut s);
-    assert!((again - saved).abs() < 1e-6, "{again} after {saved}");
+fn a_move_between_touching_solids_saved_by_older_releases_keeps_its_face() {
+    for (release, want) in [("0.73.0", 1696.0), ("0.64.0", 4800.0)] {
+        let file = format!("src/tests/fixtures/offset-face-between-touching-solids-{release}.sc");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+        let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+        run(&mut s, "doc.open", json!({"path": path}));
+        let saved = volume_of_all(&mut s);
+        assert!((saved - want).abs() < 1e-6, "{release}: {saved} for {want}");
+        let said = s.settle_recheck(true).join(" ");
+        assert!(!said.contains("came out differently"), "{release}: {said}");
+        let built = run(&mut s, "timeline.compute_all", json!({}));
+        assert_eq!(built["errors"], 0, "{release}: {built}");
+        let again = volume_of_all(&mut s);
+        assert!((again - want).abs() < 1e-6, "{release}: {again} for {want}");
+    }
 }

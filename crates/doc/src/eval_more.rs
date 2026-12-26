@@ -160,8 +160,12 @@ pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, 
             // Each face moved is a step of the body's lineage, as Offset Face's is: without it no face of
             // the result could take a sketch's attachment.
             let mut b = mb.traced();
+            // (of two faces that lie on each other, the way the one named looks, #41255)
+            let meant = super::faces_meant_by(st, f);
             for p in faces {
-                let n = planar_normal_at(&b.body, p.0)
+                let named = meant.iter().find(|(at, _)| *at == p.0).map(|(_, looks)| *looks);
+                let n = named
+                    .or_else(|| planar_normal_at(&b.body, p.0))
                     .ok_or_else(|| DocError::Invalid("not supported yet: replacing a face that is not planar".into()))?;
                 // A parallel target moves the face along its normal (Offset Face); a target at an
                 // angle turns it, then moves it, onto the plane (Transform Face's kernel call).
