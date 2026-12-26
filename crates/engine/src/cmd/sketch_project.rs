@@ -1568,7 +1568,7 @@ pub fn already_shown(s: &Session, cmd: &str, p: &Value) -> Option<AlreadyShown> 
     let mut out = AlreadyShown { curves: Vec::new(), picks: 0, all: true };
     for (src, placement) in picks {
         match add_link_unless_present(s, &s.doc, id, &mut sk, kind, src, placement, true).ok()? {
-            Added::Link(_) => out.all = false,
+            Added::Link(..) => out.all = false,
             Added::Present(mut curves) => {
                 // One picked twice is shown by a curve only this scratch copy has.
                 curves.retain(|c| kept.curves.iter().any(|k| k.id == *c));
