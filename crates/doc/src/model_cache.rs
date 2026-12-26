@@ -1047,6 +1047,9 @@ impl Model {
             let mut features = Vec::with_capacity(self.results.len());
             let mut pending = Vec::new();
             for (k, (feature, r)) in doc.features.iter().zip(&self.results).enumerate() {
+                // An import is saved as it was read: opening finds the repaired parts again.
+                let r = self.repaired_imports.as_read(r);
+                let r: &FeatureResult = &r;
                 if let Some(error) = &r.error {
                     let mut f = json!({
                         "id": r.id,
@@ -1099,7 +1102,7 @@ impl Model {
                 {
                     f["pose"] = json!(hex(*pose));
                 }
-                if let Some(w) = &r.warning {
+                if let Some(w) = r.whole_warning() {
                     f["warning"] = json!(w);
                 }
                 if let Some(report) = &r.import_report {
@@ -2149,6 +2152,7 @@ impl Model {
                 error_code: None,
                 internal: false,
                 warning: None,
+                unsettled_warning: None,
                 import_report: None,
                 repair: None,
                 lost_projections: None,
@@ -2431,6 +2435,7 @@ impl Model {
                 error_code: error_code.filter(|_| failed),
                 internal: false,
                 warning: r.get("warning").map(|w| text(Some(w))).transpose()?,
+                unsettled_warning: None,
                 import_report: r
                     .get("import_report")
                     .map(|v| serde_json::from_value::<kernel::ImportReport>(v.clone()).map(Arc::new).map_err(|_| bad("saved model: import report")))
@@ -2630,7 +2635,7 @@ impl Model {
                             eval_doc,
                             &vals,
                             f,
-                            r,
+                            &model.repaired_imports.as_read(r),
                             ctx,
                             shared,
                             &before,
@@ -2655,6 +2660,9 @@ impl Model {
             model.cache = Arc::new(std::sync::Mutex::new(cache));
             model.component_keys = pass1_component_keys;
         }
+        // (the file keeps each warning as its feature gave it)
+        model.settle_cavity_notes();
+        model.leave_out_repaired_imports(doc);
         Ok(model)
     }
 }
@@ -2939,7 +2947,7 @@ fn cache_adopted_result(
     let whole = CachedEval {
         error: None,
         error_code: None,
-        warning: crate::eval::without_retained_notes(r.warning.clone()),
+        warning: crate::eval::without_retained_notes(r.whole_warning().clone()),
         import_report: r.import_report.clone(),
         repair: r.repair.clone(),
         lost_projections: None,

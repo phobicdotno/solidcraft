@@ -4919,6 +4919,11 @@ pub struct FeatureResult {
     #[serde(skip)]
     pub internal: bool,
     pub warning: Option<String>,
+    /// The warning as evaluating the feature gave it, when `warning` leaves out what later
+    /// features settled ([`Model::settle_cavity_notes`]). What is kept or used again is this one
+    /// ([`Self::whole_warning`]): the later features may be rolled back, suppressed or changed.
+    #[serde(skip)]
+    pub(crate) unsettled_warning: Option<String>,
     /// An Import feature's warnings by kind and part, with what came in of the file's parts
     /// (`warning` is the first of them as the kernel words them).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4975,6 +4980,11 @@ impl FeatureResult {
     /// It is the feature's own result, evaluated on the current inputs without failing.
     fn stands(&self) -> bool {
         self.error.is_none() && !(self.skipped || self.stale || self.unkept)
+    }
+
+    /// The feature's warning with what later features settled still in it.
+    pub(crate) fn whole_warning(&self) -> &Option<String> {
+        if self.unsettled_warning.is_some() { &self.unsettled_warning } else { &self.warning }
     }
 
     /// The digest of the feature's inputs: its definition, the values it reads and every feature
@@ -5115,6 +5125,8 @@ pub struct Model {
     import_notices: Vec<u64>,
     /// The import check runs this model has put in `import_notices`, by feature.
     told_imports: Vec<(u64, kernel::ImportChecks)>,
+    /// The imported parts later repairs made sound, whose notes `results` leaves out.
+    pub(crate) repaired_imports: crate::import_defects::RepairedImports,
     /// Import heals were settled into the model that no evaluation has brought in yet.
     import_heals_owed: bool,
     /// The reads of the imports whose SMLib check of their parts has not been settled yet
@@ -7358,13 +7370,19 @@ fn turns_digest(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature) -> 
     let FeatureKind::FrameMember { .. } = &f.kind else { return None };
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut any = false;
-    for (line, e) in frame_member::turn_steps(doc, crate::FeatureId(f.id)) {
+    for step in frame_member::turn_steps(doc, crate::FeatureId(f.id)) {
         any = true;
-        line.hash(&mut h);
-        e.hash(&mut h);
-        for n in expr::references(e) {
-            // Its unit too: `30` and `30 rad` are the same number.
-            vals.get(&n).map(|v| (v.v.to_bits(), v.len, v.ang)).hash(&mut h);
+        step.line.hash(&mut h);
+        // A step that moves nothing keeps the key it had before steps could.
+        for (k, e) in [Some(step.angle), step.across, step.up].into_iter().enumerate().filter_map(|(k, e)| Some((k, e?))) {
+            if k > 0 {
+                k.hash(&mut h);
+            }
+            e.hash(&mut h);
+            for n in expr::references(e) {
+                // Its unit too: `30` and `30 rad` are the same number.
+                vals.get(&n).map(|v| (v.v.to_bits(), v.len, v.ang, v.mass)).hash(&mut h);
+            }
         }
     }
     any.then(|| h.finish())
@@ -12382,6 +12400,14 @@ impl Model {
         self.settle_import_checks_under(kernel::heals_tolerance_defects())
     }
 
+    /// Leave the imported parts that `doc`'s later repairs made sound out of their imports'
+    /// warnings, from the results as they are now ([`crate::import_defects::RepairedImports`]).
+    pub(crate) fn leave_out_repaired_imports(&mut self, doc: &Document) {
+        self.repaired_imports.restore(&mut self.results);
+        self.repaired_imports.find(doc, &self.results);
+        self.repaired_imports.apply(&mut self.results);
+    }
+
     /// Call `wake` once the SMLib check of each import's parts still running ends
     /// ([`kernel::ImportChecks::on_end`]): a window asks for the frame the result needs when it
     /// lands, instead of asking [`Self::checking_imports`] every frame while the checks run.
@@ -12418,6 +12444,12 @@ impl Model {
 
     /// [`Self::settle_import_checks`] with the heal preference given.
     pub(crate) fn settle_import_checks_under(&mut self, heal: bool) -> bool {
+        let ended = |r: &FeatureResult| r.import_report.as_ref().is_some_and(|i| !i.checks.is_empty() && !i.checking());
+        if !self.results.iter().any(ended) {
+            return self.import_heals_owed;
+        }
+        // What a check found joins the import as read; the parts repaired since are left out after.
+        self.repaired_imports.restore(&mut self.results);
         let (found, told) = (&mut self.import_notices, &mut self.told_imports);
         let digests = &mut self.import_digests;
         let held = &mut self.held_reads;
@@ -12484,6 +12516,7 @@ impl Model {
             self.placement_inputs = None;
             self.import_heals_owed = true;
         }
+        self.repaired_imports.apply(&mut self.results);
         self.import_heals_owed
     }
 
@@ -12944,7 +12977,8 @@ impl Model {
 
     /// This model's results as another takes them ([`Model::prime_also`]).
     fn offered(&self) -> Primed {
-        let results = self.results.iter().filter(|r| !r.skipped && !r.stale && !r.unkept).map(|r| (r.id, r.clone())).collect();
+        let as_read = |r: &FeatureResult| self.repaired_imports.as_read(r).into_owned();
+        let results = self.results.iter().filter(|r| !r.skipped && !r.stale && !r.unkept).map(|r| (r.id, as_read(r))).collect();
         Primed {
             context: self.context,
             validation: self.validation,
@@ -12963,7 +12997,8 @@ impl Model {
         if self.results.is_empty() || self.shown_only || self.is_stale() || self.checking_features() || self.checking_imports() {
             return None;
         }
-        let results = self.results.iter().filter(|r| !r.skipped && !r.stale && !r.unkept && !r.internal).map(|r| (r.id, r.clone())).collect();
+        let as_read = |r: &FeatureResult| self.repaired_imports.as_read(r).into_owned();
+        let results = self.results.iter().filter(|r| !r.skipped && !r.stale && !r.unkept && !r.internal).map(|r| (r.id, as_read(r))).collect();
         Some(KeptEvaluation(Arc::new(Primed {
             context: self.context,
             validation: self.validation,
@@ -13093,6 +13128,8 @@ impl Model {
         if self.shown_only {
             return;
         }
+        // Results are reused and cached as the imports were read, whatever was repaired after.
+        self.repaired_imports.restore(&mut self.results);
         // A second try still running beside a window is of the design as it was: it is stopped, not
         // waited for. Where its feature still has the same inputs, its check refuses it again, and
         // it is tried again beside the window.
@@ -13457,6 +13494,7 @@ impl Model {
                         error_code: None,
                         internal: false,
                         warning: None,
+                        unsettled_warning: None,
                         import_report: None,
                         repair: None,
                         lost_projections: None,
@@ -13489,6 +13527,7 @@ impl Model {
                         error_code: None,
                         internal: false,
                         warning: None,
+                        unsettled_warning: None,
                         import_report: None,
                         repair: None,
                         lost_projections: None,
@@ -13555,7 +13594,7 @@ impl Model {
                             &CachedEval {
                                 error: r.error.clone(),
                                 error_code: r.error_code.clone(),
-                                warning: r.warning.clone(),
+                                warning: r.whole_warning().clone(),
                                 import_report: r.import_report.clone(),
                                 repair: r.repair.clone(),
                                 lost_projections: r.lost_projections.clone(),
@@ -13576,8 +13615,16 @@ impl Model {
                     }
                     reuse &= r.error.is_some() == unkept_error;
                     let ok = r.error.is_none();
-                    let warning = if ok { with_retained_notes(doc, r.warning.clone(), f, &state) } else { r.warning.clone() };
-                    out.push(FeatureResult { state: state.clone(), unkept: false, unkept_error: false, warning, ..r.clone() });
+                    let warning = r.whole_warning().clone();
+                    let warning = if ok { with_retained_notes(doc, warning, f, &state) } else { warning };
+                    out.push(FeatureResult {
+                        state: state.clone(),
+                        unkept: false,
+                        unkept_error: false,
+                        warning,
+                        unsettled_warning: None,
+                        ..r.clone()
+                    });
                     if ok && let (Some(s), Some(before_rolled)) = (stepper.as_mut(), before_rolled.as_ref()) {
                         s.advance(&mut resolved_joints, vals, f, before_rolled, &state);
                     }
@@ -13622,6 +13669,7 @@ impl Model {
                         error_code: c.error_code,
                         internal: false,
                         warning,
+                        unsettled_warning: None,
                         import_report: c.import_report,
                         repair: c.repair,
                         lost_projections: c.lost_projections,
@@ -13750,6 +13798,7 @@ impl Model {
                             error_code: None,
                             internal: false,
                             warning: with_retained_notes(doc, build.warning.clone(), f, &state),
+                            unsettled_warning: None,
                             import_report: r.import_report.clone(),
                             repair: r.repair.clone(),
                             lost_projections: None,
@@ -14374,6 +14423,7 @@ impl Model {
                     error_code,
                     internal,
                     warning,
+                    unsettled_warning: None,
                     import_report,
                     repair,
                     lost_projections,
@@ -14459,6 +14509,7 @@ impl Model {
         self.poses = poses;
         self.component_keys = component_keys;
         self.results = out;
+        self.settle_cavity_notes();
         if self.stamped_records.as_ref() != Some(&doc.body_components) {
             self.stamped_records = Some(doc.body_components.clone());
         }
@@ -14480,6 +14531,7 @@ impl Model {
         self.held_reads.keep_current(&self.results);
         // A cached import's result is as its check left it, not as the import first showed.
         self.settle_import_checks();
+        self.leave_out_repaired_imports(doc);
         // Imports held for features no longer in the design go back to the bounded changes.
         if let Ok(mut m) = self.cache.lock()
             && !m.imports.is_empty()
@@ -15025,7 +15077,7 @@ impl Model {
     pub fn rename_body(&mut self, doc: &Document, old: &str, new: &str) -> bool {
         let Some(at) = self.body_rename_start(doc, old, new) else { return false };
         let quoted = self.results.iter().skip(at).any(|r| {
-            [&r.error, &r.warning].into_iter().flatten().any(|m| m.contains(old)) || r.refused_faces.as_deref().is_some_and(|l| l.body == old)
+            [&r.error, r.whole_warning()].into_iter().flatten().any(|m| m.contains(old)) || r.refused_faces.as_deref().is_some_and(|l| l.body == old)
         });
         if quoted || self.results.iter().any(|r| r.state.surface_sheets.iter().any(|x| x.body == old)) {
             return false;
@@ -15154,7 +15206,7 @@ impl Model {
         // So may a warning (a mirror of it while it is suppressed: "`{name}` suppressed and not
         // copied"), apart from the notes worked out again below, and a sheet metal body it changed
         // keeps its name for the flat pattern's refusal ("can't include {name}").
-        let quoted = self.results.iter().any(|r| without_retained_notes(r.warning.clone()).is_some_and(|w| w.contains(&old)));
+        let quoted = self.results.iter().any(|r| without_retained_notes(r.whole_warning().clone()).is_some_and(|w| w.contains(&old)));
         let altered = self.results.iter().any(|r| r.state.surface_sheets.iter().any(|sk| sk.altered_by.as_deref() == Some(old.as_str())));
         if quoted || altered {
             return false;
@@ -15187,6 +15239,9 @@ impl Model {
         for (r, f) in self.results.iter_mut().zip(&doc.features).skip(at) {
             if r.error.is_none() && !r.skipped {
                 r.warning = with_retained_notes(doc, r.warning.take(), f, &r.state);
+                if r.unsettled_warning.is_some() {
+                    r.unsettled_warning = with_retained_notes(doc, r.unsettled_warning.take(), f, &r.state);
+                }
             }
         }
         self.refingerprint(doc);
@@ -15245,7 +15300,7 @@ impl Model {
             return false;
         }
         let quotes = |m: &String| m.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.'))).any(|word| word.trim_matches('.') == old);
-        if self.results.iter().any(|r| [&r.error, &r.warning].into_iter().flatten().any(quotes)) {
+        if self.results.iter().any(|r| [&r.error, r.whole_warning()].into_iter().flatten().any(quotes)) {
             return false;
         }
         let sketches: std::collections::BTreeSet<u64> = previous
@@ -16505,6 +16560,163 @@ fn copies_one(doc: &Document, f: &Feature, is: &dyn Fn(&Feature) -> bool, depth:
     }
 }
 
+/// The start and end of the note [`note_cut_cavity`] gives; what the cut took stands between them.
+const CAVITY_NOTE_START: &str = "the cut leaves a closed cavity inside `";
+const CAVITY_NOTE_BODY_END: &str = "` that opens on no face";
+const CAVITY_NOTE_END: &str = " (extend the tool through the face to open it)";
+
+fn cavity_note_start(body: &str) -> String {
+    format!("{CAVITY_NOTE_START}{body}{CAVITY_NOTE_BODY_END}")
+}
+
+/// The bodies `warning` has a closed cavity note on.
+fn cavity_note_bodies(warning: &str) -> Vec<&str> {
+    warning.split(CAVITY_NOTE_START).skip(1).filter_map(|note| note.split_once(CAVITY_NOTE_BODY_END)).map(|(body, _)| body).collect()
+}
+
+/// `warning` without the closed cavity note on `body`.
+fn without_cavity_note(warning: &str, body: &str) -> Option<String> {
+    let start = cavity_note_start(body);
+    let found = warning.match_indices(&start).map(|(i, _)| i).find(|&i| i == 0 || warning.get(..i).is_some_and(|before| before.ends_with("; ")));
+    let Some((before, note)) = found.and_then(|i| warning.split_at_checked(i)) else { return Some(warning.to_string()) };
+    let Some((_, after)) = note.split_once(CAVITY_NOTE_END) else { return Some(warning.to_string()) };
+    let kept = match before.strip_suffix("; ") {
+        Some(before) => format!("{before}{after}"),
+        None => after.strip_prefix("; ").unwrap_or(after).to_string(),
+    };
+    (!kept.is_empty()).then_some(kept)
+}
+
+/// The faces round each closed void of `b`.
+fn closed_voids(b: &ModelBody) -> Vec<Vec<u32>> {
+    if b.body.is_mesh() { Vec::new() } else { b.body.topology().void_faces() }
+}
+
+/// The names of the faces round each closed void of `b`, each without its piece qualifiers: a later
+/// feature may split a face of a void it leaves closed. No names for a void whose faces are named by
+/// position only (past [`crate::naming::MAX_DEPTH`]): those say nothing of which void it is.
+fn void_face_names(b: &ModelBody) -> Vec<std::collections::BTreeSet<String>> {
+    let voids = closed_voids(b);
+    if voids.is_empty() {
+        return Vec::new();
+    }
+    if b.names.depth().is_some_and(|depth| depth >= crate::naming::MAX_DEPTH) {
+        return vec![std::collections::BTreeSet::new(); voids.len()];
+    }
+    let names = crate::naming::face_names(b);
+    let name = |face: u32| names.get(usize::try_from(face).ok()?).map(|n| crate::naming::strip_piece(n).to_string());
+    voids.into_iter().map(|faces| faces.into_iter().filter_map(name).collect()).collect()
+}
+
+/// The voids `now` has and the same body in `was` had not, as [`void_face_names`] gives them.
+fn voids_made(was: &ModelState, now: &ModelBody) -> Vec<std::collections::BTreeSet<String>> {
+    let mut made = void_face_names(now);
+    if !made.is_empty() {
+        let old = was.bodies.iter().find(|b| b.name == now.name).map(void_face_names).unwrap_or_default();
+        made.retain(|void| old.iter().all(|o| o.is_disjoint(void)));
+    }
+    made
+}
+
+/// The [`voids_made`] that are surely voids more: none when a void the body had is there no more by
+/// its names, as each one made may be that void with every face of it made anew.
+fn voids_added(was: &ModelState, now: &ModelBody) -> Vec<std::collections::BTreeSet<String>> {
+    let there = void_face_names(now);
+    let mut old = was.bodies.iter().filter(|b| b.name == now.name).flat_map(void_face_names);
+    if old.any(|o| there.iter().all(|void| void.is_disjoint(&o))) { Vec::new() } else { voids_made(was, now) }
+}
+
+impl Model {
+    /// Leaves out of each cut's warning the closed cavities that are closed no more in the model as
+    /// it is now, because a later feature opened, filled or removed them (#39695). A cavity is
+    /// followed by the names of its faces, so another one still closed in the same body keeps its
+    /// own warning, and one a rolled back or suppressed feature opened has its warning again.
+    pub(crate) fn settle_cavity_notes(&mut self) {
+        for r in &mut self.results {
+            if let Some(whole) = r.unsettled_warning.take() {
+                r.warning = Some(whole);
+            }
+        }
+        let noted =
+            |r: &FeatureResult| r.error.is_none() && !(r.skipped || r.stale) && r.warning.as_deref().is_some_and(|w| w.contains(CAVITY_NOTE_START));
+        // Nothing is known of the model as it is now while its last state is only stood in for.
+        if !self.results.iter().any(noted) || self.results.iter().rev().find(|r| !r.skipped).is_none_or(|r| r.unkept || r.stale) {
+            return;
+        }
+        let last = self.evaluated_state();
+        let none_closed = last.bodies.iter().all(|b| closed_voids(b).is_empty());
+        // Each cut with the note, and the model before it where that is known.
+        let mut cuts: Vec<(usize, Option<&Arc<ModelState>>, &FeatureResult)> = Vec::new();
+        let mut before = Some(&self.empty);
+        for (i, r) in self.results.iter().enumerate() {
+            let was = before;
+            before = (!r.unkept).then_some(&r.state);
+            // (a feature whose state the file left out has its note too: a model with no closed
+            // void left has settled it, whichever void it was)
+            if noted(r) && (none_closed || !r.unkept) {
+                cuts.push((i, was, r));
+            }
+        }
+        let on = |r: &FeatureResult, b: &ModelBody| r.warning.as_deref().is_some_and(|w| w.contains(&cavity_note_start(&b.name)));
+        // Both worked out only for a cut whose body was changed since.
+        let closed: std::cell::OnceCell<Vec<std::collections::BTreeSet<String>>> = std::cell::OnceCell::new();
+        let told: std::cell::OnceCell<Vec<std::collections::BTreeSet<String>>> = std::cell::OnceCell::new();
+        let told_by_cuts = || {
+            let mut voids = Vec::new();
+            for &(_, was, r) in &cuts {
+                let Some(was) = was else { continue };
+                for now in r.state.bodies.iter().filter(|b| on(r, b)) {
+                    voids.extend(voids_added(was, now));
+                }
+            }
+            voids
+        };
+        let gone = |was: &ModelState, state: &ModelState, now: &ModelBody| {
+            if last.bodies.iter().any(|b| b.name == now.name && b.body.same_shape(&now.body)) {
+                return false;
+            }
+            let made = voids_made(was, now);
+            if made.is_empty() || made.iter().any(std::collections::BTreeSet::is_empty) {
+                return false;
+            }
+            let closed = closed.get_or_init(|| last.bodies.iter().flat_map(void_face_names).collect());
+            if closed.iter().any(|c| c.is_empty() || made.iter().any(|void| !c.is_disjoint(void))) {
+                return false;
+            }
+            // A closed void that was not there after this cut and that no other cut tells of may be
+            // this cavity with every face of it made anew (a larger cut round it, a feature that
+            // keeps no face names), so the cut goes on telling of it. So may one that has only some
+            // of its faces from a known void: a larger cut round this cavity that ran into that one.
+            let there: Vec<_> = state.bodies.iter().flat_map(void_face_names).collect();
+            closed.iter().all(|c| there.iter().chain(told.get_or_init(told_by_cuts)).any(|known| known.is_superset(c)))
+        };
+        let mut settled: Vec<(usize, Option<String>)> = Vec::new();
+        for &(i, was, r) in &cuts {
+            let mut left = r.warning.clone();
+            if none_closed {
+                // (by the note's own words: the body may be gone, and the cut's state not kept)
+                for body in r.warning.as_deref().map(cavity_note_bodies).unwrap_or_default() {
+                    left = left.and_then(|w| without_cavity_note(&w, body));
+                }
+            } else if let Some(was) = was {
+                for now in r.state.bodies.iter().filter(|b| on(r, b)) {
+                    if gone(was, &r.state, now) {
+                        left = left.and_then(|w| without_cavity_note(&w, &now.name));
+                    }
+                }
+            }
+            if left != r.warning {
+                settled.push((i, left));
+            }
+        }
+        for (i, left) in settled {
+            if let Some(r) = self.results.get_mut(i) {
+                r.unsettled_warning = std::mem::replace(&mut r.warning, left);
+            }
+        }
+    }
+}
+
 /// A Cut whose tool never reaches the outside of a body leaves a closed cavity in it: valid, but
 /// rarely meant (a pocket whose tool was shortened until it stopped short of the face, #7317).
 /// Says so, with the volume the cut took, when a feature's Cut leaves a body with more closed
@@ -16530,13 +16742,7 @@ fn note_cut_cavity(doc: &Document, before: &ModelState, after: &ModelState, f: &
             }
             _ => String::new(),
         };
-        append_warning(
-            warning,
-            format!(
-                "the cut leaves a closed cavity inside `{}` that opens on no face{removed} (extend the tool through the face to open it)",
-                now.name
-            ),
-        );
+        append_warning(warning, format!("{}{removed}{CAVITY_NOTE_END}", cavity_note_start(&now.name)));
     }
 }
 
@@ -20850,6 +21056,109 @@ impl ModelBody {
             topology.face_edge_loops(face).into_iter().flatten().flatten().map(|(edge, _)| edge as usize).collect::<std::collections::BTreeSet<_>>()
         };
         boundary(a).intersection(&boundary(b)).copied().collect()
+    }
+
+    /// The one straight chamfer made on the edge between these two planes. Other
+    /// common neighbours (including both end faces of a box) are never candidates.
+    pub fn chamfer_between(&self, doc: &Document, a: usize, b: usize) -> Option<usize> {
+        use crate::naming::{blend_sides, face_name_exact, face_names};
+        use crate::persistent_name::{is_blend, made_by};
+        if a == b || self.body.is_surface() || self.body.is_mesh() || !face_name_exact(self, a) || !face_name_exact(self, b) {
+            return None;
+        }
+        self.body.planar_face(a)?;
+        self.body.planar_face(b)?;
+        let names = face_names(self);
+        let (left, right) = (names.get(a)?.as_str(), names.get(b)?.as_str());
+        let mut candidates = names.iter().enumerate().filter_map(|(i, name)| {
+            let sides = blend_sides(name)?;
+            if sides != (left, right) && sides != (right, left) {
+                return None;
+            }
+            let maker = doc.feature(made_by(name)?)?;
+            (matches!(maker.kind, FeatureKind::Chamfer { .. }) && !maker.suppressed && is_blend(name) && face_name_exact(self, i)).then_some(i)
+        });
+        let strip = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        self.body.planar_face(strip)?;
+        let topology = self.body.topology();
+        let loops = topology.face_edge_loops(strip)?;
+        let [ring] = loops.as_slice() else { return None };
+        if ring.len() != 4 {
+            return None;
+        }
+        let mut neighbours = Vec::new();
+        for &(edge, _) in ring {
+            let adjacent = topology.edge_faces(edge as usize);
+            self.body.edge_line(edge as usize)?;
+            let other = adjacent.iter().copied().find(|f| *f != strip)?;
+            if adjacent.len() != 2 || neighbours.contains(&other) {
+                return None;
+            }
+            neighbours.push(other);
+        }
+        let [w, x, y, z] = neighbours.as_slice() else { return None };
+        let opposite = |u, v| (u == a && v == b) || (u == b && v == a);
+        (opposite(*w, *y) || opposite(*x, *z)).then_some(strip)
+    }
+
+    /// Heal exactly the stored bevel. Every other face must survive once, and the
+    /// named supports must meet on exactly one straight edge before rounding.
+    fn round_across_chamfer(&self, doc: &Document, saved: &[String], radius: f64, turn: kernel::FilletTurn) -> Result<Traced> {
+        use kernel::history::FaceOrigin;
+        let lost = || DocError::Invalid("the two faces no longer bound the saved straight chamfer".into());
+        let [left, right, bevel] = saved else { return Err(lost()) };
+        let names = crate::naming::face_names(self);
+        let find = |name: &str| {
+            let mut hits = names.iter().enumerate().filter(|(_, n)| n.as_str() == name);
+            let (i, _) = hits.next().ok_or_else(lost)?;
+            if hits.next().is_some() {
+                return Err(lost());
+            }
+            Ok(i)
+        };
+        let (a, b, strip) = (find(left)?, find(right)?, find(bevel)?);
+        if !self.shared_edges(a, b).is_empty() || self.chamfer_between(doc, a, b) != Some(strip) {
+            return Err(lost());
+        }
+        let healed = kernel::delete_faces(&self.body, &[strip])?;
+        let failed = || DocError::Invalid("healing the chamfer must preserve every other face and restore a single straight edge".into());
+        let mut kept = BTreeMap::new();
+        for (i, source) in healed.history().ok_or_else(failed)?.faces.iter().enumerate() {
+            let [FaceOrigin::Face { operand: 0, face }] = source.origins.as_slice() else { return Err(failed()) };
+            if *face >= self.body.face_count() || *face == strip || kept.insert(*face, i).is_some() {
+                return Err(failed());
+            }
+        }
+        if kept.len() + 1 != self.body.face_count() {
+            return Err(failed());
+        }
+        let stage = self.remade(Traced::step(healed, &[&self.traced()]));
+        let edges = stage.shared_edges(*kept.get(&a).ok_or_else(failed)?, *kept.get(&b).ok_or_else(failed)?);
+        let &[edge] = edges.as_slice() else { return Err(failed()) };
+        stage.body.edge_line(edge).ok_or_else(failed)?;
+        let mid = kernel::edge_middle(&stage.body, edge)?.ok_or_else(failed)?;
+        // A single exact round, without extending another face to accommodate an
+        // overflow. Even a successful round can consume a support at its limit.
+        let rounded = kernel::fillet_each(&stage.body, &[mid], &[radius], turn)?.with_preserved_planar_sources(&stage.body)?;
+        let overflow = || DocError::Invalid("the radius must fit between the two faces without consuming another face".into());
+        let mut expected = (0..stage.body.face_count()).map(|face| FaceOrigin::Face { operand: 0, face }).collect::<std::collections::BTreeSet<_>>();
+        expected.insert(FaceOrigin::Edge { operand: 0, edge });
+        for face in &rounded.history().ok_or_else(overflow)?.faces {
+            let [origin] = face.origins.as_slice() else { return Err(overflow()) };
+            if !expected.remove(origin) {
+                return Err(overflow());
+            }
+        }
+        if !expected.is_empty() {
+            return Err(overflow());
+        }
+        // The restored edge was made by the heal. Keep the intermediate stage
+        // so its two supporting face names also name the new round.
+        let _names = crate::lineage::CopiedBlendNames::on(true);
+        Ok(stage.traced().then(rounded))
     }
 }
 
@@ -31404,13 +31713,8 @@ fn with_named_face_points(doc: &Document, vals: &BTreeMap<String, Value>, state:
             continue;
         }
         let from = if k == 0 { placed.unwrap_or(*p) } else { *p };
-        let scoped;
-        let input = if let Some(body) = f.kind.face_slot_body(k) {
-            scoped = ModelState { bodies: fst.bodies.iter().filter(|b| b.name == body).cloned().collect(), ..ModelState::default() };
-            &scoped
-        } else {
-            &fst
-        };
+        let scoped = slot_body_state(doc, &fst, &f.kind, f.component, k)?;
+        let input: &ModelState = scoped.as_ref().unwrap_or(&fst);
         // Several picks name one face: its pieces are looked up once, for the first.
         if follows_whole_faces && whole.iter().any(|(slot, _)| f.face_names.get(*slot) == Some(n)) {
             whole.push((k, Vec::new()));
@@ -31444,10 +31748,13 @@ fn with_named_face_points(doc: &Document, vals: &BTreeMap<String, Value>, state:
                 | FeatureKind::Boss { .. }
                 | FeatureKind::SnapFit { .. }
                 | FeatureKind::Rest { .. }
-        ) {
+                | FeatureKind::SurfaceTrim { .. }
+                | FeatureKind::SurfaceExtend { .. }
+        ) || matches!(&f.kind, FeatureKind::SplitFace { faces, face_bodies, .. } if face_bodies.is_empty() && k == faces.len())
+        {
             // Faces that only locate where a surface lies (an extrude's From/To face, a hole's
-            // start or To face, …) stay valid when an unrelated split elsewhere on the same face
-            // appears (#22281) or disappears.
+            // start or To face, the tool face a sheet or a face is cut with, …) stay valid when an
+            // unrelated split elsewhere on the same face appears (#22281) or disappears.
             crate::name_lookup::locate_level_face_on_body(input, body, n, from)
         } else {
             crate::name_lookup::locate_face_on_body(input, body, n, from)
@@ -33571,7 +33878,139 @@ fn replay(
     sources: Option<&SourceStates>,
 ) -> Result<()> {
     let plan = copy_plan(doc, vals, st, f.component, features, mats, pattern, false, None, doc.feature_index(f.id))?;
-    replay_planned(doc, vals, f, st, features, plan, None, history, warning, sources)
+    replay_planned(doc, vals, f, st, features, plan, None, history, warning, sources)?;
+    keep_stored_copy_names(st, f);
+    Ok(())
+}
+
+/// Gives the bodies a pattern or mirror of features made the names stored for them, in the order
+/// the model lists them, which is the order the session stores them in. The copies of a new body
+/// are made, and take their names, before a copied cut splits them, and the model lists a piece
+/// right after the body it was cut from. So with two or more copies the names were stored as
+/// "copy 1, its piece, copy 2, its piece" and handed out as "copy 1, copy 2, then the pieces":
+/// the second copy took the name of the first one's piece (#38529). Nothing changes where every
+/// body has its stored name already, where no cut split anything, or where the stored names are
+/// older than the split ([`names_stored_after_split`]).
+fn keep_stored_copy_names(st: &mut ModelState, f: &Feature) {
+    // A Join's stored names are those of the pieces it leaves (`join_pattern_copies`).
+    if f.body_names.is_empty() || matches!(f.kind, FeatureKind::Pattern { join: true, .. }) {
+        return;
+    }
+    let mut made: Vec<(String, Option<String>)> = Vec::new();
+    let mut outside: Vec<&str> = Vec::new();
+    for b in &st.bodies {
+        if b.feature != f.id || b.kept_removed {
+            outside.push(b.name.as_str());
+        } else if b.separated_from.as_ref().is_some_and(|(_, join)| *join == f.id) {
+            // A piece a copied join kept apart takes its name from `split_names`.
+            return;
+        } else {
+            made.push((b.name.clone(), b.split_from.clone()));
+        }
+    }
+    let stored = |k: usize| f.body_names.get(k).map(|n| n.trim()).filter(|n| !n.is_empty());
+    let as_stored = made.iter().enumerate().all(|(k, (name, _))| stored(k).is_none_or(|n| n == name));
+    if as_stored || made.iter().all(|(_, from)| from.is_none()) || !names_stored_after_split(f, &made, &outside) {
+        return;
+    }
+    let mut names = BodyNames { taken: outside.iter().map(|n| n.to_string()).collect(), next: std::collections::HashMap::new() };
+    let given: Vec<Option<String>> = (0..made.len()).map(|k| stored(k).filter(|n| names.taken.insert(n.to_string())).map(str::to_string)).collect();
+    // A body with no stored name, or whose stored name another feature's body has, keeps the name
+    // it has. One that lost it to the body it is stored for is numbered as a new one is.
+    let mut renamed: BTreeMap<String, String> = BTreeMap::new();
+    let mut counter = st.body_counter;
+    for ((name, from), given) in made.iter().zip(given) {
+        let new = given.unwrap_or_else(|| {
+            let parent = from.as_ref().map(|from| (from, renamed.get(from).unwrap_or(from)));
+            let parent_renamed = parent.is_some_and(|(was, now)| was != now);
+            if !parent_renamed && names.taken.insert(name.clone()) {
+                return name.clone();
+            }
+            match parent {
+                Some((_, parent)) => names.first_free(parent, 1),
+                None => {
+                    let is_copy_of = |b: &&ModelBody| {
+                        replayed_face_owners(st, f.id, b).iter().any(|(_, i)| st.bodies.get(*i).is_some_and(|copy| copy.name == *name))
+                    };
+                    let source = st.bodies.iter().filter(|b| b.feature != f.id && b.split_from.is_none()).find(is_copy_of);
+                    match source.map(|b| b.name.as_str()).filter(|n| !crate::is_counted_body_name(n)) {
+                        Some(source) => pattern_copy_name(&mut names, f, None, source),
+                        // A copy of a body with a counted name is counted too, as when it is made.
+                        None => loop {
+                            counter += 1;
+                            let n = format!("Body{counter}");
+                            if !st.reserved_body_names.contains(&n) && names.taken.insert(n.clone()) {
+                                break n;
+                            }
+                        },
+                    }
+                }
+            }
+        });
+        renamed.insert(name.clone(), new);
+    }
+    st.body_counter = counter;
+    rename_made_bodies(st, &renamed);
+}
+
+/// Whether `f.body_names` were stored when copied cuts had already split the bodies `made` (each
+/// with the body it was split off), so that each piece has a place among them. Names stored before
+/// the cut split anything hold the copies alone: `Plate (2)`, `Plate (3)`. The first piece split
+/// off a body is numbered 1, the second 2, while a body's copies are numbered from 2 on.
+/// `outside`: the names of the bodies `f` did not make.
+fn names_stored_after_split(f: &Feature, made: &[(String, Option<String>)], outside: &[&str]) -> bool {
+    let number_after = |name: &str, base: &str| name.strip_prefix(base)?.strip_prefix(" (")?.strip_suffix(')')?.parse::<usize>().ok();
+    let stored = |k: usize| f.body_names.get(k).map(|n| n.trim()).filter(|n| !n.is_empty());
+    let places: BTreeMap<&str, usize> = made.iter().enumerate().map(|(k, (name, _))| (name.as_str(), k)).collect();
+    let mut pieces: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut holds_a_copy = false;
+    for (k, (_, from)) in made.iter().enumerate() {
+        // Only the pieces of `f`'s own copies: a piece of another body is numbered as a copy is.
+        let Some(parent) = from.as_deref().and_then(|from| places.get(from)) else { continue };
+        let piece = pieces.entry(*parent).or_default();
+        *piece += 1;
+        let Some(name) = stored(k) else { continue };
+        match stored(*parent).and_then(|parent| number_after(name, parent)) {
+            Some(number) if number == *piece => return true,
+            Some(_) => holds_a_copy = true,
+            None => holds_a_copy |= crate::is_counted_body_name(name) || outside.iter().any(|source| number_after(name, source).is_some()),
+        }
+    }
+    f.body_names.len() == made.len() && !holds_a_copy
+}
+
+/// Renames bodies a feature has just made, each key of `renamed` to its value, all at once: a new
+/// name that is another body's old one never cascades. What the state keeps by body name follows.
+fn rename_made_bodies(st: &mut ModelState, renamed: &BTreeMap<String, String>) {
+    if renamed.iter().all(|(old, new)| old == new) {
+        return;
+    }
+    for body in &mut st.bodies {
+        if let Some(name) = renamed.get(&body.name) {
+            // The body's worked-out face names follow it, as `Model::rename_body` keeps them.
+            body.names = body.names.renamed(&body.name, name);
+            body.name.clone_from(name);
+        }
+        for from in body.split_from.iter_mut().chain(body.separated_from.as_mut().map(|(from, _)| from)) {
+            if let Some(name) = renamed.get(from.as_str()) {
+                from.clone_from(name);
+            }
+        }
+    }
+    // Cosmetic and modelled threads were attached under the names the bodies had until now.
+    for thread in st.threads.iter_mut().chain(st.modelled_threads.values_mut().flatten()) {
+        if let Some(name) = renamed.get(&thread.body) {
+            thread.body.clone_from(name);
+        }
+    }
+    for i in 0..st.surface_sheets.len() {
+        if let Some(name) = st.surface_sheets.get(i).and_then(|sheet| renamed.get(&sheet.body))
+            && let Some(sheet) = st.surface_sheets.get_mut(i)
+        {
+            sheet.body.clone_from(name);
+        }
+    }
+    st.grown = std::mem::take(&mut st.grown).into_iter().map(|(name, grown)| (renamed.get(&name).cloned().unwrap_or(name), grown)).collect();
 }
 
 /// The motion the in-place Moves recorded in `st` after `src`, and before timeline index
@@ -34692,6 +35131,10 @@ fn replay_planned(
             continue;
         }
         let placements_per_copy = produced.as_ref().and_then(|(_, count)| placement_count.checked_div(*count)).unwrap_or(0);
+        // A chamfer replacement needs the original three named faces, not a copied edge.
+        if matches!(&src.kind, FeatureKind::Fillet { style: crate::FilletStyle::AcrossChamfer, .. }) {
+            return Err(DocError::Invalid("cannot pattern or mirror a fillet that replaces a chamfer".into()));
+        }
         // A fillet or chamfer repeats at the copied edges.
         if let FeatureKind::Fillet { edges, radius, body, .. } | FeatureKind::Chamfer { edges, distance: radius, body, .. } = &src.kind {
             if let Some(batch) = pending.take() {
@@ -40162,7 +40605,7 @@ fn eval_feature_kind(
                     replay_planned(doc, vals, f, st, features, plan, Some((&mut produced, mats.len())), history, warning, sources)?;
                     let mut counts = BTreeMap::<usize, usize>::new();
                     let mut renamed = BTreeMap::new();
-                    for body in &mut st.bodies {
+                    for body in &st.bodies {
                         let Some(&(instance, member)) = produced.get(&body.name) else { continue };
                         let i = u64::try_from(instance)
                             .ok()
@@ -40178,25 +40621,9 @@ fn eval_feature_kind(
                         if !taken.insert(name.clone()) {
                             return Err(DocError::Invalid(format!("Body name `{name}` is already in use")));
                         }
-                        renamed.insert(body.name.clone(), name.clone());
-                        // The body's worked-out face names follow it, as `Model::rename_body` keeps them.
-                        body.names = body.names.renamed(&body.name, &name);
-                        body.name = name;
+                        renamed.insert(body.name.clone(), name);
                     }
-                    // Cosmetic and modelled threads were attached during replay under the temporary names.
-                    // Remap once, so a final name matching another temporary name cannot cascade.
-                    for thread in st.threads.iter_mut().chain(st.modelled_threads.values_mut().flatten()) {
-                        if let Some(name) = renamed.get(&thread.body) {
-                            thread.body.clone_from(name);
-                        }
-                    }
-                    for i in 0..st.surface_sheets.len() {
-                        if let Some(name) = st.surface_sheets.get(i).and_then(|sheet| renamed.get(&sheet.body))
-                            && let Some(sheet) = st.surface_sheets.get_mut(i)
-                        {
-                            sheet.body.clone_from(name);
-                        }
-                    }
+                    rename_made_bodies(st, &renamed);
                 } else {
                     replay(doc, vals, f, st, features, &mats, Some(pattern), history, warning, sources)?;
                 }
@@ -40440,6 +40867,41 @@ fn eval_feature_kind(
             if let Some(e) = prep_err {
                 return Err(e);
             }
+            Ok(())
+        }
+        FeatureKind::Fillet {
+            style: crate::FilletStyle::AcrossChamfer,
+            body,
+            radius,
+            faces,
+            edges,
+            edge_radii,
+            fit,
+            corner,
+            setbacks,
+            tangent_chain,
+            turn,
+            overflow,
+            ..
+        } => {
+            if faces.len() != 3
+                || !edges.is_empty()
+                || !edge_radii.is_empty()
+                || !fit.is_exact()
+                || !corner.is_rolling()
+                || !setbacks.is_empty()
+                || *tangent_chain
+            {
+                return Err(DocError::Invalid("a fillet across a chamfer needs two support faces, the bevel and one exact radius".into()));
+            }
+            let _scope = kernel::fillet_overflow_scope(overflow.kernel());
+            let mb = st
+                .bodies
+                .iter_mut()
+                .find(|b| Some(b.name.as_str()) == body.as_deref())
+                .ok_or_else(|| DocError::Invalid("missing body of the chamfer".into()))?;
+            let round = mb.round_across_chamfer(doc, &f.face_names, val(vals, radius, Kind::Length)?, turn.kernel())?;
+            *mb = mb.remade(round);
             Ok(())
         }
         FeatureKind::Fillet { style: crate::FilletStyle::FullRound, .. } => full_round::apply(st, f),
@@ -42561,6 +43023,49 @@ pub fn face_point_state<'a>(doc: &Document, st: &'a ModelState, kind: &FeatureKi
     }
 }
 
+/// The model face point `slot` of `kind` is named and found again in, when the slot names its own
+/// body ([`FeatureKind::face_slot_body`]): that body alone, in the frame the point is kept in.
+fn slot_body_state(doc: &Document, st: &ModelState, kind: &FeatureKind, comp: u64, slot: usize) -> Result<Option<ModelState>> {
+    let Some(name) = kind.face_slot_body(slot) else { return Ok(None) };
+    let mut bodies: Vec<ModelBody> = st.bodies.iter().filter(|b| b.name == name).cloned().collect();
+    for b in &mut bodies {
+        if let Some(m) = slot_body_frame(doc, st, kind, comp, b)? {
+            let shown = st.body_in_frame(b, &m)?;
+            *b = shown;
+        }
+    }
+    Ok(Some(ModelState { bodies, ..ModelState::default() }))
+}
+
+/// The move of `tool` from its own frame into the one its face point is kept in, as the feature
+/// moves it to cut there: Surface Trim's tool point is in the frame of the feature's component, as
+/// is Surface Extend's target point in a design saved before #32918, and the tool point of a Split
+/// Face of one body is in that body's frame (#30986). `None` where the point is on the body's own.
+fn slot_body_frame(doc: &Document, st: &ModelState, kind: &FeatureKind, comp: u64, tool: &ModelBody) -> Result<Option<Mat>> {
+    if doc.occurrences.is_empty() && doc.body_offsets.is_empty() {
+        return Ok(None);
+    }
+    match kind {
+        FeatureKind::SurfaceTrim { .. } | FeatureKind::SurfaceExtend { picks_on_bodies: false, .. } => {
+            let frame = doc.component_transform(comp);
+            let inverse = crate::mat_inverse(&frame).ok_or_else(|| DocError::Invalid(format!("component {comp}'s frame cannot be inverted")))?;
+            Ok(Some(body_frame_in(doc, comp, &frame, &inverse, &[], tool)))
+        }
+        FeatureKind::SplitFace { faces, body, face_bodies, .. } if face_bodies.is_empty() => {
+            // With no body to split, the split itself says so.
+            let Some(target) = body_at(st, body, &crate::plain(faces)).ok().and_then(|i| st.bodies.get(i)) else { return Ok(None) };
+            let (source, target_frame) = (body_world(doc, tool), body_world(doc, target));
+            if source == target_frame {
+                return Ok(None);
+            }
+            let inverse = crate::mat_inverse(&target_frame)
+                .ok_or_else(|| DocError::Invalid(format!("the placement of `{}` cannot be inverted", target.name)))?;
+            Ok(Some(crate::mat_mul(&inverse, &source)))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Whether a face is a plane that runs along `n` (its normal square to `n`).
 fn plane_along(st: &ModelState, (bi, fi): (usize, usize), n: Vec3) -> bool {
     st.bodies.get(bi).is_some_and(
@@ -42700,20 +43205,16 @@ pub fn face_point_names(doc: &Document, st: &ModelState, kind: &FeatureKind, com
         }
         return Ok(names);
     }
-    if matches!(kind, FeatureKind::SurfaceFillet { .. } | FeatureKind::SurfaceChamfer { .. })
-        || matches!(kind, FeatureKind::SplitFace { face_bodies, .. } if !face_bodies.is_empty())
+    if matches!(
+        kind,
+        FeatureKind::SurfaceFillet { .. } | FeatureKind::SurfaceChamfer { .. } | FeatureKind::SurfaceTrim { .. } | FeatureKind::SurfaceExtend { .. }
+    ) || matches!(kind, FeatureKind::SplitFace { face_bodies, .. } if !face_bodies.is_empty())
         || thread_target_bodies(doc, st, kind)?.is_some()
     {
         let mut names = Vec::with_capacity(pts.len());
         for (slot, point) in pts.iter().enumerate() {
-            let scoped;
-            let input = if let Some(body) = kind.face_slot_body(slot) {
-                scoped = ModelState { bodies: st.bodies.iter().filter(|b| b.name == body).cloned().collect(), ..ModelState::default() };
-                &scoped
-            } else {
-                st
-            };
-            names.push(slot_face_name(kind, slot, input, *point));
+            let scoped = slot_body_state(doc, st, kind, comp, slot)?;
+            names.push(slot_face_name(kind, slot, scoped.as_ref().unwrap_or(st), *point));
         }
         return Ok(names);
     }
@@ -42726,6 +43227,15 @@ pub fn face_point_names(doc: &Document, st: &ModelState, kind: &FeatureKind, com
         };
         let own = ModelState { bodies: st.bodies.iter().filter(|b| doc.model_body_component(b) == comp).cloned().collect(), ..ModelState::default() };
         let mut names = on_named;
+        // The tool face of a Split Face is on the tool, not on the body it splits (#38548): it is
+        // named there or left unnamed.
+        let mut on_tool = Vec::new();
+        for (slot, (name, p)) in names.iter_mut().zip(&pts).enumerate() {
+            if let Some(tool) = slot_body_state(doc, st, kind, comp, slot)? {
+                *name = slot_face_name(kind, slot, &tool, *p);
+                on_tool.push(slot);
+            }
+        }
         // A point left unnamed is named on its own component's bodies, then on every body: each
         // in one call for all such points (#28832), as each point is named on its own.
         for scope in [&own, st] {
@@ -42733,7 +43243,7 @@ pub fn face_point_names(doc: &Document, st: &ModelState, kind: &FeatureKind, com
                 .iter()
                 .zip(&pts)
                 .enumerate()
-                .filter(|(slot, (name, _))| name.is_empty() && !kind.thread_face_slot(*slot))
+                .filter(|(slot, (name, _))| name.is_empty() && !kind.thread_face_slot(*slot) && !on_tool.contains(slot))
                 .map(|(slot, (_, p))| (slot, *p))
                 .collect();
             if open.is_empty() {
@@ -42747,7 +43257,7 @@ pub fn face_point_names(doc: &Document, st: &ModelState, kind: &FeatureKind, com
             }
         }
         for (slot, (name, p)) in names.iter_mut().zip(&pts).enumerate() {
-            if name.is_empty() && kind.thread_face_slot(slot) {
+            if name.is_empty() && kind.thread_face_slot(slot) && !on_tool.contains(&slot) {
                 let own_name = slot_face_name(kind, slot, &own, *p);
                 *name = if own_name.is_empty() { slot_face_name(kind, slot, st, *p) } else { own_name };
             }
