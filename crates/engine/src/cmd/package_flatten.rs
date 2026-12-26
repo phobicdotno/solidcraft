@@ -261,6 +261,12 @@ fn flat_document(doc: &Document, bodies: &BTreeSet<&str>, left_out: &mut Vec<Str
     flat.massless_bodies.retain(keep);
     flat.appearances.bodies.retain(|b, _| keep(b));
     flat.appearances.faces.retain(|f| keep(&f.body));
+    flat.identification.bodies.retain(|b, _| keep(b));
+    // The root's and the components' stay: the assembly goes along.
+    let colored = std::mem::take(&mut flat.identification.features).len();
+    if colored > 0 {
+        left_out.push(format!("the identification colours of {colored} feature{}", if colored == 1 { "" } else { "s" }));
+    }
     flat.browser_order.retain(|key, _| key.ends_with("/bodies") || key.ends_with("/components"));
     for (_, order) in flat.browser_order.iter_mut().filter(|(key, _)| key.ends_with("/bodies")) {
         order.retain(|e| e.as_item().is_some_and(|b| bodies.contains(b)));
