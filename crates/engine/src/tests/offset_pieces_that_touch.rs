@@ -26,24 +26,27 @@ fn part(s: &mut Session) -> (f64, bool, u64) {
 /// #41357: `two-touching-boxes-one-body.step` holds the boxes (8.427, 0, 0) to (17.508, 3.068, 11.507) and
 /// (0, 0, 0) to (8.427, 3.068, 4.927) as one body. The slot is 1.377 deep and goes from z 2.082 to
 /// 4.36 through the first one's 9.081. Its floor moved up, or its ceiling down, fills 1.377 x 9.081 a
-/// mm; the other way it takes as much. Transform Face was refused where it fills: joined with what the
+/// mm; the other way it takes as much. 2.2 deep, the slot passes the middle of the second one's end. Transform Face was refused where it fills: joined with what the
 /// face swept, the two boxes became one and had a face that runs along itself. They stay two.
 #[test]
 fn a_slot_is_filled_beside_a_piece_that_lies_on_the_moved_one() {
-    let start = 9.081 * 3.068 * 11.507 + 8.427 * 3.068 * 4.927 - 9.081 * 1.377 * 2.278;
-    for (face, up) in [([16.8714, 0.6366, 2.082], 1.0), ([16.8714, 0.7404, 4.36], -1.0)] {
-        for d in [0.25, 1.0, -0.25] {
-            for (command, params) in [
-                ("solid.transform_face", json!({"body": "part", "face": face, "translate": [0, 0, up * d]})),
-                ("solid.offset_face", json!({"body": "part", "faces": [face], "distance": d})),
-            ] {
-                let mut s = slotted("two-touching-boxes-one-body.step", [8.427, 0.0, 2.082], [9.559, 1.377, 2.278]);
-                assert!(rel(part(&mut s).0, start) < 1e-9, "the slot: {}", part(&mut s).0);
-                run(&mut s, command, params);
-                let (got, closed, skins) = part(&mut s);
-                let want = start + 1.377 * 9.081 * d;
-                assert!(rel(got, want) < 1e-9, "{command} {face:?} by {d}: {got} not {want}");
-                assert!(closed && skins == 2, "{command} {face:?} by {d}: closed {closed}, {skins} skins");
+    for depth in [1.377, 2.2] {
+        let start = 9.081 * 3.068 * 11.507 + 8.427 * 3.068 * 4.927 - 9.081 * depth * 2.278;
+        for (face, up) in [([16.8714, 0.6366, 2.082], 1.0), ([16.8714, 0.7404, 4.36], -1.0)] {
+            for d in [0.25, 1.0, -0.25] {
+                for (command, params) in [
+                    ("solid.transform_face", json!({"body": "part", "face": face, "translate": [0, 0, up * d]})),
+                    ("solid.offset_face", json!({"body": "part", "faces": [face], "distance": d})),
+                ] {
+                    let what = format!("{command} {face:?} by {d}, {depth} deep");
+                    let mut s = slotted("two-touching-boxes-one-body.step", [8.427, 0.0, 2.082], [9.559, depth, 2.278]);
+                    assert!(rel(part(&mut s).0, start) < 1e-9, "{what}, the slot: {}", part(&mut s).0);
+                    run(&mut s, command, params);
+                    let (got, closed, skins) = part(&mut s);
+                    let want = start + depth * 9.081 * d;
+                    assert!(rel(got, want) < 1e-9, "{what}: {got} not {want}");
+                    assert!(closed && skins == 2, "{what}: closed {closed}, {skins} skins");
+                }
             }
         }
     }

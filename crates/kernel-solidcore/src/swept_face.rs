@@ -206,7 +206,8 @@ fn trimmed(op: &str, body: &Body, flat: &[(usize, Plane)], along: f64, moved: Op
         }
     }
     let how = if along < 0.0 { BoolOp::Cut } else { BoolOp::Union };
-    let mut made: Option<Body> = None;
+    // the body the last space was joined to, where more than one was
+    let (mut made, mut onto): (Option<Body>, Option<Body>) = (None, None);
     for (face, sheet, swept) in &spaces {
         let from = made.as_ref().unwrap_or(body);
         let Some(Some(step)) = unless_stopped(crate::boolean(from, swept, how))? else { return Ok(Swept::Untold) };
@@ -217,16 +218,17 @@ fn trimmed(op: &str, body: &Body, flat: &[(usize, Plane)], along: f64, moved: Op
         };
         let named = crate::delete_face::on_neighbours(from, step, |g| source(body, *face, sheet, swept, g).and_then(now))?;
         let Some(named) = named else { return Ok(Swept::Untold) };
-        made = Some(match &made {
+        let next = match &made {
             None => named,
             Some(prev) => crate::record::after(named, prev, &crate::record::counts(&[body])),
-        });
+        };
+        onto = made.replace(next);
     }
     let Some(made) = made.filter(|made| !made.is_surface() || body.is_surface()) else { return Ok(Swept::Untold) };
     let Some(volume) = unless_stopped(made.measured_volume())? else { return Ok(Swept::Untold) };
     if let Some((moved, _)) = moved.filter(|&(_, after)| same(volume, after)) {
         let lands = flat.iter().any(|(face, plane)| lands_on_another(body, *face, &plane.offset(along)));
-        if !lands && (!less_area(&made, moved)? || along > 0.0 && spoilt_by_pieces_that_touched(body, &made, &spaces)?) {
+        if !lands && (!less_area(&made, moved)? || along > 0.0 && spoilt_by_pieces_that_touched(body, &made, onto.as_ref(), &spaces)?) {
             return Ok(Swept::Right);
         }
     }
@@ -369,49 +371,30 @@ fn less_area(made: &Body, moved: &Body) -> Result<bool> {
     Ok(joined < apart * (1.0 - AREA_SHARE))
 }
 
-/// Whether `made`, `body` joined with the last of the swept `spaces`, fails the check a feature's
-/// result has to pass and two pieces of `body` lie on each other already: the boolean joins those too,
-/// which nobody asked of the move, and can leave a face in it that runs along itself (#41357).
-/// The kernel's own result is then the move, its pieces apart as they were. Pieces that only the move
-/// brings together are to be joined (#38490), so a joint that fails there is refused.
+/// Whether `made`, `body` joined with the swept `spaces` (the last of them onto `onto`, where there
+/// was more than one), fails the check a feature's result has to pass and pieces of `body` lie on
+/// each other already: the boolean joins those too, which nobody asked of the move, and can leave a face
+/// in it that runs along itself (#41357). The kernel's own result is then the move, its pieces apart as
+/// they were. Pieces that only the move brings together are to be joined (#38490), so a joint that
+/// fails there is refused.
 ///
 /// # Errors
 /// A stop.
-fn spoilt_by_pieces_that_touched(body: &Body, made: &Body, spaces: &[(usize, Body, Body)]) -> Result<bool> {
-    let operands: Vec<&Body> = std::iter::once(body).chain(spaces.last().map(|(_, _, swept)| swept)).collect();
+fn spoilt_by_pieces_that_touched(body: &Body, made: &Body, onto: Option<&Body>, spaces: &[(usize, Body, Body)]) -> Result<bool> {
+    let operands: Vec<&Body> = std::iter::once(onto.unwrap_or(body)).chain(spaces.last().map(|(_, _, swept)| swept)).collect();
     let stands = unless_stopped(crate::validation::would_keep("SMLib boolean", made, &operands))?;
     Ok(stands == Some(false) && pieces_touch(body)?)
 }
 
-/// Whether flat faces of two pieces of `body` lie on each other, facing: a point inside one is on the
-/// other. A pair that only overlaps elsewhere counts as apart.
+/// Whether pieces of `body` lie on each other: joined, they have less surface ([`less_area`]). Not
+/// where they cannot be joined.
 ///
 /// # Errors
 /// A stop.
 fn pieces_touch(body: &Body) -> Result<bool> {
-    let skins = body.record().shells.iter().enumerate().filter_map(|(i, s)| if let Shell::Faces { faces, .. } = s { Some((i, faces)) } else { None });
-    let flat: Vec<(usize, usize, Plane)> = skins
-        .flat_map(|(skin, faces)| faces.iter().map(move |f| (skin, f.face as usize)))
-        .filter_map(|(skin, f)| Some((skin, f, body.planar_face(f)?)))
-        .collect();
-    let (boxes, tol) = (body.face_boxes(), body.tolerance());
-    let near = |f: usize, g: usize| boxes.as_ref().and_then(|b| Some(!apart(b.get(f)?, b.get(g)?, tol))).unwrap_or(true);
-    for (i, (skin, f, plane)) in flat.iter().enumerate() {
-        let facing = plane.flipped(false);
-        for (_, g, other) in flat.iter().skip(i + 1).filter(|(of, g, _)| of != skin && near(*f, *g)) {
-            if !facing.matches_oriented_face(other.origin, other.normal(), SAME_WAY, tol) {
-                continue;
-            }
-            for (from, on) in [(*f, *g), (*g, *f)] {
-                let Some(p) = unless_stopped(body.point_inside_face(from))? else { continue };
-                let closest = unless_stopped(body.closest_to_point(&[on], &[], [p.x, p.y, p.z]))?.flatten();
-                if closest.is_some_and(|c| c.distance <= tol) {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    Ok(false)
+    let Some(pieces) = unless_stopped(body.lumps())?.filter(|pieces| pieces.len() > 1) else { return Ok(false) };
+    let Some(joined) = unless_stopped(crate::ops::union_all(&pieces.iter().collect::<Vec<_>>()))? else { return Ok(false) };
+    less_area(&joined, body)
 }
 
 /// Whether face `f` runs along `way`: a plane, or a cylinder about an axis that way.
