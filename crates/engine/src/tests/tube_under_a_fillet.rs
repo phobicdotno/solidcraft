@@ -661,6 +661,114 @@ fn a_ledge_0_71_0_left_over_a_hole_in_a_low_wall_says_so_when_opened() {
     assert!((added - LOW_WALL.added()).abs() < 1e-3, "{added} against {}", LOW_WALL.added());
 }
 
+/// A block with a wall 6 high across its 60, and holes and low bosses on the floor before the wall. Each is
+/// a circle as x, y and radius; a boss also has its height, and how far down into the floor it goes.
+struct CoveredHoles<'a> {
+    holes: &'a [[f64; 3]],
+    bosses: &'a [[f64; 5]],
+}
+
+/// The part of #41469: a boss over part of a hole.
+const COVERED_HOLE: CoveredHoles<'static> = CoveredHoles { holes: &[[30.0, -3.0, 1.0]], bosses: &[[31.0, -3.0, 1.0, 0.5, 1.0]] };
+
+impl CoveredHoles<'_> {
+    const HIGH: f64 = 6.0;
+    const ROUND: f64 = 9.0;
+
+    /// The part without the round.
+    fn part(&self) -> Session {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, -40, -20], "length": 60, "width": 60, "height": 20, "body_name": "B"}));
+        let wall = json!({"corner": [0, 0, -20], "length": 60, "width": 20, "height": 20.0 + Self::HIGH, "operation": "join", "targets": ["B"]});
+        run(&mut s, "solid.box", wall);
+        for &[x, y, radius] in self.holes {
+            let hole = json!({"base": [x, y, -30], "axis": [0, 0, 1], "radius": radius, "height": 70, "operation": "cut", "targets": ["B"]});
+            run(&mut s, "solid.cylinder", hole);
+        }
+        for &[x, y, radius, high, deep] in self.bosses {
+            let boss =
+                json!({"base": [x, y, -deep], "axis": [0, 0, 1], "radius": radius, "height": high + deep, "operation": "join", "targets": ["B"]});
+            run(&mut s, "solid.cylinder", boss);
+        }
+        s
+    }
+
+    /// What the round adds, by hand, in strips along the wall. Its circle touches the floor and the
+    /// wall's top edge. A strip `y` before the wall is as high as the circle there, over the block's
+    /// 60 less what of the holes no boss covers, and less the bosses up to their tops. No two bosses
+    /// meet.
+    fn added(&self) -> f64 {
+        let r = Self::ROUND;
+        let contact = (r * r - (r - Self::HIGH) * (r - Self::HIGH)).sqrt();
+        let across = |[x, y0, radius]: [f64; 3], y: f64| {
+            let half = radius * radius - (y - y0) * (y - y0);
+            (half > 0.0).then(|| [x - half.sqrt(), x + half.sqrt()])
+        };
+        let strips = 400_000_u32;
+        let wide = contact / f64::from(strips);
+        (0..strips)
+            .map(|i| {
+                let y = -wide * (f64::from(i) + 0.5);
+                let high = r - (r * r - (contact + y) * (contact + y)).sqrt();
+                let bosses: Vec<([f64; 2], f64)> =
+                    self.bosses.iter().filter_map(|&[x, y0, radius, top, _]| Some((across([x, y0, radius], y)?, top))).collect();
+                let holes = self.holes.iter().filter_map(|&hole| across(hole, y));
+                let open: f64 = holes
+                    .map(|[a, b]| {
+                        let covered: f64 = bosses.iter().map(|([c, d], _)| (d.min(b) - c.max(a)).max(0.0)).sum();
+                        b - a - covered
+                    })
+                    .sum();
+                let under: f64 = bosses.iter().map(|([c, d], top)| (d - c) * top.min(high)).sum();
+                wide * (high * (60.0 - open) - under)
+            })
+            .sum()
+    }
+}
+
+/// #41469: a round over a hole that a low boss partly covers is open over what is left of the hole, and
+/// whole over the boss. It was open over the boss too: 4.376 mm³ too little in the issue's part. The hole
+/// and the boss each alone, the boss set on the floor or into the hole, a boss over the whole hole, two
+/// bosses, and a boss over two holes.
+#[test]
+fn a_round_over_a_hole_partly_under_a_boss_is_whole_over_the_boss() {
+    let hole: &[[f64; 3]] = COVERED_HOLE.holes;
+    for (what, part) in [
+        ("the issue's part", COVERED_HOLE),
+        ("the hole alone", CoveredHoles { holes: hole, bosses: &[] }),
+        ("the boss alone", CoveredHoles { holes: &[], bosses: COVERED_HOLE.bosses }),
+        ("on the floor's plane", CoveredHoles { holes: hole, bosses: &[[31.0, -3.0, 1.0, 0.5, 0.0]] }),
+        ("over the whole hole", CoveredHoles { holes: hole, bosses: &[[30.0, -3.0, 1.5, 0.5, 1.0]] }),
+        ("within the hole's edge", CoveredHoles { holes: hole, bosses: &[[30.6, -3.0, 0.6, 0.5, 1.0]] }),
+        ("two bosses", CoveredHoles { holes: hole, bosses: &[[31.2, -3.0, 1.0, 0.5, 1.0], [28.9, -3.2, 0.9, 0.3, 2.0]] }),
+        ("two holes", CoveredHoles { holes: &[[30.0, -3.0, 1.0], [33.0, -2.8, 0.8]], bosses: &[[31.6, -3.0, 1.0, 0.4, 1.0]] }),
+    ] {
+        let mut s = part.part();
+        let before = volume(&mut s);
+        run(&mut s, "solid.fillet", json!({"edges": [[2, 0, 0]], "radius": CoveredHoles::ROUND}));
+        let added = volume(&mut s) - before;
+        assert!((added - part.added()).abs() < 1e-4, "{what}: {added} against {}", part.added());
+    }
+}
+
+/// [`COVERED_HOLE`] saved by SolidCraft 0.73.0 (`solidcraft-cli run --save`), its round open over the boss
+/// too. Opened, it is shown as saved, and the rebuild says it came out differently and keeps the
+/// saved one. Undo shows the rebuild.
+#[test]
+fn a_round_0_73_0_left_open_over_a_boss_says_so_when_opened() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/fillet-hole-partly-under-a-boss-0.73.0.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    assert!((volume(&mut s) - 79_957.532).abs() < 1e-3, "as saved: {}", volume(&mut s));
+    let said = s.settle_recheck(true).join(" ");
+    assert!(said.contains("came out differently"), "{said}");
+    assert!((volume(&mut s) - 79_957.532).abs() < 1e-3, "kept: {}", volume(&mut s));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.model.results.iter().all(|r| r.error.is_none()), "{:?}", s.model.results);
+    let expected = volume(&mut COVERED_HOLE.part()) + COVERED_HOLE.added();
+    assert!((volume(&mut s) - expected).abs() < 1e-3, "{} against {expected}", volume(&mut s));
+}
+
 /// A wall 5.07 long that leans over the floor by 139.561 degrees, 40 wide, with two holes square to
 /// it: a countersunk one whose mouth cuts the wall's top edge, and a counterbored one beside it.
 /// `blend` is made on the wall's foot after the holes, or before them (`first`): then each hole is

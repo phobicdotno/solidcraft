@@ -1,0 +1,1 @@
+offset: a round put back by a face move, as in the fillet: over a hole that a low boss partly covers it is open over the rest of the hole alone (#41469)

@@ -292,6 +292,27 @@ fn without_plugs<O: CarryOnOps>(
     Ok(whole)
 }
 
+/// Whether the material `added` lies over a boss that covers part of a hole in the face of `plane`,
+/// where it can't be told how much ([`Raised::unsure`]): the opening over the hole would leave out some
+/// over the boss too (tangency-labs/solidcraft#41469). `along`: how far along the plane's normal the
+/// material can reach. `true` too where a step fails.
+fn reaches_unsure<O: CarryOnOps>(
+    ops: &O,
+    plane: &Plane,
+    raised: &Raised,
+    added: &O::Body,
+    along: [f64; 2],
+) -> bool {
+    if raised.unsure.is_empty() {
+        return false;
+    }
+    let Ok(over) = ops.extrude(plane, &raised.unsure, along[0], along[1]) else {
+        return true;
+    };
+    over.iter()
+        .any(|o| !matches!(ops.boolean(added, o, CarryOnBool::Intersect), Ok(None)))
+}
+
 /// Whether the material `added` to the body reaches behind `c`'s other face, where a blend adds none
 /// ([`CarriedFace::behind_other`]): the slab cut a bore through that face in two, and the blend
 /// filled the end past the slab as a pocket. `false` where the other face is no plane, or where a
@@ -475,8 +496,7 @@ fn over_holes<O: CarryOnOps>(
     let Ok(rounded) = blend(&closed) else {
         return Ok(OverHoles::No);
     };
-    let open = |r: &Raised| r.open.len() + r.open_aside.len() == r.lids.len();
-    if !faces.iter().all(|(_, r)| open(r)) {
+    if faces.iter().any(|(_, r)| r.unopened > 0) {
         return Ok(OverHoles::Refused);
     }
     let what = "taking the material the blend adds without the holes";
@@ -492,6 +512,9 @@ fn over_holes<O: CarryOnOps>(
         size,
     );
     for (c, raised) in faces {
+        if reaches_unsure(ops, &plane(c), raised, &added, [room.below, room.room]) {
+            return Ok(OverHoles::Refused);
+        }
         let mut columns = Vec::new();
         if !raised.open.is_empty() {
             let square = ops.extrude(&plane(c), &raised.open, room.below, room.room);
@@ -616,6 +639,9 @@ pub fn carry_on<O: CarryOnOps>(
             [bounds.max.x, bounds.max.y, bounds.max.z],
             size,
         );
+        if reaches_unsure(ops, &plane, &raised, &fill, [room.below, room.room]) {
+            return Err(None);
+        }
         let prism = ops
             .thicken_both_sides(&sheet, room.thickness)
             .map_err(failed("thickening the flat face's sheet"))?;

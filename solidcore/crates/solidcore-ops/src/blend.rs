@@ -10867,6 +10867,37 @@ pub struct Raised {
     pub short: bool,
     /// Whether a round kept over the face alone would end in a ledge there.
     pub ledge: bool,
+    /// How many of the holes in the face have no opening in `open` or `open_aside`.
+    pub unopened: usize,
+    /// Where it can't be told how much of a hole something standing on the face covers: a blend that
+    /// adds material over one of these may be open over that too.
+    pub unsure: Vec<solidcore_record::Region2>,
+}
+
+/// The parts of `shared`'s hole that nothing stands over, where a blend is open. `None` where that
+/// can't be told.
+///
+/// # Errors
+/// [`Error::Cancelled`], [`Error::Reentered`] and [`Error::OutOfFuel`].
+fn open_parts(
+    shared: &solidcore::blend::carried_face::SharedMouth,
+) -> Result<Option<Vec<solidcore_record::Region2>>> {
+    let record = solidcore_convert::record_region2;
+    let standing: Vec<_> = shared.standing.iter().map(record).collect();
+    let left = crate::prism::planar_regions_boolean(
+        &[record(&shared.mouth)],
+        &standing,
+        crate::BooleanOp::Subtract,
+        shared.tolerance(),
+    );
+    match left {
+        Ok(mut left) => {
+            left.retain(|r| shared.opens(&solidcore_convert::region2(r)));
+            Ok((!left.is_empty()).then_some(left))
+        }
+        Err(e @ (Error::Cancelled | Error::Reentered | Error::OutOfFuel { .. })) => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
 /// What stands up on `body`'s face `c` (the kernel's [`solidcore::blend::carried_face::raised`]),
@@ -10882,7 +10913,7 @@ pub fn raised_ordered(
     picked: usize,
 ) -> Result<Raised> {
     let (copy, mapped) = body.copy_with_order(order)?;
-    with_body("raised", &copy, |k, b| {
+    let (mut raised, shared) = with_body("raised", &copy, |k, b| {
         let (Some(&face), Some(&e)) = (mapped.faces.get(c.face), mapped.edges.get(picked)) else {
             return Ok(Err(Error::Argument));
         };
@@ -10914,53 +10945,90 @@ pub fn raised_ordered(
             .map(|r| mapped.edges.iter().position(|g| g == r))
             .collect::<Option<Vec<_>>>()
             .zip(faces)
-            .map(|(rims, faces)| Raised {
-                faces,
-                rims,
-                feet: raised
-                    .feet
-                    .iter()
-                    .map(solidcore_convert::record_region2)
-                    .collect(),
-                bores: raised
-                    .bores
-                    .iter()
-                    .map(solidcore_convert::record_region2)
-                    .collect(),
-                open: raised
-                    .open
-                    .iter()
-                    .map(solidcore_convert::record_region2)
-                    .collect(),
-                open_aside: raised
-                    .open_aside
-                    .iter()
-                    .map(|([x, y], region)| {
-                        let r = |a: Vec3| solidcore_record::Vec3::new(a.x, a.y, a.z);
-                        let plane = solidcore_record::Plane {
-                            origin: r(carried.origin),
-                            x: r(*x),
-                            y: r(*y),
-                        };
-                        (plane, solidcore_convert::record_region2(region))
-                    })
-                    .collect(),
-                open_wider: raised
-                    .open_wider
-                    .iter()
-                    .map(solidcore_convert::record_region2)
-                    .collect(),
-                lids: raised
-                    .lids
-                    .iter()
-                    .map(solidcore_convert::record_region2)
-                    .collect(),
-                lid_depth: raised.lid_depth,
-                short: raised.short,
-                ledge: raised.ledge,
+            .map(|(rims, faces)| {
+                let out = Raised {
+                    faces,
+                    rims,
+                    feet: raised
+                        .feet
+                        .iter()
+                        .map(solidcore_convert::record_region2)
+                        .collect(),
+                    bores: raised
+                        .bores
+                        .iter()
+                        .map(solidcore_convert::record_region2)
+                        .collect(),
+                    open: raised
+                        .open
+                        .iter()
+                        .map(solidcore_convert::record_region2)
+                        .collect(),
+                    open_aside: raised
+                        .open_aside
+                        .iter()
+                        .map(|([x, y], region)| {
+                            let r = |a: Vec3| solidcore_record::Vec3::new(a.x, a.y, a.z);
+                            let plane = solidcore_record::Plane {
+                                origin: r(carried.origin),
+                                x: r(*x),
+                                y: r(*y),
+                            };
+                            (plane, solidcore_convert::record_region2(region))
+                        })
+                        .collect(),
+                    open_wider: raised
+                        .open_wider
+                        .iter()
+                        .map(solidcore_convert::record_region2)
+                        .collect(),
+                    lids: raised
+                        .lids
+                        .iter()
+                        .map(solidcore_convert::record_region2)
+                        .collect(),
+                    lid_depth: raised.lid_depth,
+                    short: raised.short,
+                    ledge: raised.ledge,
+                    unopened: raised.unopened,
+                    unsure: raised
+                        .unsure
+                        .iter()
+                        .map(solidcore_convert::record_region2)
+                        .collect(),
+                };
+                (out, raised.shared)
             })
             .ok_or(Error::Exception))
-    })?
+    })??;
+    // (after the call above: the outlines' boolean is one of its own)
+    for hole in &shared {
+        let rims: Option<Vec<usize>> = hole
+            .rims
+            .iter()
+            .map(|r| mapped.edges.iter().position(|g| g == r))
+            .collect();
+        let rims = rims.ok_or(Error::Exception)?;
+        let record = solidcore_convert::record_region2;
+        match open_parts(hole)? {
+            // over what stands there the blend is kept as over any boss, less the hole
+            Some(parts) => {
+                raised.rims.extend(rims);
+                raised.feet.extend(hole.standing.iter().map(|r| {
+                    let mut foot = record(r);
+                    foot.holes.clear();
+                    foot
+                }));
+                raised.bores.extend(parts.iter().cloned());
+                raised.open.extend(parts);
+            }
+            None => {
+                raised.unsure.push(record(&hole.mouth));
+                raised.unopened += 1;
+            }
+        }
+    }
+    Ok(raised)
 }
 
 /// A closed loop of concave edges round a boss's foot on a flat face, and the slab that carries

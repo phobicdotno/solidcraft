@@ -1,0 +1,1 @@
+blend: a round over a hole that a low boss partly covers is open over the rest of the hole alone, where it was open over the boss too (#41469)

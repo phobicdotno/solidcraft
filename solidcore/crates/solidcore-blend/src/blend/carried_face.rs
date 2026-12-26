@@ -25,7 +25,7 @@ use crate::eval::Frame;
 use crate::geom::vector2d::Point2;
 use crate::nurbs::b_spline_surface_n_lib::p2::OrientType;
 use crate::nurbs::knots::Side as KnotSide;
-use crate::prism::profile::{Loop2, Region2, Seg2};
+use crate::prism::profile::{on_seg, regions_overlap, Loop2, Region2, Seg2};
 use crate::prism::section::plane_section_regions;
 use crate::query::api_queries::{face_get_boundary_loops, face_internal_point};
 use crate::query::brep::{calculate_bounding_box, BoundingBoxOptions};
@@ -610,7 +610,61 @@ pub struct Raised {
     /// Whether it ends so far before it that a round kept over the face alone would end in a ledge
     /// higher than [`LEDGE`] of its radius.
     pub ledge: bool,
+    /// How many of these holes have no opening here: neither in `open` nor in `open_aside`, nor in
+    /// `shared`.
+    pub unopened: usize,
+    /// The holes that something standing on the face covers in part.
+    pub shared: Vec<SharedMouth>,
+    /// Where it can't be told how much of such a hole is covered: a blend that adds material over one
+    /// of these outlines may be open over what stands there too.
+    pub unsure: Vec<Region2>,
 }
+
+/// A hole in a carried face with a boss standing over part of it, so that the hole's rim and the
+/// boss's foot are one loop of the face (not upstream, tangency-labs/solidcraft#41469). A blend that
+/// covers both is open over the hole and whole over the boss.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SharedMouth {
+    /// The outline of the two together, on the face.
+    pub mouth: Region2,
+    /// What stands on the face there: the section of the body just above it.
+    pub standing: Vec<Region2>,
+    /// The loop's edges on the face.
+    pub rims: Vec<EdgeId>,
+    /// A point of each edge the face falls away at: the hole's own rim.
+    falls: Vec<Point2>,
+    /// The middles of the bores that run down there past the face ([`BORE_BELOW`]).
+    bores: Vec<Point2>,
+    /// How exact the outlines are.
+    tol: f64,
+}
+
+impl SharedMouth {
+    /// How exact the outlines are.
+    #[must_use]
+    pub fn tolerance(&self) -> f64 {
+        self.tol
+    }
+
+    /// Whether the hole is open over `piece`, a region of `mouth` that nothing stands over: it reaches
+    /// the hole's own rim, or a bore runs down through what stands there. Else it is a pocket in that,
+    /// covered as any other.
+    #[must_use]
+    pub fn opens(&self, piece: &Region2) -> bool {
+        let at_rim = |p: &Point2| {
+            let mut sides = piece.outer.segs.iter();
+            sides.any(|s| on_seg(s, *p, SAME_SIDE * self.tol))
+        };
+        self.falls.iter().any(at_rim)
+            || self
+                .bores
+                .iter()
+                .any(|&p| piece.outer.holds(p) == Some(true))
+    }
+}
+
+/// How far apart, in tolerances of the outlines, two curves drawn from the same edge may lie.
+const SAME_SIDE: f64 = 10.0;
 
 /// The mouth of a hole in a carried face ([`raised`]).
 struct Mouth {
@@ -620,6 +674,9 @@ struct Mouth {
     rim: Vec<(EdgeId, OrientType)>,
     /// Its outline in the frame of the face's slab, a polygon ([`foot_outline`]).
     outline: Loop2,
+    /// The edges among these at which the face falls away and those at which something rises from it,
+    /// where it has both ([`SharedMouth`]).
+    shared: Option<[Vec<(EdgeId, OrientType)>; 2]>,
 }
 
 /// How far below the face, as a share of the round's reach, a bore must run to count as one of the
@@ -803,7 +860,9 @@ pub fn run_on_in_plane(k: &Kernel, b: &mut Brep, c: &CarriedFace) -> Result<Vec<
 /// ([`BORE_BELOW`]): that is a hole in the face as any other, and stays open. One that ends higher
 /// is a pocket in the pin, covered where the round covers its mouth. Nothing where a hole in the face
 /// runs at an angle to it ([`BORE_ASIDE`]): the opening straight over it would leave out some of
-/// the round. And the bores that open on the face itself, those at an angle left out.
+/// the round. And the bores that open on the face itself, those at an angle left out. A loop that
+/// rises on one part of its way and falls on another is a hole with something standing over part of it
+/// ([`SharedMouth`]).
 ///
 /// # Errors
 /// Those of [`face_get_boundary_loops`], [`is_concave_edge`] and [`plane_section_regions`].
@@ -837,27 +896,37 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
             if i == 0 || rim.is_empty() || rim.iter().any(|&(e, _)| e == picked) {
                 continue;
             }
-            let mut rises = true;
+            let mut sides = [Vec::new(), Vec::new()];
             // (round another piece of the face, filling a hole in this one, nothing stands or falls)
             let mut piece = true;
-            for &(e, _) in &rim {
+            for &(e, way) in &rim {
                 let beyond = edge::faces(b, e, None)?;
                 piece = piece && beyond.iter().all(|f| faces.contains(f));
-                rises = rises && (is_concave_edge(k, b, e)? || foot_rises(k, b, face, c, e, up)?);
+                let [falls, rises] = &mut sides;
+                let here = match rises_at(k, b, face, c, e, up) {
+                    // (past the first edge the face falls at, the loop is a hole's whatever this is)
+                    Err(e) if falls.is_empty() || e.is_cancelled() => return Err(e),
+                    here => here.unwrap_or(false),
+                };
+                let side = if here { rises } else { falls };
+                side.push((e, way));
             }
             if piece {
                 continue;
             }
-            if rises {
+            let [falls, rises] = &sides;
+            if falls.is_empty() {
                 feet.push(foot_outline(k, b, c, &rim)?);
                 out.rims.extend(rim.into_iter().map(|(e, _)| e));
             } else {
+                let covered = !rises.is_empty();
                 let outline = foot_outline(k, b, c, &rim)?;
                 let piece = CarriedFace { face, ..*c };
                 mouths.push(Mouth {
                     piece,
                     rim,
                     outline,
+                    shared: covered.then_some(sides),
                 });
             }
         }
@@ -869,21 +938,26 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
         .iter()
         .map(|m| lid(&m.outline))
         .collect::<Result<_>>()?;
+    let covered = mouths.iter().zip(&out.lids);
+    out.unsure = covered
+        .filter(|(m, _)| m.shared.is_some())
+        .map(|(_, lid)| lid.clone())
+        .collect();
     let [contact, _] = c.contact;
     out.lid_depth = [-LID * contact, 0.0];
     let tol = b.tolerance().max(MIN_SECTION_TOL);
-    let holes_at = |depth: f64| -> Result<Vec<Loop2>> {
+    let section = |depth: f64| -> Result<Vec<Region2>> {
         let at = c.origin - up * depth;
         let below = Frame {
             origin: [at.x, at.y, at.z],
             x_axis: [c.along.x, c.along.y, c.along.z],
             y_axis: [c.across.x, c.across.y, c.across.z],
         };
-        let regions = plane_section_regions(k, b, &below, tol)?;
-        Ok(regions
-            .into_iter()
-            .flat_map(|region| region.holes)
-            .collect())
+        plane_section_regions(k, b, &below, tol)
+    };
+    let holes_at = |depth: f64| -> Result<Vec<Loop2>> {
+        let holes = section(depth)?.into_iter().flat_map(|region| region.holes);
+        Ok(holes.collect())
     };
     let depth = c.reach * BORE_BELOW;
     let (deep, half) = (holes_at(depth)?, holes_at(0.5 * depth)?);
@@ -912,6 +986,8 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
             lid_depth: out.lid_depth,
             short: out.short,
             ledge: out.ledge,
+            unopened: mouths.len(),
+            unsure: out.unsure,
             ..Raised::default()
         });
     }
@@ -923,12 +999,40 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
     } else {
         (holes_at(shallow)?, holes_at(0.5 * shallow)?)
     };
-    for Mouth {
-        piece,
-        rim,
-        outline: mouth,
-    } in &mouths
-    {
+    // what stands on the face, read as little above it as the holes are below
+    let above = if out.unsure.is_empty() {
+        None
+    } else {
+        match section(-shallow) {
+            Err(e) if e.is_cancelled() => return Err(e),
+            above => above.ok(),
+        }
+    };
+    out.unsure.clear();
+    for (m, over) in mouths.iter().zip(&out.lids) {
+        let Mouth {
+            piece,
+            rim,
+            outline: mouth,
+            shared,
+        } = m;
+        if let Some(sides) = shared {
+            match shared_mouth(k, b, m, sides, above.as_deref(), tol)? {
+                Shared::Told(mut told) => {
+                    let inside = deep.iter().filter(|h| square(h)).map(middle);
+                    told.bores = inside.filter(|&p| mouth.holds(p) == Some(true)).collect();
+                    out.shared.push(told);
+                    continue;
+                }
+                // (opened over all of it, which is right where the blend does not reach the boss)
+                Shared::Over(standing) => out.unsure.extend(standing),
+                Shared::Unknown => {
+                    out.unsure.push(over.clone());
+                    out.unopened += 1;
+                    continue;
+                }
+            }
+        }
         let mut under = under_mouths.iter().filter(|h| {
             halfway.iter().any(|o| still(h, o, shallow)) && mouth.holds(middle(h)) == Some(true)
         });
@@ -952,6 +1056,9 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
             // wider or narrower at its mouth than further down, or more than one hole under it
             _ => mouth_outline(k, b, piece, rim, tol)?,
         };
+        if column.is_none() {
+            out.unopened += 1;
+        }
         out.open.extend(column.map(|outer| Region2 {
             outer,
             holes: Vec::new(),
@@ -985,6 +1092,84 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
         });
     }
     Ok(out)
+}
+
+/// What [`shared_mouth`] tells.
+enum Shared {
+    /// How much of the hole is covered.
+    Told(SharedMouth),
+    /// Only what stands beside the hole, and perhaps over it.
+    Over(Vec<Region2>),
+    /// Nothing.
+    Unknown,
+}
+
+/// The hole of `mouth`, whose rim falls away at the first of `sides` and rises at the second, with
+/// what stands over it, of the body's section `above` the face. That tells what is covered where the
+/// hole runs square into the face and what stands there rises square from it: its outline just above
+/// the face is then its foot.
+fn shared_mouth(
+    k: &Kernel,
+    b: &Brep,
+    mouth: &Mouth,
+    [falls, rises]: &[Vec<(EdgeId, OrientType)>; 2],
+    above: Option<&[Region2]>,
+    tol: f64,
+) -> Result<Shared> {
+    let c = &mouth.piece;
+    let up = c.along.cross(c.across);
+    let axis = hole_axis(k, b, c, falls)?;
+    if axis.is_some_and(|a| a.cross(up).length() > SQUARE) {
+        return Ok(Shared::Unknown);
+    }
+    let Some(above) = above else {
+        return Ok(Shared::Unknown);
+    };
+    let points = |edges: &[(EdgeId, OrientType)]| -> Result<Vec<Point2>> {
+        let mut out = Vec::new();
+        for &(e, _) in edges {
+            if let Some(curve) = b.edge(e)?.curve.as_ref() {
+                let at = edge::interval(b, e)?.evaluate(0.5);
+                let d = curve.evaluate_point(k, at)? - c.origin;
+                out.push(Point2::new(d.dot(c.along), d.dot(c.across)));
+            }
+        }
+        Ok(out)
+    };
+    let over = lid(&mouth.outline)?;
+    let near = SAME_SIDE * tol;
+    // (one that can't be told apart from the mouth counts as over it)
+    let standing: Vec<Region2> = above
+        .iter()
+        .filter(|r| regions_overlap(r, &over, near) != Some(false))
+        .cloned()
+        .collect();
+    let on_foot = |p: &Point2| {
+        let mut sides = standing
+            .iter()
+            .flat_map(|r| r.loops())
+            .flat_map(|l| &l.segs);
+        sides.any(|s| on_seg(s, *p, near))
+    };
+    let whole = match axis {
+        Some(_) if points(rises)?.iter().all(on_foot) => mouth_outline(k, b, c, &mouth.rim, tol)?,
+        _ => None,
+    };
+    Ok(match whole {
+        Some(outer) => Shared::Told(SharedMouth {
+            mouth: Region2 {
+                outer,
+                holes: Vec::new(),
+            },
+            standing,
+            rims: mouth.rim.iter().map(|&(e, _)| e).collect(),
+            falls: points(falls)?,
+            bores: Vec::new(),
+            tol,
+        }),
+        None if standing.is_empty() => Shared::Unknown,
+        None => Shared::Over(standing),
+    })
 }
 
 /// Half the longer side of the box round `outline`, a polygon.
@@ -1262,6 +1447,19 @@ fn mouth_outline(
 
 /// The least tolerance a section's pieces are joined within.
 const MIN_SECTION_TOL: f64 = 1e-7;
+
+/// Whether something rises from `face`, in the plane of `c`, at its edge `e`: a corner between the two,
+/// or a foot that rises smoothly ([`foot_rises`]).
+fn rises_at(
+    k: &Kernel,
+    b: &mut Brep,
+    face: FaceId,
+    c: &CarriedFace,
+    e: EdgeId,
+    up: Vec3,
+) -> Result<bool> {
+    Ok(is_concave_edge(k, b, e)? || foot_rises(k, b, face, c, e, up)?)
+}
 
 /// Whether the face across `e` from `face`, in the plane of `c`, lies above it along `up`: a foot
 /// that rises smoothly out of the face, whose edge is no corner.
