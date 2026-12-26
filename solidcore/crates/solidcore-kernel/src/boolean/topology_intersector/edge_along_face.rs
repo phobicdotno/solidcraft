@@ -78,17 +78,22 @@
 //! handling. A pair of coincident faces is the coincident rules'. An edge none of whose
 //! faces G cuts beside it has no interval and is not touched.
 //!
-//! **Nor a drawn edge that leaves the face.** An extruded sketch's spline side has its edges in
-//! the flat ends of the extrusion: the spline there is the outline as drawn, not the fit of an
-//! edge that should lie on G. Where such a side dips 0.0002 to 0.005 through a flat face G and
-//! rises well clear of it elsewhere, G's line across the dip is near E and parallel to it at both
-//! ends, and the rule took the dip for the error of a fit: a cut left it standing and an intersection
-//! came out without it, with no message (tangency-labs/solidcraft#41200). So the rule leaves E alone
-//! when E bounds a flat face of its own body and a point of E lies [`LIMIT`] body tolerances or more
-//! from the plane G ([`drawn_edge_leaves`]): an edge that far off is no fit of a curve on G. The
-//! point is a sample, which proves that E leaves G; an edge none of the samples finds so far off
-//! keeps the rule, as one that follows G all along does (a spline drawn in place of an arc or a
-//! line). So does an edge beside a face G that is not flat.
+//! **A drawn edge that leaves the plane.** An extruded sketch's spline side has its edges in the
+//! flat ends of the extrusion: the spline there is the outline as drawn, not the fit of an edge that
+//! should lie on G. Where such a side dips less than 0.005 through a flat face G and rises well clear
+//! of it elsewhere, G's line across the dip is near E and parallel to it at both ends, and the rule
+//! takes the dip for the error of a fit: a cut left it standing and an intersection came out without
+//! it, with no message (tangency-labs/solidcraft#41200). E is such an edge when it bounds a flat face
+//! of its own body and a point of E lies [`LIMIT`] body tolerances or more from G's plane
+//! ([`drawn_edge_leaves`]). The point is a sample, which proves that E leaves G's plane; an edge none
+//! of the samples finds so far off keeps the rule, as one that follows G all along does (a spline
+//! drawn in place of an arc or a line). So does an edge beside a face G that is not flat.
+//!
+//! The rule is left out for such an edge only where the caller asks for it
+//! ([`crate::kernel::DrawnDips`]), as `solidcraft`'s combine does at first. An outline of one spline
+//! that weaves about G and then bends away is such an edge too, and cut as drawn it may be refused
+//! where the rule builds it, so a combine that gets no sound body that way is done again with the
+//! rule.
 //!
 //! **The limit.** An edge tolerance at or past [`LARGE_SMALL_SIZE_RATIO`] times the body
 //! tolerance is one the kernel's own check refuses (pointer test 59, §5.1), and the merge
@@ -202,8 +207,37 @@ fn side_classes<O>(pair: &FacePairIntersection<O>, second: bool) -> &[CurveClass
     }
 }
 
+/// The planes of the flat faces of the other operand that cut `runs`.
+///
+/// # Errors
+///
+/// Those of the topology reads.
+fn planes_cutting<O: ClassObject>(
+    g: &impl ClassGeometry<O>,
+    intersections: &[FacePairIntersection<O>],
+    second: bool,
+    runs: &[Run],
+) -> Result<Vec<PlanePos>> {
+    let mut planes = Vec::new();
+    let mut last = None;
+    for &(pi, ..) in runs {
+        // (the runs of one pair lie side by side)
+        if last.replace(pi) == Some(pi) {
+            continue;
+        }
+        let Some(pair) = intersections.get(pi) else {
+            continue;
+        };
+        let other = if second { pair.0 } else { pair.1 };
+        if let Some((b, EntityRef::Face(f))) = g.topology_entity(other) {
+            planes.extend(face::surface(b, f)?.and_then(PlanePos::from_surface));
+        }
+    }
+    Ok(planes)
+}
+
 /// Whether edge `e` of `b`, on `curve`, is an outline as drawn that leaves one of the planes
-/// `planes` (module docs, "Nor a drawn edge that leaves the face"): it bounds a flat face of its own
+/// `planes` (module docs, "A drawn edge that leaves the plane"): it bounds a flat face of its own
 /// body, and one of its points at evenly spaced parameters is proved `limit` or farther from the
 /// plane.
 ///
@@ -418,25 +452,13 @@ pub(super) fn merge_runs_beside_edges<O: ClassObject + Ord>(
         if !all_near || !any_returns {
             continue;
         }
-        // an outline as drawn that leaves one of the flat faces it would be put on is no fit
-        // of a curve on it: its dips are cut like any other
-        let mut planes: Vec<PlanePos> = Vec::new();
-        let mut last = None;
-        for &(pi, ..) in &runs {
-            if last.replace(pi) == Some(pi) {
-                continue;
-            }
-            let Some(pair) = intersections.get(pi) else {
-                continue;
-            };
-            let other = if second { pair.0 } else { pair.1 };
-            if let Some((ob, EntityRef::Face(f))) = brep.topology_entity(other) {
-                planes.extend(face::surface(ob, f)?.and_then(PlanePos::from_surface));
-            }
-        }
-        if let Some(curve) = edge::curve(eb, id)? {
-            if drawn_edge_leaves(k, (eb, id), curve, &planes, limit)? {
-                continue;
+        if k.contact_readings().cuts_drawn_dips() {
+            let planes = planes_cutting(&*brep, intersections, second, &runs)?;
+            if let Some(curve) = edge::curve(eb, id)? {
+                if drawn_edge_leaves(k, (eb, id), curve, &planes, limit)? {
+                    k.contact_readings().note_drawn_dip();
+                    continue;
+                }
             }
         }
 

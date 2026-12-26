@@ -5653,7 +5653,12 @@ fn a_dip_in_a_drawn_side_through_a_flat_face_is_cut_however_shallow() {
             (BooleanOp::Subtract, whole - hair),
         ] {
             let bar = sized([-1.0, -2.0, -1.0], [22.0, 2.0, 3.0]);
-            let got = boolean(plate.copy().unwrap(), bar, op).unwrap().unwrap();
+            let dips = session::DrawnDips::cut();
+            let got = session::taking_drawn_dips(&dips, || {
+                boolean(plate.copy().unwrap(), bar, op).unwrap().unwrap()
+            });
+            // (from 0.005 on the rule for fitted edges never took it)
+            assert_eq!(dips.any(), s < 0.005, "{op:?} {s}");
             assert!(got.check(CheckLevel::All).unwrap().is_valid(), "{op:?} {s}");
             let v = volume(&got);
             assert!((v - want).abs() < 1e-7, "{op:?} {s}: {v} for {want}");

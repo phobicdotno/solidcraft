@@ -1,1 +1,0 @@
-blend: where a blend merges its faces into the body, a drawn spline side that dips less than 0.005 mm through a flat face and leaves it elsewhere is cut there (#41200)

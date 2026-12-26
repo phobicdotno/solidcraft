@@ -66,6 +66,9 @@ use crate::{Error, ErrorClass, FailureCode, Result};
 static IDLE: Mutex<Vec<Kernel>> = Mutex::new(Vec::new());
 static FIXES: Mutex<Option<UpstreamFixes>> = Mutex::new(None);
 
+/// How [`taking_drawn_dips`] is told what to do, and where it notes what it met.
+pub use solidcore::kernel::DrawnDips;
+
 /// The memos the application's kernels share ([`SharedMemos`]: the blends recertified, the
 /// loop area signs certified, the neighbourhoods a check found clean), so that what one
 /// pool's kernel worked out serves every other kernel too (a hit returns what working it out
@@ -294,6 +297,16 @@ fn reading_contacts<R>(readings: ContactReadings, f: impl FnOnce() -> R) -> R {
     let readings = readings
         .with_poles(own.poles().clone())
         .with_kept_short(own.kept_short().clone());
+    with_readings(readings, f)
+}
+
+/// Runs `f` with this thread's booleans taking the shallow dips of a drawn outline through a flat
+/// face as `dips` says and noting them there ([`DrawnDips`], tangency-labs/solidcraft#41200), and
+/// everything else as before, putting back the thread's own after it, also when `f` panics. It goes
+/// round each single attempt, inside the other `settling_` functions, which start from readings of
+/// their own.
+pub fn taking_drawn_dips<R>(dips: &DrawnDips, f: impl FnOnce() -> R) -> R {
+    let readings = CONTACTS.with(|c| c.borrow().with_drawn_dips(dips));
     with_readings(readings, f)
 }
 

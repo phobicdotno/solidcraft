@@ -386,6 +386,36 @@ pub struct ContactReadings {
     kept_short: KeptShort,
     /// Where a vertex beside a seam goes ([`Self::on_loose_edges`]).
     loose_edges: LooseEdges,
+    /// What is done with a dip of a drawn edge ([`Self::with_drawn_dips`]).
+    drawn_dips: DrawnDips,
+}
+
+/// Whether a boolean cuts a shallow dip of a drawn outline through a flat face of the other body as
+/// drawn, or puts it on the edge as it does the error of a fitted one, and whether there was such a
+/// dip (`boolean::topology_intersector::edge_along_face`, not upstream,
+/// tangency-labs/solidcraft#41200). Cut as drawn, an outline that weaves about the face may not
+/// build. A clone notes into the same record.
+#[derive(Clone, Debug, Default)]
+pub struct DrawnDips {
+    cut: bool,
+    met: Arc<AtomicBool>,
+}
+
+impl DrawnDips {
+    /// Such dips are cut as drawn; by default they are put on their edge.
+    #[must_use]
+    pub fn cut() -> Self {
+        Self {
+            cut: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether some such dip was cut as drawn.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.met.load(Ordering::Relaxed)
+    }
 }
 
 /// Whether an operation kept a face on a sphere short of a pole, where a sphere that takes its poles
@@ -766,6 +796,27 @@ impl ContactReadings {
     #[must_use]
     pub fn split_at_tolerance(&self) -> bool {
         self.has(Note::SplitAtTolerance)
+    }
+}
+
+impl ContactReadings {
+    /// These readings with the dips of drawn outlines taken, and noted, as `drawn_dips` says.
+    #[must_use]
+    pub fn with_drawn_dips(&self, drawn_dips: &DrawnDips) -> Self {
+        Self {
+            drawn_dips: drawn_dips.clone(),
+            ..self.clone()
+        }
+    }
+
+    /// Whether a dip of a drawn outline is cut as drawn ([`DrawnDips`]).
+    pub(crate) const fn cuts_drawn_dips(&self) -> bool {
+        self.drawn_dips.cut
+    }
+
+    /// Notes that one was.
+    pub(crate) fn note_drawn_dip(&self) {
+        self.drawn_dips.met.store(true, Ordering::Relaxed);
     }
 }
 

@@ -53,19 +53,99 @@ fn a_shallow_dip_of_a_plate_s_side_through_a_bar_is_cut_and_intersected() {
     }
 }
 
-/// The bar's flat as a splitting plane takes the dip off too; it was refused as passing the body by.
+/// A plate as high as its last point and 2 more, 1 thick, its side one spline through `points`, that
+/// weaves about the bar's flat and then bends away, and the bar under it.
+fn weaving_plate_and_bar(s: &mut Session, points: &[[f64; 2]]) {
+    let [length, end] = points[points.len() - 1];
+    let top = end + 2.0;
+    run(s, "sketch.create", json!({"plane": "XY", "name": "A"}));
+    run(s, "sketch.spline.control_point", json!({"points": points}));
+    run(s, "sketch.line", json!({"points": [[length, end], [length, top], [0, top], points[0]]}));
+    run(s, "sketch.finish", json!({}));
+    run(s, "solid.extrude", json!({"sketch": "A", "distance": 1, "operation": "new", "body_name": "P"}));
+    run(s, "solid.box", json!({"corner": [-1, -2, -1], "length": length + 2.0, "width": 2, "height": 3, "operation": "new", "body_name": "T"}));
+}
+
+/// A side of one spline that weaves about the bar's flat, 0.0006 deep at most, and bends away. Each
+/// crossing is cut as drawn; the plate's area over the flat, 76.324721, is integrated from the spline.
+/// The join was refused.
 #[test]
-fn a_shallow_dip_of_a_plate_s_side_is_split_off_by_a_plane() {
+fn a_side_that_weaves_about_a_bar_s_flat_and_bends_away_is_cut_as_drawn() {
+    let side = [
+        [0.0, 0.0021],
+        [2.0, -0.0019],
+        [4.0, 0.0023],
+        [6.0, -0.0017],
+        [8.0, 0.002],
+        [10.0, -0.0024],
+        [12.0, 0.0018],
+        [13.8, 0.3],
+        [15.6, 1.2],
+        [17.4, 2.7],
+    ];
+    for (operation, want) in [("cut", 76.324_721), ("join", 76.324_721 + 19.4 * 6.0)] {
+        let mut s = Session::default();
+        weaving_plate_and_bar(&mut s, &side);
+        run(&mut s, "solid.combine", json!({"target": "P", "tools": ["T"], "operation": operation}));
+        let got = volume_of_plate(&mut s);
+        assert!((got - want).abs() < 2e-6, "{operation}: {got} for {want}");
+    }
+}
+
+/// Another such side, whose crossings the kernel can't cut as drawn: it is cut as before, with the
+/// weave, 0.00416 in all, put on the edge.
+#[test]
+fn a_weaving_side_that_cannot_be_cut_as_drawn_is_cut_as_before() {
+    let side = [
+        [0.0, 0.00234],
+        [1.71, -0.00205],
+        [3.43, 0.00166],
+        [5.14, -0.00135],
+        [6.85, 0.00132],
+        [8.57, -0.00123],
+        [10.28, 0.00129],
+        [11.99, -0.00236],
+        [13.71, 0.00235],
+        [15.42, -0.00207],
+        [17.14, 0.00184],
+        [18.85, -0.00211],
+        [20.56, 0.00179],
+        [22.1, 0.3121],
+        [23.65, 1.24838],
+        [25.19, 2.80885],
+    ];
     let mut s = Session::default();
-    let [plate, hair] = plate_and_bar(&mut s, 20.0, 0.1, 0.004);
-    let normal = [-0.7_f64.det_sin(), 0.7_f64.det_cos(), 0.0];
-    run(&mut s, "solid.split_body", json!({"body": "P", "plane": {"origin": [0, 0, 0], "normal": normal}}));
-    let m = run(&mut s, "inspect.measure", json!({}));
-    let mut volumes: Vec<f64> =
-        m["bodies"].as_array().unwrap().iter().filter(|b| b["name"] != "T").map(|b| b["volume_mm3"].as_f64().unwrap()).collect();
-    volumes.sort_by(f64::total_cmp);
-    assert_eq!(volumes.len(), 2, "{m}");
-    assert!((volumes[0] - hair).abs() < 1e-6 && (volumes[1] - (plate - hair)).abs() < 1e-6, "{volumes:?} for {hair} and {}", plate - hair);
+    weaving_plate_and_bar(&mut s, &side);
+    run(&mut s, "solid.combine", json!({"target": "P", "tools": ["T"], "operation": "cut"}));
+    let got = volume_of_plate(&mut s);
+    assert!(got < 116.273_365 && got > 116.273_364 - 0.004_161, "{got}");
+}
+
+/// The issue's plate, cut by its bar: both its dips are cut off, `0.0123784` in all from the spline.
+/// The first, 0.0002 deep, was left standing.
+#[test]
+fn the_issue_s_plate_is_cut_by_its_bar() {
+    let mut s = Session::default();
+    let (x_dir, y_dir) = ([0.8967290142922109, -0.4425800209301363, 0.0], [0.4425800209301363, 0.8967290142922109, 0.0]);
+    let (length, top) = (27.973216788371445, 1.3761755095577342);
+    let ends = [0.18234031650827476, -0.003990779928212396];
+    let side = [[0.0, ends[0]], [9.324405596123816, -0.05566024088385968], [18.64881119224763, 0.015343120574619062], [length, ends[1]]];
+    let plane = |z: f64| json!({"origin": [6.6664981437975115, -9.89076928666318, z], "x_dir": x_dir, "y_dir": y_dir});
+    run(&mut s, "sketch.create", json!({"plane": plane(0.0), "name": "A"}));
+    run(&mut s, "sketch.spline.control_point", json!({"points": side}));
+    run(&mut s, "sketch.line", json!({"points": [[length, ends[1]], [length, top], [0, top], [0, ends[0]]]}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"sketch": "A", "distance": 2, "operation": "new", "body_name": "P"}));
+    run(&mut s, "sketch.create", json!({"plane": plane(-1.0), "name": "B"}));
+    let depth = -3.7506388460107876;
+    let bar = json!([[-1, depth], [length + 1.0, depth], [length + 1.0, 0], [-1, 0]]);
+    run(&mut s, "sketch.line", json!({"points": bar, "closed": true}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"sketch": "B", "distance": 4, "operation": "new", "body_name": "T"}));
+    let whole = volume_of_plate(&mut s);
+    run(&mut s, "solid.combine", json!({"target": "P", "tools": ["T"], "operation": "cut"}));
+    let off = whole - volume_of_plate(&mut s);
+    assert!((off - 0.012_378_436).abs() < 1e-6, "{off}");
 }
 
 /// A spline that stands in for an arc stays within 0.003 mm of a cylinder of that radius all along
