@@ -698,7 +698,7 @@ impl Agent {
         if self.resources().iter().any(|r| r.get("uri").and_then(Value::as_str) == Some(uri)) {
             return Ok(());
         }
-        match crate::resources::read_template(self.backend.as_mut(), uri) {
+        match self.read_resource(uri) {
             Some(Ok(_)) => Ok(()),
             Some(Err(e)) => Err(ResourceError::Internal(e)),
             None => Err(ResourceError::NotFound(format!("unknown resource `{uri}`"))),
