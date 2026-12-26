@@ -1208,7 +1208,10 @@ fn the_result_contract() {
         out,
         Some((
             Some(Error::Empty),
-            Some(Error::NotSolidBecause(crate::SolidTest::PointersInvalid)),
+            Some(Error::NotSolidBecause(
+                crate::SolidTest::PointersInvalid,
+                None
+            )),
             true,
             true
         ))
@@ -1248,8 +1251,8 @@ fn a_proved_result_names_the_test_it_fails() {
     assert_eq!(
         out,
         [
-            Some(Error::NotSolidBecause(SolidTest::PointersInvalid)),
-            Some(Error::NotSolidBecause(SolidTest::VolumeNegative)),
+            Some(Error::NotSolidBecause(SolidTest::PointersInvalid, None)),
+            Some(Error::NotSolidBecause(SolidTest::VolumeNegative, None)),
         ]
     );
     assert_eq!(
@@ -1297,9 +1300,9 @@ fn check_solid_names_the_test_a_body_fails() {
     assert_eq!(
         tests,
         [
-            Some(Error::NotSolidBecause(SolidTest::NotManifold)),
-            Some(Error::NotSolidBecause(SolidTest::PointersInvalid)),
-            Some(Error::NotSolidBecause(SolidTest::VolumeNegative)),
+            Some(Error::NotSolidBecause(SolidTest::NotManifold, None)),
+            Some(Error::NotSolidBecause(SolidTest::PointersInvalid, None)),
+            Some(Error::NotSolidBecause(SolidTest::VolumeNegative, None)),
         ]
     );
     assert_eq!(
@@ -1437,7 +1440,7 @@ fn a_refused_edit_leaves_the_body_as_it_was() {
     .unwrap();
     assert_eq!(
         opened,
-        Err(Error::NotSolidBecause(crate::SolidTest::NotManifold))
+        Err(Error::NotSolidBecause(crate::SolidTest::NotManifold, None))
     );
     assert_eq!(as_it_is(&b), before);
     let failed: crate::Result<()> = with_body("fails after an edit", &b, |_, br| {
@@ -1516,7 +1519,7 @@ fn a_result_stated_solid_must_be_one() {
     .unwrap();
     assert_eq!(
         r,
-        Err(Error::NotSolidBecause(crate::SolidTest::NotManifold))
+        Err(Error::NotSolidBecause(crate::SolidTest::NotManifold, None))
     );
     assert_eq!(b.to_smb(false).unwrap(), before);
 }
