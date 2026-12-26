@@ -11485,21 +11485,21 @@ mod tests {
         run(&mut s, "surface.extend", json!({"body": "Sheet", "edges": [[0, 10, 5]], "distance": built}));
     }
 
-    /// The arc of radius 10 about the origin from (10, 0) to (0, 10), after the lines through
-    /// `before` that end where it starts, extruded `height` up: the sheet "C".
-    fn tall_quarter(s: &mut Session, before: &[[i32; 2]], height: i32) {
+    /// The arc of radius 10 about the origin from (10, 0) to `degrees` round, extruded `height` up:
+    /// the sheet "C". With `wall`, a straight wall 15 long runs into its start.
+    fn tall_arc(s: &mut Session, wall: bool, degrees: f64, height: i32) {
+        let at = |degrees: f64| [10.0 * degrees.to_radians().det_cos(), 10.0 * degrees.to_radians().det_sin()];
         run(s, "sketch.create", json!({"plane": "XY", "name": "A"}));
-        let mut curves = Vec::new();
-        if !before.is_empty() {
-            run(s, "sketch.line", json!({"points": before, "ids": ["wall"]}));
-            curves.push("wall".to_string());
+        if wall {
+            run(s, "sketch.line", json!({"points": [[10, -15], [10, 0]], "ids": ["wall"]}));
         }
-        let arc = run(s, "sketch.arc.center_point", json!({"center": [0, 0], "start": [10, 0], "end": [0, 10]}));
-        curves.push(arc["created"]["curves"][0].as_str().unwrap().to_string());
-        if !before.is_empty() {
-            run(s, "sketch.constraint.coincident", json!({"a": "wall.end", "b": format!("{}.start", curves[1])}));
+        let arc = run(s, "sketch.arc.three_point", json!({"start": at(0.0), "through": at(0.5 * degrees), "end": at(degrees)}));
+        let arc = arc["created"]["curves"][0].as_str().unwrap().to_string();
+        if wall {
+            run(s, "sketch.constraint.coincident", json!({"a": "wall.end", "b": format!("{arc}.start")}));
         }
         run(s, "sketch.finish", json!({}));
+        let curves = if wall { vec!["wall".to_string(), arc] } else { vec![arc] };
         run(s, "surface.extrude", json!({"sketch": "A", "curves": curves, "distance": height, "body_name": "C"}));
     }
 
@@ -11514,24 +11514,27 @@ mod tests {
     /// #41326, the issue's sheet, 1000 high: up to x = -6 it goes from (10, 0) round to (-6, 8),
     /// π - acos 0.6 = 126.87°, and there is no mirrored piece beside (10, 0), which doubled it.
     /// With both ends out up to the plane through 130° and 320° each goes 40°: 170° in all. With a
-    /// wall 15 long before the arc, up to 110°: that and the 15. The two were refused, or had the
-    /// piece on the far side, for the same reason.
+    /// wall 15 long before the arc, up to 110°: that and the 15; and after an arc of 240° up to
+    /// 315°, where the search comes to the full turn at 20 high too, and the far end needs more room
+    /// beside the wall than on a sheet of one face. These were refused, or had the piece on the far
+    /// side, for the same reason.
     #[test]
     fn extend_a_tall_sheet_up_to_a_plane_stops_at_the_first_crossing() {
         let once = 10.0 * (std::f64::consts::PI - 0.6f64.det_acos());
         let round = |degrees: f64| 10.0 * degrees.to_radians();
-        let wall = [[10, -15], [10, 0]];
         for height in [20, 1000] {
             let up = 0.5 * f64::from(height);
             let end = json!([0, 10, up]);
-            let cases: [(&str, &[[i32; 2]], Value, Value, f64, usize); 3] = [
-                ("one end", &[], json!([end]), json!({"origin": [-6, 0, 0], "normal": [-1, 0, 0]}), once, 1),
-                ("both ends", &[], json!([end, [10, 0, up]]), plane_across(130.0, 320.0), round(170.0), 1),
-                ("after a wall", &wall, json!([end]), plane_across(110.0, 250.0), 15.0 + round(110.0), 2),
-            ];
-            for (what, before, edges, target, long, faces) in cases {
+            let far = [10.0 * 240f64.to_radians().det_cos(), 10.0 * 240f64.to_radians().det_sin(), up];
+            let x6 = json!({"origin": [-6, 0, 0], "normal": [-1, 0, 0]});
+            for (what, wall, degrees, edges, target, long, faces) in [
+                ("one end", false, 90.0, json!([end]), x6, once, 1),
+                ("both ends", false, 90.0, json!([end, [10, 0, up]]), plane_across(130.0, 320.0), round(170.0), 1),
+                ("after a wall", true, 90.0, json!([end]), plane_across(110.0, 250.0), 15.0 + round(110.0), 2),
+                ("after a wall, far round", true, 240.0, json!([far]), plane_across(315.0, 345.0), 15.0 + round(315.0), 2),
+            ] {
                 let mut s = Session::default();
-                tall_quarter(&mut s, before, height);
+                tall_arc(&mut s, wall, degrees, height);
                 run(&mut s, "surface.extend", json!({"body": "C", "edges": edges, "mode": "natural", "up_to": target}));
                 let want = long * f64::from(height);
                 assert!((area(&s, "C") - want).abs() < want * 1e-6, "{what}, {height} high: {} vs {want}", area(&s, "C"));
@@ -11563,19 +11566,20 @@ mod tests {
 
     /// #41326: a plane that leans away and crosses only the lower two thirds of the sheet's
     /// cylinder doesn't cut an extension off. The tube the search ended with hid its far end on the
-    /// sheet's own edge, and almost all of it came back; now it is refused, naming the full turn.
+    /// sheet's own edge, and almost all of it came back; now it is refused, naming the full turn,
+    /// with a wall before the arc too.
     #[test]
     fn extend_up_to_a_plane_that_crosses_part_of_the_turn_is_refused() {
-        for height in [200, 1000] {
+        for (height, wall) in [(200, false), (1000, false), (20, true), (200, true), (1000, true)] {
             let mut s = Session::default();
-            tall_quarter(&mut s, &[], height);
+            tall_arc(&mut s, wall, 90.0, height);
             let before = s.doc.features.len();
             // x = -6 at the bottom, and x = -10, past which the cylinder has nothing, at 2/3
             let target = json!({"origin": [-6, 0, 0], "normal": [-1, 0, -6.0 / f64::from(height)]});
             let ask = json!({"body": "C", "edges": [[0, 10, 0.5 * f64::from(height)]], "up_to": target});
             let e = s.execute("surface.extend", &ask).unwrap_err().to_string();
-            assert!(e.contains("can't reach the target") && e.contains("past a full turn"), "{height}: {e}");
-            assert_eq!(s.doc.features.len(), before, "{height}");
+            assert!(e.contains("can't reach the target") && e.contains("past a full turn"), "{height}, wall {wall}: {e}");
+            assert_eq!(s.doc.features.len(), before, "{height}, wall {wall}");
         }
     }
 

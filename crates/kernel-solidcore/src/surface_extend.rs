@@ -688,6 +688,9 @@ const OPEN_BY: f64 = 1e-3;
 const OPEN_TOLERANCES: f64 = 50.0;
 /// and this share of its length at most.
 const OPEN_BY_AT_MOST: f64 = 0.1;
+/// How many times as wide the gap is tried next where a sheet does not build with it. A face
+/// beside others needs one that grows with its radius: 0.063 at radius 10, 0.204 at 100.
+const WIDER: f64 = 4.0;
 
 /// [`continued`] for an extension built `length` long to be cut back at a target, its far end
 /// kept off the sheet. The search for the length ([`searched`]) tries the longest the kernel
@@ -696,7 +699,9 @@ const OPEN_BY_AT_MOST: f64 = 0.1;
 /// and the piece past the second crossing hangs on to the sheet by that side: it was kept as well,
 /// and nothing told that the far end was still there, as it is an edge of the sheet (#41326). So an
 /// extension that closed ([`joins`]) is built again a little shorter ([`OPEN_BY`]), far enough from
-/// the sheet for [`keeps_far_edge`]. A target met only in that gap is not reached.
+/// the sheet for [`keeps_far_edge`], and shorter still ([`WIDER`]) where that does not build: the
+/// faces of a sheet of several part where the far end comes too near one of them. A target met
+/// only in that gap is not reached.
 fn continued_open(
     body: &Body,
     at: &[Vec3],
@@ -708,8 +713,14 @@ fn continued_open(
     if joins(long.0.record()) <= joins(body.record()) {
         return Ok(long);
     }
-    let gap = (length * OPEN_BY).max(OPEN_TOLERANCES * far_tolerance(body.size(), length)).min(length * OPEN_BY_AT_MOST);
-    continued(body, at, picked, length - gap, mode, false)
+    let widest = length * OPEN_BY_AT_MOST;
+    let mut gap = (length * OPEN_BY).max(OPEN_TOLERANCES * far_tolerance(body.size(), length)).min(widest);
+    loop {
+        match continued(body, at, picked, length - gap, mode, false) {
+            Err(r) if gap < widest && !r.halts() => gap = (gap * WIDER).min(widest),
+            open => return open,
+        }
+    }
 }
 
 /// How often a side of a face of `r` lies on another side, of the same face or the next: once
