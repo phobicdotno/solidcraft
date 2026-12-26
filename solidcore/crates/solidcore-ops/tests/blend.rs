@@ -45849,8 +45849,8 @@ fn a_foot_round_just_wider_than_its_ledge_rolls_onto_the_ledge_s_rim() {
     let (wall, rim) = (5.5, 8.0);
     for r in [2.5001, 2.505, 2.515, 2.53] {
         let b = solidcore_ops::boolean::boolean(
-            solidcore_ops::make_cylinder([0.0; 3], rim, 5.0).unwrap(),
-            solidcore_ops::make_cylinder([0.0, 0.0, 4.0], wall, 10.0).unwrap(),
+            make_cylinder([0.0; 3], rim, 5.0).unwrap(),
+            make_cylinder([0.0, 0.0, 4.0], wall, 10.0).unwrap(),
             solidcore_ops::BooleanOp::Union,
         )
         .unwrap()
