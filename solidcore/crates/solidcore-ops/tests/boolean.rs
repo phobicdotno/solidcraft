@@ -5652,7 +5652,7 @@ fn a_dip_in_a_drawn_side_through_a_flat_face_is_cut_however_shallow() {
             (BooleanOp::Intersect, hair),
             (BooleanOp::Subtract, whole - hair),
         ] {
-            let bar = sized([-1.0, -2.0, -1.0], [22.0, 2.0, 3.0]);
+            let bar = make_box([-1.0, -2.0, -1.0], [22.0, 2.0, 3.0]).unwrap();
             let dips = session::DrawnDips::cut();
             let got = session::taking_drawn_dips(&dips, || {
                 boolean(plate.copy().unwrap(), bar, op).unwrap().unwrap()
