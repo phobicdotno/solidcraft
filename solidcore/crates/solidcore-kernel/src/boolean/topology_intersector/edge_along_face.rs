@@ -154,7 +154,6 @@ use crate::geom::tol::LARGE_SMALL_SIZE_RATIO;
 use crate::intersect::curve_class::p1::{CurveClassification, CurveInterval};
 use crate::intersect::point_class::{ClassGeometry, ClassObject, PointClassType};
 use crate::kernel::Kernel;
-use crate::surface::surface::p2::SurfaceKind;
 use crate::topology::edgeuse::p1 as eu1;
 use crate::topology::face::p2 as face;
 use crate::topology::{edge, Brep, EdgeId, VertexId};
@@ -212,7 +211,9 @@ fn side_classes<O>(pair: &FacePairIntersection<O>, second: bool) -> &[CurveClass
 }
 
 /// The point halfway between `curve`, in the middle of each of `runs`, and each of `planes`, where
-/// the two are more than `deep` apart.
+/// the two are more than `deep` apart, and the points as far to either side of it off each of `ends`,
+/// the flat faces the curve's edge bounds: where the other body ends flush with one of those, the
+/// first lies on both boundaries and tells nothing, and one of the others is inside both bodies.
 ///
 /// # Errors
 ///
@@ -222,6 +223,7 @@ fn points_in_dips(
     curve: &Curve,
     runs: &[Run],
     planes: &[PlanePos],
+    ends: &[PlanePos],
     deep: f64,
 ) -> Result<Vec<[f64; 3]>> {
     let mut within = Vec::new();
@@ -231,7 +233,15 @@ fn points_in_dips(
             let (distance, rounding) = plane.signed_distance(point);
             if distance.abs() - rounding > deep {
                 let halfway = point - plane.unit_normal * (0.5 * distance);
-                within.push([halfway.x, halfway.y, halfway.z]);
+                let off = |end: &PlanePos| end.unit_normal * (0.5 * distance);
+                let beside = ends
+                    .iter()
+                    .flat_map(|end| [halfway + off(end), halfway - off(end)]);
+                within.extend(
+                    std::iter::once(halfway)
+                        .chain(beside)
+                        .map(|p| [p.x, p.y, p.z]),
+                );
             }
         }
     }
@@ -267,6 +277,19 @@ fn planes_cutting<O: ClassObject>(
     Ok(planes)
 }
 
+/// The planes of the flat faces of `b` that edge `e` bounds.
+///
+/// # Errors
+///
+/// Those of the topology reads.
+fn flat_faces_at(b: &Brep, e: EdgeId) -> Result<Vec<PlanePos>> {
+    let mut planes = Vec::new();
+    for f in edge::faces(b, e, None)? {
+        planes.extend(face::surface(b, f)?.and_then(PlanePos::from_surface));
+    }
+    Ok(planes)
+}
+
 /// Whether edge `e` of `b`, on `curve`, is an outline as drawn that leaves one of the planes
 /// `planes` (module docs, "A drawn edge that leaves the plane"): it bounds a flat face of its own
 /// body, and one of its points at evenly spaced parameters is proved `limit` or farther from the
@@ -282,15 +305,7 @@ fn drawn_edge_leaves(
     planes: &[PlanePos],
     limit: f64,
 ) -> Result<bool> {
-    if planes.is_empty() {
-        return Ok(false);
-    }
-    let mut in_flat_face = false;
-    for f in edge::faces(b, e, None)? {
-        in_flat_face |=
-            face::surface(b, f)?.is_some_and(|s| matches!(s.kind(), SurfaceKind::Plane(_)));
-    }
-    if !in_flat_face {
+    if planes.is_empty() || flat_faces_at(b, e)?.is_empty() {
         return Ok(false);
     }
     let interval = edge::interval(b, e)?;
@@ -487,7 +502,10 @@ pub(super) fn merge_runs_beside_edges<O: ClassObject + Ord>(
             let planes = planes_cutting(&*brep, intersections, second, &runs)?;
             if let Some(curve) = edge::curve(eb, id)? {
                 if drawn_edge_leaves(k, (eb, id), curve, &planes, limit)? {
-                    let within = points_in_dips(k, curve, &runs, &planes, CLEAR_DIP * body_tol)?;
+                    let within = {
+                        let ends = flat_faces_at(eb, id)?;
+                        points_in_dips(k, curve, &runs, &planes, &ends, CLEAR_DIP * body_tol)?
+                    };
                     k.contact_readings().note_drawn_dips(&within);
                     continue;
                 }

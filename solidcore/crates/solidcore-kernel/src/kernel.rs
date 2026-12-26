@@ -418,8 +418,8 @@ impl DrawnDips {
         self.met.load(Ordering::Relaxed)
     }
 
-    /// A point in each such dip that is clear of the tolerances, halfway between the outline and
-    /// the plane: for the answer to be held against, as a merge can lose a dip that was cut.
+    /// Points in and beside each such dip that is clear of the tolerances, halfway between the outline
+    /// and the plane: for the answer to be held against, as a merge can lose a dip that was cut.
     #[must_use]
     pub fn within(&self) -> Vec<[f64; 3]> {
         self.within
