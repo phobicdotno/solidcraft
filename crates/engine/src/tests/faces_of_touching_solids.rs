@@ -217,6 +217,48 @@ fn the_other_features_that_change_faces_refuse_a_point_between_touching_solids()
     assert!((got - 4900.0).abs() < 1e-6, "{got}");
 }
 
+/// Replace Face takes flat faces only, also where two faces lie on each other. `touching-tubes.step` has
+/// tubes that sit in one another: the walls between two of them are cylinders on one another. The
+/// command refuses such a wall by its name, and so does a feature that holds it when it is built.
+#[test]
+fn replace_face_refuses_a_named_round_wall_between_touching_solids() {
+    let step = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/touching-tubes.step");
+    let mut s = Session::default();
+    run(&mut s, "file.insert_step", json!({"path": step}));
+    let whole = volume_of_all(&mut s);
+    let faces = run(&mut s, "model.faces", json!({"body": "Import"}))["faces"].as_array().unwrap().clone();
+    let point = |f: &Value| Vec3::new(f["point"][0].as_f64().unwrap(), f["point"][1].as_f64().unwrap(), f["point"][2].as_f64().unwrap());
+    let there = |p: Vec3| s.model.state().body("Import").unwrap().body.faces_on_each_other(&[p]).unwrap().remove(0);
+    let walls: Vec<(String, Vec3)> = faces
+        .iter()
+        .filter(|f| f["surface_type"] == "cylinder" && there(point(f)).len() == 2)
+        .map(|f| (f["name"].as_str().unwrap().to_string(), point(f)))
+        .collect();
+    assert!(walls.len() >= 2, "{faces:?}");
+    // a flat face brought to its own plane: nothing moves
+    let flat = faces.iter().find(|f| f["surface_type"] == "plane" && there(point(f)).is_empty()).unwrap();
+    let own_plane = json!({"origin": flat["point"], "normal": flat["plane_normal"]});
+    for (wall, _) in &walls {
+        let ask = json!({"faces": [wall], "target": own_plane});
+        let why = s.execute("solid.replace_face", &ask).unwrap_err().to_string();
+        assert!(why.contains("not planar"), "{wall}: {why}");
+    }
+    run(&mut s, "solid.replace_face", json!({"faces": [flat["name"]], "target": own_plane}));
+    for (wall, at) in walls {
+        let f = s.doc_mut().features.last_mut().unwrap();
+        let solidcraft_doc::FeatureKind::ReplaceFace { faces, .. } = &mut f.kind else { panic!("{:?}", f.kind) };
+        *faces = vec![solidcraft_doc::FacePick(at)];
+        f.face_names = vec![wall.clone()];
+        let id = f.id;
+        let built = run(&mut s, "timeline.compute_all", json!({}));
+        assert_eq!(built["errors"], 1, "{wall}: {built}");
+        let why = run(&mut s, "timeline.inspect", json!({"feature": id}))["error"].as_str().unwrap_or_default().to_string();
+        assert!(why.contains("not planar"), "{wall}: {why}");
+        let left = volume_of_all(&mut s);
+        assert!((left - whole).abs() < 1e-6, "{wall}: {left} after {whole}");
+    }
+}
+
 /// The face stays the one named when the feature is built again with another distance, and when an edit
 /// sends its point again as it is.
 #[test]
