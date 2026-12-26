@@ -4424,6 +4424,129 @@ fn a_projection_marked_as_0_70_0_made_it_keeps_the_near_half() {
     assert!(s.doc.to_json().contains("fitted_turns"));
 }
 
+/// A tube of radius `outer` with a bore of radius `bore`, 50 high, and the circle of radius `r` about
+/// (`x`, `z`) on the plane at `y`, projected along y onto the bore's wall at y = `bore`.
+fn circle_projected_into_a_tube(s: &mut Session, [outer, bore]: [f64; 2], [x, z, r]: [f64; 3], y: f64) -> Value {
+    run(s, "solid.cylinder", json!({"radius": outer, "height": 50, "body_name": "Tube"}));
+    run(s, "solid.cylinder", json!({"base": [0, 0, -1], "radius": bore, "height": 52, "operation": "cut", "targets": ["Tube"]}));
+    let plane = |y: f64| json!({"origin": [0, y, 0], "x_dir": [1, 0, 0], "y_dir": [0, 0, 1]});
+    let src = run(s, "sketch.create", json!({"plane": plane(y)}))["sketch"].as_u64().unwrap();
+    run(s, "sketch.circle.center", json!({"center": [x, z], "radius": r, "id": "c"}));
+    run(s, "sketch.finish", json!({}));
+    run(s, "sketch.create", json!({"plane": plane(100.0)}));
+    run(s, "sketch.project_to_surface", json!({"curves": [{"sketch": src, "curve": "c"}], "face": [0, bore, 25]}))
+}
+
+/// The length of that circle on the near half of the bore, y = sqrt(bore² - x²), where it lies within
+/// 0 <= z <= 50: a sum of chords over 200,000 steps.
+fn length_in_the_tube(bore: f64, [x, z, r]: [f64; 3]) -> f64 {
+    let at = |i: u32| {
+        let turn = f64::from(i) / 200_000.0 * std::f64::consts::TAU;
+        let (px, pz) = (x + r * turn.det_cos(), z + r * turn.det_sin());
+        (px.abs() <= bore && (0.0..=50.0).contains(&pz)).then(|| (px, (bore * bore - px * px).sqrt(), pz))
+    };
+    (0..200_000).filter_map(|i| at(i).zip(at(i + 1))).map(|(a, b)| (a.0 - b.0).det_hypot(a.1 - b.1).det_hypot(a.2 - b.2)).sum()
+}
+
+/// The length of each 3D curve of the sketch being edited, on its exact curves.
+fn wire_lengths(s: &Session) -> Vec<f64> {
+    let st = s.model.state();
+    let length = |c: &solidcraft_sketch::WireCurve| -> f64 { solidcraft_kernel::curves::length_and_midpoint(&c.curve, Some(c.interval)).unwrap().0 };
+    st.sketch(s.active_sketch.unwrap()).unwrap().sketch.wires.iter().map(|w| w.exact.iter().map(length).sum()).collect()
+}
+
+/// #41363: a circle on a bore's near half whose plane lies outside the tube's outer wall in part. The
+/// face's edge, the circle's start and the bore's seam cut the projection into pieces, and each was
+/// judged by its middle: the ones that lie behind the outer wall there were left out without a word.
+/// The first is the issue's, 6.84 of 45.21 mm; its mirror image, which starts at the other end, kept
+/// 34.80. Each lands whole, as one curve and with nothing reported.
+#[test]
+fn project_to_surface_keeps_a_curve_whole_that_a_wall_hides_in_part() {
+    let issue = [22.396, 5.306, 6.241];
+    let mirrored = [-22.396, 5.306, 6.241];
+    for (tube, circle, y) in [
+        ([37.283, 29.283], issue, 29.3),
+        ([37.283, 29.283], mirrored, 29.3),
+        ([37.283, 29.283], issue, 31.0),
+        // cut off by the top edge, on either side
+        ([37.0, 30.0], [-22.0, 47.0, 6.0], 30.5),
+        ([37.0, 30.0], [22.0, 47.0, 6.0], 30.5),
+        // clear of the edges, over the bore's seam and past its outline
+        ([28.0, 20.0], [9.0, 14.0, 12.0], 21.0),
+    ] {
+        let mut s = Session::default();
+        let made = circle_projected_into_a_tube(&mut s, tube, circle, y);
+        let what = format!("tube {tube:?}, circle {circle:?}, plane y = {y}: {made}");
+        let (got, want) = (wire_lengths(&s), length_in_the_tube(tube[1], circle));
+        assert_eq!(got.len(), 1, "{what}: {got:?} against {want}");
+        // (a circle over the outline ends there to within sqrt(2 R 1e-4))
+        assert!((got[0] - want).abs() < 0.15, "{what}: {got:?} against {want}");
+        assert!(made.get("part_hidden").is_none() && made.get("skipped").is_none(), "{what}");
+        let st = s.model.state();
+        let wire = &st.sketch(s.active_sketch.unwrap()).unwrap().sketch.wires[0];
+        assert_eq!(wire.id, "w1", "{what}");
+        for (a, b) in wire.pts.iter().zip(wire.pts.iter().skip(1)) {
+            assert!(a.y > -0.07 && (a.x.det_hypot(a.y) - tube[1]).abs() < 1e-3, "{what}: {a:?}");
+            assert!(a.dist(*b) < 0.5 * circle[2], "{what}: a jump from {a:?} to {b:?}");
+        }
+    }
+}
+
+/// #41363: a plate 60 x 20 x 10 with a hole x 25..35 through it, and a line along its middle at z = 40
+/// from x = 5 to 55, which lands as two pieces of 20 mm. A bridge over x 40..50 hides the middle of one
+/// of them: it is left out, as before, and the command names the link. Without the bridge both are
+/// there and nothing is reported.
+#[test]
+fn project_to_surface_says_when_a_part_is_left_out_behind_another_face() {
+    for bridge in [true, false] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 60, "width": 20, "height": 10, "corner": [0, 0, 0], "body_name": "Plate"}));
+        run(&mut s, "solid.box", json!({"corner": [25, 5, -1], "length": 10, "width": 10, "height": 12, "operation": "cut"}));
+        if bridge {
+            run(&mut s, "solid.box", json!({"corner": [40, -5, 5], "length": 10, "width": 5, "height": 25, "operation": "join"}));
+            run(&mut s, "solid.box", json!({"corner": [40, -5, 20], "length": 10, "width": 20, "height": 10, "operation": "join"}));
+        }
+        let src = run(&mut s, "sketch.create", json!({"plane": "XY", "offset": 40}))["sketch"].as_u64().unwrap();
+        run(&mut s, "sketch.line", json!({"points": [[5, 10], [55, 10]], "ids": ["l"]}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "sketch.create", json!({"plane": "XY", "offset": 60}));
+        let made = run(&mut s, "sketch.project_to_surface", json!({"curves": [{"sketch": src, "curve": "l"}], "face": [10, 10, 10]}));
+        let got = wire_lengths(&s);
+        assert_eq!(got.len(), if bridge { 1 } else { 2 }, "{made}: {got:?}");
+        assert!(got.iter().all(|l| (l - 20.0).abs() < 1e-3), "{got:?}");
+        let link = &made["links"][0]["link"];
+        assert_eq!(made.get("part_hidden"), bridge.then(|| json!([link])).as_ref(), "{made}");
+    }
+}
+
+/// `projected-circle-in-tube-0.73.0.sc` was saved by SolidCraft 0.73.0: the circle of radius 6 about
+/// x = -22, z = 47 on a plane at y = 30.5, projected into the bore of radius 30 of a tube 74 across, and
+/// a pipe of 1 mm along the 3.2 mm it kept (2.513 mm³). It opens as saved and says that it came out
+/// differently; Undo shows the pipe along the whole curve, 31.691 mm long, still named w1: 24.890 mm³.
+#[test]
+fn a_projection_cut_short_by_0_73_0_opens_as_saved_and_keeps_its_name() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/projected-circle-in-tube-0.73.0.sc");
+    let mut s = Session::default();
+    run(&mut s, "doc.open", json!({"path": path}));
+    let rib = |s: &mut Session| {
+        let measured = run(s, "inspect.measure", json!({}));
+        let bodies = measured["bodies"].as_array().unwrap();
+        bodies.iter().find(|b| b["name"] == "Rib").unwrap()["volume_mm3"].as_f64().unwrap()
+    };
+    let saved = rib(&mut s);
+    assert!((saved - 2.5128).abs() < 1e-3, "opened as saved: {saved}");
+    let said = s.settle_recheck(true).join(" ");
+    assert!(said.contains("came out differently"), "{said:?}");
+    assert!((rib(&mut s) - saved).abs() < 1e-6, "kept as saved");
+    run(&mut s, "edit.undo", json!({}));
+    let rebuilt = rib(&mut s);
+    let whole = std::f64::consts::FRAC_PI_4 * length_in_the_tube(30.0, [-22.0, 47.0, 6.0]);
+    assert!((whole - 24.890).abs() < 1e-3 && (rebuilt - whole).abs() < 0.01, "rebuilt: {rebuilt} against {whole}");
+    let st = s.model.state();
+    let wires: Vec<&str> = st.sketches.iter().find(|k| k.name == "Prj").unwrap().sketch.wires.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(wires, ["w1"]);
+}
+
 /// The ends of the one straight line sketch `name` holds, in 3D or on a sketch on XY or XZ
 /// (there as (x, y, 0)).
 fn linked_line(s: &Session, name: &str) -> (cad_values::Vec3, cad_values::Vec3) {

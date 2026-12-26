@@ -1285,8 +1285,7 @@ pub(super) fn add_link(
     add_link_noting_cut(s, doc, id, sk, kind, src, placement).map(|(link, _)| link)
 }
 
-/// [`add_link`], and whether a projection continued past its face's edge stopped short of the
-/// curve's end (`solidcraft_doc::project::Resolved::cut_at_edge`).
+/// [`add_link`], and what of a projection onto a face was left out ([`LeftOut`]).
 pub(super) fn add_link_noting_cut(
     s: &Session,
     doc: &Document,
@@ -1295,18 +1294,29 @@ pub(super) fn add_link_noting_cut(
     kind: LinkKind,
     src: LinkSource,
     placement: Option<LinkPlacement>,
-) -> Result<(String, bool)> {
+) -> Result<(String, LeftOut)> {
     match add_link_unless_present(s, doc, id, sk, kind, src, placement, false)? {
         Added::Link(link, cut) => Ok((link, cut)),
-        Added::Present(_) => Ok((String::new(), false)),
+        Added::Present(_) => Ok((String::new(), LeftOut::default())),
         Added::NoTrace(e) => Err(e),
     }
 }
 
+/// What of a projection onto a face was left out, though the curve lands on the face.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LeftOut {
+    /// Continued past the face's edge, it stopped short of the curve's end
+    /// (`solidcraft_doc::project::Resolved::cut_at_edge`).
+    cut_at_edge: bool,
+    /// A part lies behind another face of the body
+    /// (`solidcraft_doc::project::Resolved::part_hidden`).
+    part_hidden: bool,
+}
+
 /// What [`add_link_unless_present`] did with one reference.
 enum Added {
-    /// A new link, by id, and whether its projection past a face's edge was cut short.
-    Link(String, bool),
+    /// A new link, by id, and what of its projection was left out.
+    Link(String, LeftOut),
     /// Nothing: everything the reference resolves to is in the sketch already, shown by these
     /// links (see [`Sketch::links_showing`]).
     Present(Vec<String>),
@@ -1365,7 +1375,7 @@ fn add_link_unless_present(
             l.placement = Some(LinkPlacement { seen: Some(new.seen), ..placement });
             l.scan_fit = r.scan_fit;
         }
-        return Ok(Added::Link(link, r.cut_at_edge));
+        return Ok(Added::Link(link, LeftOut { cut_at_edge: r.cut_at_edge, part_hidden: r.part_hidden }));
     }
     let doc = placed_candidate(s, doc);
     let vals = if sketch_plane_needs_params(&doc, id) || link_source_needs_params(&src) {
@@ -1426,7 +1436,7 @@ fn add_link_unless_present(
         Some((author, frame)) => solidcraft_doc::project::capture_link_sketch_placements(&doc, author, &frame, &r.source)?,
         None => Vec::new(),
     };
-    let cut_at_edge = r.cut_at_edge;
+    let left_out = LeftOut { cut_at_edge: r.cut_at_edge, part_hidden: r.part_hidden };
     let read_planes = edge_name.as_ref().and_then(|_| solidcraft_doc::project::unturned_planes(&doc, Some(id)));
     let link = sk.add_link_with_wires(kind, r.source, &r.geom, &r.wires)?;
     // A face's curves keep the names of the edges they stand for, which find them again when
@@ -1443,7 +1453,7 @@ fn add_link_unless_present(
         l.scan_fit = r.scan_fit;
         l.read_planes = read_planes;
     }
-    Ok(Added::Link(link, cut_at_edge))
+    Ok(Added::Link(link, left_out))
 }
 
 /// Make the curves of `link` construction geometry: references to draw against, left out of
@@ -1799,9 +1809,8 @@ pub(super) fn one_link(s: &mut Session, cmd: &str, kind: LinkKind, src: LinkSour
     one_link_noting_cut(s, cmd, kind, src).map(|(made, _)| made)
 }
 
-/// [`one_link`], and whether a projection continued past its face's edge stopped short of the
-/// curve's end ([`add_link_noting_cut`]).
-pub(super) fn one_link_noting_cut(s: &mut Session, cmd: &str, kind: LinkKind, src: LinkSource) -> Result<(LinkMade, bool)> {
+/// [`one_link`], and what of a projection onto a face was left out ([`add_link_noting_cut`]).
+pub(super) fn one_link_noting_cut(s: &mut Session, cmd: &str, kind: LinkKind, src: LinkSource) -> Result<(LinkMade, LeftOut)> {
     let id = sketch_store::active(s).ok_or_else(|| EngineError::Other("no sketch is being edited".into()))?;
     check_link_source(s, id, &src, cmd)?;
     sketch_store::update(s, id, |s, doc, sk| {
@@ -1938,6 +1947,7 @@ fn project_to_surface(s: &mut Session, p: &Value) -> Result<Value> {
     // when it did not miss.
     let mut out = Vec::new();
     let mut cut_at_edge = Vec::new();
+    let mut part_hidden = Vec::new();
     let mut skipped = Vec::new();
     let mut first_error = None;
     for (sketch, curve) in sources {
@@ -1945,8 +1955,11 @@ fn project_to_surface(s: &mut Session, p: &Value) -> Result<Value> {
             LinkSource::OnSurface { sketch, curve: curve.clone(), body: body.clone(), at, direction, past_edge, whole: false, fitted_turns: false };
         match one_link_noting_cut(s, cmd, LinkKind::Project, on_surface) {
             Ok((made, cut)) => {
-                if cut {
+                if cut.cut_at_edge {
                     cut_at_edge.push(made.link.clone());
+                }
+                if cut.part_hidden {
+                    part_hidden.push(made.link.clone());
                 }
                 out.push(made);
             }
@@ -1966,7 +1979,7 @@ fn project_to_surface(s: &mut Session, p: &Value) -> Result<Value> {
         let names: Vec<&str> = skipped.iter().map(|c| c.curve.as_str()).collect();
         format!("{} of {} curves miss the face and were left out: {}", skipped.len(), skipped.len() + out.len(), names.join(", "))
     });
-    reply(cmd, ProjectToSurfaceResult { links: out, skipped, warning, cut_at_edge, created: None, param_warnings: Vec::new() })
+    reply(cmd, ProjectToSurfaceResult { links: out, skipped, warning, cut_at_edge, part_hidden, created: None, param_warnings: Vec::new() })
 }
 
 fn intersection_curve(s: &mut Session, p: &Value) -> Result<Value> {
