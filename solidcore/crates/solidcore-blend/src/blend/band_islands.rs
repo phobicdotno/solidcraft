@@ -218,6 +218,10 @@ pub struct BandIsland {
     /// For a boss with such a hole, by the edges of its top, a little above it: a point beside the
     /// boss and one over it. A round that is over the first is over the second too.
     pub brim: Vec<[Point3; 2]>,
+    /// For a boss that covers a part of a hole less deep than the boss is high, a point a little inside
+    /// that hole by its floor: the two are one island, and its far face is the boss's top
+    /// (tangency-labs/solidcraft#41489).
+    pub pit: Option<Point3>,
     /// Whether the band is a concave edge's, whose round adds material.
     pub fills: bool,
     /// Its far face, which the probe was stepped off.
@@ -407,6 +411,7 @@ fn probe(
     let up = frame.normal.value;
     let mut far: Option<(f64, Point3, FaceId)> = None;
     let mut top: Option<(f64, FaceId)> = None;
+    let mut floor: Option<(f64, Point3, FaceId)> = None;
     for &f in &faces {
         let Ok(p) = face_internal_point(k, b, f) else {
             continue;
@@ -414,6 +419,9 @@ fn probe(
         let height = (p - middle).dot(up);
         if height > 0.0 && top.is_none_or(|(best, _)| height > best) {
             top = Some((height, f));
+        }
+        if height < 0.0 && floor.is_none_or(|(least, _, _)| height < least) {
+            floor = Some((height, p, f));
         }
         let d = height.abs();
         if far.is_none_or(|(best, _, _)| d > best) {
@@ -444,6 +452,13 @@ fn probe(
         Some(Err(e)) if e.is_cancelled() => return Err(e),
         Some(Err(_)) | None => (Vec::new(), Vec::new()),
     };
+    // (one whose far face is itself the hole's floor is watched by its first probe)
+    let floor = floor.filter(|&(height, _, at)| at != f && -height > 2.0 * zone);
+    let pit = match floor.map(|floor| pit(k, b, rim, floor, up, zone)) {
+        Some(Ok(pit)) => pit,
+        Some(Err(e)) if e.is_cancelled() => return Err(e),
+        Some(Err(_)) | None => None,
+    };
     // (where they cannot be read the island is still watched by its first probe)
     let around = match around(k, b, f, (p, off), (middle, up)) {
         Ok(around) => around,
@@ -457,10 +472,45 @@ fn probe(
         around,
         bores,
         brim,
+        pit,
         fills: false,
         far: f,
         off,
     }))
+}
+
+/// [`BandIsland::pit`] of an island whose rim is `rim` and whose lowest face is `floor`, its interior
+/// point `at` `height` over the face the rim is on, whose normal is `up`. `None` unless the rim rises on
+/// one part of its way and falls on another: a boss that stands beside a hole and covers part of it.
+///
+/// # Errors
+/// Those of [`is_concave_edge`] and of the floor's normal.
+fn pit(
+    k: &Kernel,
+    b: &mut Brep,
+    rim: &[EdgeId],
+    (height, at, floor): (f64, Point3, FaceId),
+    up: Vec3,
+    zone: f64,
+) -> Result<Option<Point3>> {
+    let (mut rises, mut falls) = (false, false);
+    for &e in rim {
+        if is_concave_edge(k, b, e)? {
+            rises = true;
+        } else {
+            falls = true;
+        }
+    }
+    if !(rises && falls) {
+        return Ok(None);
+    }
+    let Some(fu) = crate::topology::face::p2::outer_faceuse(b, floor)? else {
+        return Ok(None);
+    };
+    let normal = face_normal_at_point(k, b, floor, at, b.tolerance(), fu)?;
+    // (a floor that does not look up the hole is a wall of it)
+    let normal = normal.map(|n| n.value).filter(|n| n.dot(up) > LEVEL);
+    Ok(normal.map(|n| at + n * probe_step(-height, zone)))
 }
 
 /// An island a round is to keep ([`watch_islands`]).

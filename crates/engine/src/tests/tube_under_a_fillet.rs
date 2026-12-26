@@ -970,3 +970,183 @@ fn a_round_0_73_0_left_open_over_a_boss_beside_a_hole_says_so_when_opened() {
     run(&mut s, "edit.undo", json!({}));
     assert!((volume(&mut s) - right).abs() < 1e-3, "{}", volume(&mut s));
 }
+
+/// A block with a wall across its 60, `high` over the floor, and holes and low bosses on the floor before
+/// it. Each is a circle as x, y and radius; a hole also has its depth, and a boss its height and how
+/// far down into the floor it goes.
+struct CoveredHoles<'a> {
+    high: f64,
+    holes: &'a [[f64; 4]],
+    bosses: &'a [[f64; 5]],
+}
+
+impl CoveredHoles<'_> {
+    const ROUND: f64 = 9.0;
+
+    /// The part without the round.
+    fn part(&self) -> Session {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, -40, -20], "length": 60, "width": 60, "height": 20, "body_name": "B"}));
+        let wall = json!({"corner": [0, 0, -20], "length": 60, "width": 20, "height": 20.0 + self.high, "operation": "join", "targets": ["B"]});
+        run(&mut s, "solid.box", wall);
+        for &[x, y, radius, deep] in self.holes {
+            let hole =
+                json!({"base": [x, y, -deep], "axis": [0, 0, 1], "radius": radius, "height": deep + 40.0, "operation": "cut", "targets": ["B"]});
+            run(&mut s, "solid.cylinder", hole);
+        }
+        for &[x, y, radius, high, deep] in self.bosses {
+            let boss =
+                json!({"base": [x, y, -deep], "axis": [0, 0, 1], "radius": radius, "height": high + deep, "operation": "join", "targets": ["B"]});
+            run(&mut s, "solid.cylinder", boss);
+        }
+        s
+    }
+
+    /// What the round adds, by hand, in strips along the wall. Its circle touches the floor and the
+    /// wall, or the wall's top edge where the wall is lower than the round. A strip `y` before the wall
+    /// is as high as the circle there, over the block's 60 less what of the holes no boss covers, and
+    /// less the bosses up to their tops. No two bosses meet.
+    fn added(&self) -> f64 {
+        let r = Self::ROUND;
+        let past = (r - self.high).max(0.0);
+        let contact = (r * r - past * past).sqrt();
+        let across = |[x, y0, radius]: [f64; 3], y: f64| {
+            let half = radius * radius - (y - y0) * (y - y0);
+            (half > 0.0).then(|| [x - half.sqrt(), x + half.sqrt()])
+        };
+        let strips = 400_000_u32;
+        let wide = contact / f64::from(strips);
+        (0..strips)
+            .map(|i| {
+                let y = -wide * (f64::from(i) + 0.5);
+                let high = r - (r * r - (contact + y) * (contact + y)).sqrt();
+                let bosses: Vec<([f64; 2], f64)> =
+                    self.bosses.iter().filter_map(|&[x, y0, radius, top, _]| Some((across([x, y0, radius], y)?, top))).collect();
+                let holes = self.holes.iter().filter_map(|&[x, y0, radius, _]| across([x, y0, radius], y));
+                let open: f64 = holes
+                    .map(|[a, b]| {
+                        let covered: f64 = bosses.iter().map(|([c, d], _)| (d.min(b) - c.max(a)).max(0.0)).sum();
+                        b - a - covered
+                    })
+                    .sum();
+                let under: f64 = bosses.iter().map(|([c, d], top)| (d - c) * top.min(high)).sum();
+                wide * (high * (60.0 - open) - under)
+            })
+            .sum()
+    }
+}
+
+/// The holes and the bosses of [`a_round_over_a_hole_partly_under_a_boss_is_whole_over_the_boss`].
+type Covered<'a> = (&'a str, f64, &'a [[f64; 4]], &'a [[f64; 5]]);
+
+/// #41489: a round over a hole that a low boss covers in part is open over what is left of the hole and
+/// whole over the boss, wherever the boss's foot is, whatever the hole's depth and beside a wall higher than
+/// the round too. It was open over the boss (4.376 and 5.736 mm³ too little in the first two), and
+/// a hole less deep than the boss is high was filled (3.6 mm³ too much).
+#[test]
+fn a_round_over_a_hole_partly_under_a_boss_is_whole_over_the_boss() {
+    let hole = [30.0, -3.0, 1.0, 30.0];
+    let sunk = [31.0, -3.0, 1.0, 0.5, 1.0];
+    let on_floor = [31.0, -3.0, 1.0, 0.5, 0.0];
+    let shallow = |deep: f64| [30.0, -3.0, 1.0, deep];
+    let cases: [Covered; 13] = [
+        ("a boss on the floor's plane", 6.0, &[hole], &[on_floor]),
+        ("a high wall", 30.0, &[hole], &[sunk]),
+        ("a high wall, on the floor's plane", 30.0, &[hole], &[on_floor]),
+        ("a boss in the floor", 6.0, &[hole], &[sunk]),
+        ("the hole alone", 30.0, &[hole], &[]),
+        ("the boss alone", 30.0, &[], &[sunk]),
+        ("two bosses", 6.0, &[hole], &[[31.2, -3.0, 1.0, 0.5, 0.0], [28.9, -3.2, 0.9, 0.3, 2.0]]),
+        ("two holes", 30.0, &[hole, [33.0, -2.8, 0.8, 30.0]], &[[31.6, -3.0, 1.0, 0.4, 0.0]]),
+        ("a second hole in the notch", 6.0, &[hole, [30.8, -2.15, 0.15, 30.0]], &[[31.6, -3.0, 1.0, 0.5, 0.0]]),
+        ("0.3 deep", 6.0, &[shallow(0.3)], &[sunk]),
+        ("0.05 deep", 6.0, &[shallow(0.05)], &[sunk]),
+        ("0.0005 deep", 6.0, &[shallow(0.0005)], &[sunk]),
+        ("0.05 deep, a high wall", 30.0, &[shallow(0.05)], &[on_floor]),
+    ];
+    for (what, high, holes, bosses) in cases {
+        let part = CoveredHoles { high, holes, bosses };
+        let mut s = part.part();
+        let before = volume(&mut s);
+        run(&mut s, "solid.fillet", json!({"edges": [[2, 0, 0]], "radius": CoveredHoles::ROUND}));
+        let added = volume(&mut s) - before;
+        assert!((added - part.added()).abs() < 1e-4, "{what}: {added} against {}", part.added());
+    }
+}
+
+/// #41489 with a chamfered mouth: the round is open straight out of the mouth, 1.3 in radius, less the
+/// boss. By the issue's order (the round, then the hole less the boss, then the boss) 79957.140.
+#[test]
+fn a_round_over_a_chamfered_hole_partly_under_a_boss_is_open_to_its_mouth() {
+    let mut s = CoveredHoles { high: 6.0, holes: &[[30.0, -3.0, 1.0, 30.0]], bosses: &[] }.part();
+    let mouth =
+        json!({"base": [30, -3, -0.3], "axis": [0, 0, 1], "radius": 1, "top_radius": 1.3, "height": 0.3, "operation": "cut", "targets": ["B"]});
+    run(&mut s, "solid.cone", mouth);
+    let boss = json!({"base": [31.3, -3, -1], "axis": [0, 0, 1], "radius": 1, "height": 1.5, "operation": "join", "targets": ["B"]});
+    run(&mut s, "solid.cylinder", boss);
+    run(&mut s, "solid.fillet", json!({"edges": [[2, 0, 0]], "radius": 9}));
+    let got = volume(&mut s);
+    assert!((got - 79_957.140).abs() < 1e-3, "{got}");
+}
+
+/// #41489: a hole that leans by 0.3 degrees, a boss over part of it. The opening runs along the hole and
+/// leaves the boss covered, as in the issue's order: 170715.418, where it was 16.301 mm³ too little.
+#[test]
+fn a_round_over_a_leaning_hole_partly_under_a_boss_is_open_along_it() {
+    let mut s = Session::default();
+    run(&mut s, "sketch.create", json!({"plane": {"origin": [0, 0, 0], "x_dir": [0, 1, 0], "y_dir": [0, 0, 1]}, "name": "S"}));
+    let wall = 7.946_991_962_942_505;
+    let outline = [[-60.0, -22.0], [12.0, -22.0], [12.0, wall], [0.0, wall], [0.0, 0.0], [-60.0, 0.0]];
+    run(&mut s, "sketch.line", json!({"points": outline, "closed": true}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"sketch": "S", "distance": 100, "operation": "new", "body_name": "B"}));
+    let hole = json!({
+        "base": [47.538_159_187_726_48, -2.429_654_861_023_742_7, -29.999_588_767_422_804],
+        "axis": [0.004_910_277_227_635_975, -0.001_817_826_942_173_970_6, 0.999_986_292_247_426_7],
+        "radius": 1.028_174_287_751_056_2, "height": 90, "operation": "cut", "targets": ["B"]
+    });
+    run(&mut s, "solid.cylinder", hole);
+    let boss = json!({
+        "base": [46.926_188_378_885_94, -2.273_718_127_157_422, -1], "axis": [0, 0, 1],
+        "radius": 1.144_730_047_167_131_8, "height": 1.646_408_971_135_122_6, "operation": "join", "targets": ["B"]
+    });
+    run(&mut s, "solid.cylinder", boss);
+    run(&mut s, "solid.fillet", json!({"edges": [[3, 0, 0]], "radius": 14.079_749_668_438_7}));
+    let got = volume(&mut s);
+    assert!((got - 170_715.418).abs() < 1e-3, "{got}");
+}
+
+/// #41489 where it can't be told how much of the hole the boss covers, since it narrows from its foot on:
+/// where the round reaches the hole alone, it is open over the hole, as without the boss; where it reaches
+/// the boss, it is refused.
+#[test]
+fn a_round_over_a_hole_beside_a_boss_that_narrows_is_right_or_refused() {
+    for (hole, boss, built) in [([30.0, -8.2, 1.0, 30.0], [30.0, -9.6, 0.0], true), ([30.0, -3.0, 1.0, 30.0], [31.0, -3.0, 0.0], false)] {
+        let part = CoveredHoles { high: 6.0, holes: &[hole], bosses: &[] };
+        let mut s = part.part();
+        let cone = json!({"base": boss, "axis": [0, 0, 1], "radius": 1.0, "top_radius": 0.6, "height": 0.5, "operation": "join", "targets": ["B"]});
+        run(&mut s, "solid.cone", cone);
+        let before = volume(&mut s);
+        let made = s.execute("solid.fillet", &json!({"edges": [[2, 0, 0]], "radius": CoveredHoles::ROUND}));
+        assert_eq!(made.is_ok(), built, "{hole:?}: {made:?}");
+        if built {
+            let added = volume(&mut s) - before;
+            assert!((added - part.added()).abs() < 1e-4, "{added} against {}", part.added());
+        }
+    }
+}
+
+/// A round of 9 beside a wall 30 high, over a hole that a boss partly covers, saved by SolidCraft 0.73.0
+/// (`solidcraft-cli run --save`), open over the boss too. Opened, it is shown as saved, and the rebuild says
+/// it came out differently and keeps the saved one. Undo shows the rebuild.
+#[test]
+fn a_round_0_73_0_left_open_over_a_boss_beside_a_high_wall_says_so_when_opened() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/fillet-open-over-a-boss-high-wall-0.73.0.sc");
+    let mut s = Session { open_stale: Some(Box::new(|_| panic!("nothing view-only is shown"))), ..Session::default() };
+    run(&mut s, "doc.open", json!({"path": path}));
+    assert!((volume(&mut s) - 108_971.161).abs() < 1e-3, "as saved: {}", volume(&mut s));
+    let said = s.settle_recheck(true).join(" ");
+    assert!(said.contains("came out differently"), "{said}");
+    run(&mut s, "edit.undo", json!({}));
+    assert!((volume(&mut s) - 108_976.897).abs() < 1e-3, "{}", volume(&mut s));
+}
