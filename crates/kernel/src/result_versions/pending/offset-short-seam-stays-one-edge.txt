@@ -1,0 +1,1 @@
+offset: a face moved or offset further than ten lengths of a short straight seam beside it meets that seam carried on, so the seam stays one edge (it got a second piece, and Move Face then refused every further move) (#41165)

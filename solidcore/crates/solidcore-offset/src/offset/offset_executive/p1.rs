@@ -317,6 +317,10 @@ pub struct OffsetExecutive {
     /// Not upstream (#36429, #37284): the tori and other revolved arcs that stay which a local
     /// operation carries on round their tubes ([`super::reach::carries_round`]).
     pub(super) carries_round: super::reach::Rounds,
+    /// Not upstream (solidcraft#39008): [`Self::set_turned_over`].
+    pub(super) turned_over: bool,
+    /// Not upstream (solidcraft#39008): [`Self::set_moved_whole`].
+    pub(super) moved_whole: bool,
     /// Not upstream (#38089): whether a local operation's reach reads a face held as a net that is
     /// a torus, or another revolved arc, as that ([`Self::read_tori`]).
     reads_tori: bool,
@@ -626,6 +630,8 @@ impl OffsetExecutive {
             closed_a_recess: false,
             moved_faces: Vec::new(),
             carries_round: super::reach::Rounds::default(),
+            turned_over: false,
+            moved_whole: false,
             reads_tori: false,
             not_followed: BTreeSet::new(),
             kept_edges: BTreeSet::new(),
@@ -1353,6 +1359,7 @@ impl OffsetExecutive {
                 &mut self.edge_bounds,
                 &self.carries_round,
                 self.reads_tori,
+                self.turned_over,
                 &self.not_followed,
             )?;
             for &e in found.iter().flat_map(|r| &r.crossing) {
@@ -1381,6 +1388,20 @@ impl OffsetExecutive {
             self.faceuse_extension_reaches.insert(faceuse, reach);
         }
         Ok(())
+    }
+
+    /// Not upstream (solidcraft#39008): a local operation turns a face by a right angle or more.
+    /// A direction before the move and the same one after it may then be opposite, so which way
+    /// two faces cross, or an edge runs, is not told by comparing them.
+    pub(crate) fn set_turned_over(&mut self) {
+        self.turned_over = true;
+    }
+
+    /// Not upstream (solidcraft#39008): each moved face's surface is its own moved as a whole, so
+    /// that a corner of three faces is where the three surfaces meet after the move too, and is not
+    /// closed by a face of its own (`cap_vertex_gaps`).
+    pub(crate) fn set_moved_whole(&mut self) {
+        self.moved_whole = true;
     }
 
     pub(crate) fn set_thread_reach(

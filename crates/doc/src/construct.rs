@@ -727,6 +727,12 @@ fn named_vertex(st: &ModelState, at: Vec3, names: &[String]) -> Option<Vec3> {
     if names.len() < 2 || names.len() > MAX_VERTEX_EDGES {
         return None;
     }
+    let ends = |b: &ModelBody, edge: usize| {
+        let [v0, v1] = b.body.topology().edge_vertices(edge)?;
+        let p0 = b.body.vertex_point(v0 as usize)?;
+        let p1 = b.body.vertex_point(v1 as usize)?;
+        Some((std::ptr::from_ref(b), edge, [p0, p1]))
+    };
     let found: Vec<(*const ModelBody, usize, [Vec3; 2])> = names
         .iter()
         .map(|n| {
@@ -734,13 +740,12 @@ fn named_vertex(st: &ModelState, at: Vec3, names: &[String]) -> Option<Vec3> {
             // on the body that has it: picked again by a point on it, a corner found the first
             // edge of any body through that corner, such as another body's edge running past
             // it, so a vertex took that edge's end (#8650).
-            bodies(st).find_map(|b| {
-                let hit = crate::name_lookup::locate_edge(b, n, at).ok()?;
-                let [v0, v1] = b.body.topology().edge_vertices(hit.edge)?;
-                let p0 = b.body.vertex_point(v0 as usize)?;
-                let p1 = b.body.vertex_point(v1 as usize)?;
-                Some((std::ptr::from_ref(b), hit.edge, [p0, p1]))
-            })
+            bodies(st)
+                .find_map(|b| ends(b, crate::name_lookup::locate_edge(b, n, at).ok()?.edge))
+                // A piece of a seam that is whole again is that seam: it ends where the piece did, or
+                // where the piece's end has moved to (#41165). Only where no body has the piece: the
+                // halves of a split body share the seam's name, and one can have it in pieces.
+                .or_else(|| bodies(st).find_map(|b| ends(b, crate::name_lookup::seam_whole_again(b, n)?)))
         })
         .collect::<Option<_>>()?;
     // Two names of a vertex name two edges: a name the point decides (where the body grew so the
@@ -750,6 +755,17 @@ fn named_vertex(st: &ModelState, at: Vec3, names: &[String]) -> Option<Vec3> {
     }
     let ends: Vec<[Vec3; 2]> = found.into_iter().map(|(_, _, ends)| ends).collect();
     shared_ends(&ends).into_iter().min_by(|p, q| p.dist(at).total_cmp(&q.dist(at)))
+}
+
+/// Whether the edges named `names` were all pieces of one seam that is whole again on a body of
+/// `st`: the vertex where they met only divided it, and was no corner of the body. (The rims of an
+/// open sheet are named by its one face too, and their corners are corners.)
+fn divided_a_seam(st: &ModelState, names: &[String]) -> bool {
+    let mut seams = names.iter().map(|n| crate::name_lookup::seam_of_piece(n));
+    let Some(Some(first)) = seams.next() else { return false };
+    names.len() > 1
+        && seams.all(|seam| seam == Some(first))
+        && bodies(st).any(|b| names.iter().all(|n| crate::name_lookup::seam_whole_again(b, n).is_some()))
 }
 
 /// How near two points of a body are the same point: a millionth of their distance from the
@@ -890,18 +906,22 @@ pub(crate) fn point(ctx: &Ctx, g: &GeoRef) -> Result<Vec3> {
             if let Some(v) = edges.as_deref().and_then(|names| named_vertex(ctx.st, *at, names)) {
                 return Ok(v);
             }
+            // Where a seam is whole again, the vertex between its pieces is gone, and the nearest
+            // corner is the seam's end (#41165): only one that stands where the vertex was picked is
+            // taken, as the same place.
+            let gone = edges.as_deref().filter(|names| divided_a_seam(ctx.st, names)).and_then(<[String]>::first);
             let mut best: Option<(f64, Vec3)> = None;
             for b in bodies(ctx.st) {
                 let tol = (b.body.size() * 1e-3).max(1e-3);
                 let Ok(ends) = b.body.edge_ends(tol) else { continue };
                 for v in ends.into_iter().flatten() {
                     let d = v.dist(*at);
-                    if best.is_none_or(|(bd, _)| d < bd) {
+                    if (gone.is_none() || d <= point_tolerance(*at)) && best.is_none_or(|(bd, _)| d < bd) {
                         best = Some((d, v));
                     }
                 }
             }
-            best.map(|(_, v)| v).ok_or_else(|| bad("there is no vertex"))
+            best.map(|(_, v)| v).ok_or_else(|| gone.map_or_else(|| bad("there is no vertex"), DocError::reselect))
         }
         GeoRef::ConstructPoint { feature } => match construct(ctx, *feature)? {
             ConstructGeom::Point(p) => Ok(*p),
