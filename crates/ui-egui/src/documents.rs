@@ -499,6 +499,11 @@ fn answer_row(app: &mut SolveApp, i: usize, save: bool) {
 
 /// Remove an answered tab and adjust every remaining target after the tab strip shifts.
 fn close_group_row(app: &mut SolveApp, i: usize) {
+    // Before the rows shift: the tab stays if its promised copy cannot be written.
+    let uid = open_sessions(app).get(i).map(|s| s.uid);
+    if uid.is_some_and(|uid| !crate::recovery_ui::settle_kept_copy(app, uid)) {
+        return;
+    }
     let Some(mut group) = app.docs.group.take() else { return };
     let mut batch = app.docs.batch.clone();
     let mut quitting = app.docs.quitting.clone();
@@ -797,6 +802,8 @@ fn swap_in_shown(app: &mut SolveApp, mut slot: DocSlot, presenting: bool) -> Doc
         // A joint drag's shown frame stands for this design: it must not stay with the
         // session, and no drag goes on into the design that comes in.
         crate::joint_drag::leave(app);
+        crate::joint_handles::leave(app);
+        crate::occurrence_drag::end(app);
         crate::occurrence_rotate::stop(app);
         crate::control_joint_drive::discard(app);
     }
@@ -2929,6 +2936,7 @@ fn take_in_active(app: &mut SolveApp, mut session: Session, fresh: bool) -> bool
     crate::browser::discard_reveals(app);
     crate::semantic_content::leave_document(app);
     crate::dialogs::cancel(app);
+    crate::command_sketch::forget(app);
     app.tool = None;
     app.bom = None;
     crate::design_properties::close_object(app);
@@ -3588,6 +3596,10 @@ fn close_with_next(app: &mut SolveApp, i: usize, force: bool, discard: bool, nex
                 && app.agent_chat.target_tab().is_none()
                 && (app.agent_chat.state() == crate::agent_chat::State::Busy || app.agent_chat.has_active_turn())));
     let closing_uid = if i == app.docs.active { Some(app.session.uid) } else { app.docs.slots[i].as_ref().map(|slot| slot.session.uid) };
+    // Last, before anything is let go: a design no dialog could save keeps its latest state.
+    if closing_uid.is_some_and(|uid| !crate::recovery_ui::settle_kept_copy(app, uid)) {
+        return;
+    }
     remember_views(app, i);
     if let Some(uid) = closing_uid {
         crate::render_workspace::prepare::document_closing(app, uid);
@@ -3618,6 +3630,7 @@ fn close_with_next(app: &mut SolveApp, i: usize, force: bool, discard: bool, nex
         crate::sketch_text_move::cancel_drag(app);
         let rev = app.session.revision;
         crate::dialogs::cancel(app);
+        crate::command_sketch::forget(app);
         app.tool = None;
         app.bom = None;
         let mut old = app.session.replace_design_keeping_old(Session::default());
@@ -3943,7 +3956,17 @@ fn quit_step(app: &mut SolveApp) {
             app.docs.closing = Some(i);
         }
         None => {
-            // Don't Save means discard: no recovery copy is kept for the next launch either.
+            // Don't Save means discard: no recovery copy is kept for the next launch either,
+            // except the one promised when no dialog could save, which first takes the design
+            // as it is now. If that cannot be written, nothing is discarded and the app stays.
+            for &i in &skip {
+                switch(app, i);
+                let uid = app.session.uid;
+                if !crate::recovery_ui::settle_kept_copy(app, uid) {
+                    app.docs.quitting = None;
+                    return;
+                }
+            }
             for i in skip {
                 switch(app, i);
                 app.session.discard_unsaved();

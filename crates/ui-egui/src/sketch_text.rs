@@ -404,7 +404,7 @@ pub(crate) fn open(app: &mut SolveApp, entity: &str) {
 /// Edit Text on it, its text selected so that typing replaces it. Cancel takes it away again;
 /// OK keeps it as one undo step.
 pub(crate) fn place(app: &mut SolveApp, at: cad_values::Vec2, height: f64) {
-    let Some(checkpoint) = app.session.execute("edit.checkpoint", &json!({})).ok().and_then(|r| r["checkpoint"].as_u64()) else { return };
+    let Some(checkpoint) = crate::tool_checkpoint::take(&mut app.session) else { return };
     let placed = app.run("sketch.text", json!({"text": PLACEHOLDER, "at": [at.x, at.y], "height": height}));
     let curve = placed.as_ref().ok().and_then(|v| v["curves"].get(0)?.as_str().map(str::to_owned));
     match curve.and_then(|curve| kind_for(app, &curve)) {
@@ -446,14 +446,10 @@ pub(crate) fn preview(app: &mut SolveApp, k: &mut Tx) -> Option<Result<(), Strin
     }
     k.tried = Some(params.clone());
     if k.start.is_none() {
-        let checkpoint = match app.session.execute("edit.checkpoint", &json!({})) {
-            Ok(result) => match result.get("checkpoint").and_then(Value::as_u64) {
-                Some(checkpoint) => checkpoint,
-                None => return Some(Err("the text preview could not create a checkpoint".into())),
-            },
-            Err(error) => return Some(Err(error.to_string())),
-        };
-        k.start = Some(checkpoint);
+        k.start = crate::tool_checkpoint::take(&mut app.session);
+        if k.start.is_none() {
+            return Some(Err("the text preview could not create a checkpoint".into()));
+        }
     }
     let mut live = params;
     live["live"] = json!(true);
@@ -641,6 +637,7 @@ pub(crate) fn rows(host: &mut impl ToolBody, k: &mut Tx, doc: &Document, inputs:
                 options: fonts,
                 custom: custom.as_deref(),
                 pending: families.is_none().then(|| tr!("sketch_text.loading_fonts")),
+                font_preview: Some(solidcraft_ui_intent::form::FontPreview::Sketch),
                 chosen: &mut chosen_font,
             },
         ),
@@ -744,30 +741,59 @@ pub(crate) fn rows(host: &mut impl ToolBody, k: &mut Tx, doc: &Document, inputs:
     enter
 }
 
-/// The installed font families, listed once in the background (none on the web).
-pub(crate) fn families(ctx: &egui::Context) -> Option<Arc<Vec<String>>> {
-    static FAMILIES: OnceLock<Arc<Vec<String>>> = OnceLock::new();
+/// Installed font families and each family's preferred upright regular face on disk.
+struct InstalledFontIndex {
+    names: Arc<Vec<String>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    faces: std::collections::HashMap<String, (std::path::PathBuf, u32)>,
+}
+
+static INSTALLED_FONT_INDEX: OnceLock<InstalledFontIndex> = OnceLock::new();
+
+fn start_family_scan(ctx: &egui::Context) {
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if let Some(list) = FAMILIES.get() {
-        return Some(list.clone());
+    if INSTALLED_FONT_INDEX.get().is_some() {
+        return;
     }
     if !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let ctx = ctx.clone();
             let spawned = std::thread::Builder::new().name("font list".into()).spawn(move || {
-                let _ = FAMILIES.set(Arc::new(solidcraft_engine::sketch::installed_families()));
+                let entries = solidcraft_engine::sketch::installed_family_faces();
+                let mut names = Vec::with_capacity(entries.len());
+                let mut faces = std::collections::HashMap::with_capacity(entries.len());
+                for entry in entries {
+                    faces.insert(entry.name.clone(), (entry.path, entry.index));
+                    names.push(entry.name);
+                }
+                let _ = INSTALLED_FONT_INDEX.set(InstalledFontIndex { names: Arc::new(names), faces });
                 ctx.request_repaint();
             });
             if spawned.is_err() {
-                let _ = FAMILIES.set(Arc::new(Vec::new()));
+                let _ = INSTALLED_FONT_INDEX.set(InstalledFontIndex { names: Arc::new(Vec::new()), faces: std::collections::HashMap::new() });
             }
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = FAMILIES.set(Arc::new(Vec::new()));
+        let _ = INSTALLED_FONT_INDEX.set(InstalledFontIndex { names: Arc::new(Vec::new()) });
     }
+}
+
+/// The installed font families, listed once in the background (none on the web).
+pub(crate) fn families(ctx: &egui::Context) -> Option<Arc<Vec<String>>> {
+    if let Some(index) = INSTALLED_FONT_INDEX.get() {
+        return Some(index.names.clone());
+    }
+    start_family_scan(ctx);
     ctx.request_repaint_after(std::time::Duration::from_millis(100));
-    FAMILIES.get().cloned()
+    INSTALLED_FONT_INDEX.get().map(|index| index.names.clone())
+}
+
+/// O(1) lookup of an installed family's preferred upright regular `(path, face_index)` captured
+/// during [`families`]'s single background scan.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn family_face(name: &str) -> Option<(std::path::PathBuf, u32)> {
+    INSTALLED_FONT_INDEX.get()?.faces.get(name).cloned()
 }
 
 /// Does the font search name a font file rather than filter the list?
@@ -882,6 +908,45 @@ mod tests {
         match app.dialog.as_mut().map(|d| &mut d.kind) {
             Some(Kind::Text(k)) => k.color = color,
             _ => panic!("Edit Text is not open"),
+        }
+    }
+
+    /// #40380: Edit Text and the Text tool take no place of the 16 kept checkpoints and leave none,
+    /// on OK, on Cancel and when another design replaces the one in the tab.
+    #[test]
+    fn edit_text_pushes_out_no_checkpoint() {
+        for placed in [false, true] {
+            for ending in ["ok", "cancel", "replaced"] {
+                let (mut h, _, _) = setup();
+                let kept = crate::tool_checkpoint::sixteen(&mut h.app);
+                if placed {
+                    place(&mut h.app, cad_values::Vec2::new(30.0, 0.0), 10.0);
+                } else {
+                    h.app.start("sketch.edit_text");
+                    h.frames(3);
+                    match h.app.dialog.as_mut().map(|d| &mut d.kind) {
+                        Some(Kind::Text(k)) => k.text = "III".into(),
+                        _ => panic!("Edit Text is not open"),
+                    }
+                }
+                h.frames(3);
+                assert!(tx(&h.app).start.is_some(), "it has a checkpoint of its own");
+                match ending {
+                    "ok" => {
+                        h.step(&json!({"widget": "OK"})).unwrap();
+                        h.frames(3);
+                    }
+                    "cancel" => {
+                        crate::dialogs::cancel(&mut h.app);
+                        h.app.dialog = None;
+                    }
+                    _ => {
+                        h.app.run("file.new", json!({})).unwrap();
+                    }
+                }
+                assert!(h.app.dialog.is_none(), "{ending}");
+                crate::tool_checkpoint::assert_only(&mut h.app, &kept, &format!("placed {placed}, {ending}"));
+            }
         }
     }
 
