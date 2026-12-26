@@ -39107,7 +39107,10 @@ fn chamfer_with(
                 }
                 let why = if kernel::names_largest_fit(&why) { kernel::without_fit_note(&why).to_string() } else { why };
                 if !refusal_names_fit() {
-                    kernel::not_recordable();
+                    // (a refusal nobody reads is thrown away: what follows it is recorded as ever)
+                    if EVAL_VALIDATION.get() == kernel::Validation::Off {
+                        kernel::not_recordable();
+                    }
                     return Err(kernel::KernelError::TooLarge(why).into());
                 }
                 let why = match chamfer_fit_search(|| kernel::chamfer_sides_max_why(b, edges, d, s, first)) {
