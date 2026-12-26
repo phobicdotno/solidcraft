@@ -1100,7 +1100,8 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
         // the axis tells a small lean however shallow the hole is, up to the angle `still` lets by
         // over half the depth
         // (the walls of what stands beside the hole are not the hole's)
-        let leans = hole_axis(k, b, piece, falls)?.filter(|a| {
+        let axis = hole_axis(k, b, piece, falls)?;
+        let leans = axis.filter(|a| {
             let aside = a.cross(up).length();
             aside > SQUARE && aside <= 2.0 * BORE_ASIDE
         });
@@ -1112,8 +1113,9 @@ pub fn raised(k: &Kernel, b: &mut Brep, c: &CarriedFace, picked: EdgeId) -> Resu
             out.open_aside.push(aside);
             continue;
         }
-        if leans.is_some() && beside.is_covered() {
-            // (the opening straight out of the face is not the hole's)
+        if beside.is_covered() && (leans.is_some() || axis.is_none()) {
+            // (the opening straight out of the face is not the hole's, or may not be: of a slot, what is
+            // left beside a boss can be two parallel sides, which do not tell a small lean along them)
             out.unopened = true;
             continue;
         }
