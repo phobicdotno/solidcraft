@@ -2524,6 +2524,10 @@ fn offset_face_names_no_radius_a_move_can_pass() {
     run(&mut step, "solid.box", json!({"corner": [0, 0, 0], "length": 30, "width": 20, "height": 10, "operation": "new", "body_name": "Body1"}));
     run(&mut step, "solid.box", json!({"corner": [10, 0, 10], "length": 20, "width": 20, "height": 10, "operation": "join"}));
     run(&mut step, "solid.fillet", json!({"edges": [[10, 10, 10]], "radius": 2}));
+    // the boxes are one body, and the round is in the step's corner
+    let m = run(&mut step, "inspect.measure", json!({}));
+    let (v, want) = (m["total"]["volume_mm3"].as_f64().unwrap(), 10_000.0 + 80.0 * (1.0 - std::f64::consts::FRAC_PI_4));
+    assert!(m["body_count"] == 1 && m["bodies"][0]["faces"] == 9 && (v - want).abs() < 1e-6 * want, "{m}, not {want}");
     let mut ring = Session::default();
     run(&mut ring, "solid.torus", json!({"center": [0, 0, 0], "major": 10, "minor": 3, "operation": "new", "body_name": "Body1"}));
     let r = 2.0 * std::f64::consts::FRAC_1_SQRT_2;
