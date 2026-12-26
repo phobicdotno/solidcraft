@@ -14578,6 +14578,41 @@ fn fingerprint_before_salts(doc: &Document, id: u64, model: &Model) -> u64 {
     )
 }
 
+/// Adding a second sheet used to clear the first sheet's flat-pattern refusal after a join.
+/// Only a model with that change needs to replay the second base under a new key.
+#[test]
+fn a_second_sheet_replays_an_old_result_only_after_an_unsupported_change() {
+    for joined in [false, true] {
+        let mut doc = Document::new("two sheets");
+        flat_sheet(&mut doc, Vec2::new(0.0, 0.0), 100.0, 60.0);
+        if joined {
+            join_rects(&mut doc, &[(10.0, 10.0, 10.0, 10.0)], 8.0);
+        }
+        flat_sheet(&mut doc, Vec2::new(150.0, 0.0), 100.0, 60.0);
+        let model = built(&doc);
+        let last = doc.features.len() - 1;
+        let old = fingerprint_before_salts(&doc, doc.features[last].id, &model);
+        assert_eq!(model.results[last].fingerprint != old, joined);
+        let mut saved = model.saved(&doc).unwrap();
+        assert_eq!(Model::adopt(&doc, &saved).unwrap().last_recomputed, 0);
+        assert_eq!(Model::adopt_from_another_build(&doc, &saved).unwrap().last_recomputed, 0);
+        saved.records["features"][last]["fingerprint"] = serde_json::json!(format!("{old:016x}"));
+        assert_eq!(Model::adopt(&doc, &saved).is_err(), joined);
+        assert_eq!(Model::adopt_from_another_build(&doc, &saved).is_err(), joined);
+        assert_eq!(Model::adopt_final_only(&doc, &saved).is_err(), joined);
+        let linked = Model::adopt_for_link_recovery(&doc, &saved).unwrap();
+        assert!(linked.is_shown_only());
+        assert!(linked.saved(&doc).is_none());
+        assert_eq!(linked.state().bodies.len(), 2);
+
+        // With the preceding sketch missing, adoption checks the old key during evaluation.
+        saved.records["features"][last - 1].as_object_mut().unwrap().remove("state");
+        let reopened = Model::adopt(&doc, &saved).unwrap();
+        assert_eq!(reopened.last_recomputed, if joined { 2 } else { 1 });
+        assert_eq!(reopened.state().surface_sheets.first().unwrap().altered_by.is_some(), joined);
+    }
+}
+
 /// An edge flange `height` high, inside, on the free edge of a sheet at `p`.
 fn edge_flange(p: Vec3, height: &str) -> FeatureKind {
     let mut kind = sheet_flange(p);
@@ -18977,6 +19012,48 @@ fn copies_of_a_round_on_one_shared_face_blended_together_give_the_one_by_one_bod
             "copy {k}'s round (of {round}) at {at:?}, not at its rim: {names:?}"
         );
     }
+}
+
+/// Copies of a chamfer that meet cannot be chamfered together. The pattern then chamfers them one
+/// by one, without first searching for the largest size that would have fitted together: that
+/// search built up to 22 more chamfers of every copy for a refusal nobody reads. A ring of radius
+/// 12, 8 round pockets of radius 2 on a circle of radius 7: neighbours are 14 sin(22.5°) = 5.358
+/// apart, more than their diameter 4 and less than 6, where 1 mm chamfers of both would only
+/// touch. The body is the one the copy-by-copy chamfers of an older pattern give.
+#[test]
+fn copies_of_a_chamfer_that_meet_are_chamfered_one_by_one_without_a_search_for_a_size_that_fits() {
+    let json = |v: serde_json::Value| -> FeatureKind { serde_json::from_value(v).unwrap() };
+    let made = |together: bool| {
+        let mut doc = Document::new("ring of pockets");
+        doc.add_feature(json(serde_json::json!({"type": "cylinder", "base": [0, 0, 0], "axis": [0, 0, 1], "radius": "12", "height": "6"})), None)
+            .unwrap();
+        let pocket = serde_json::json!({"type": "hole", "position": [7, 0, 6], "direction": [0, 0, -1], "diameter": "4", "depth": "4"});
+        let pocket = doc.add_feature(json(pocket), Some("Pocket")).unwrap();
+        let mouth = serde_json::json!({"type": "chamfer", "edges": [[5, 0, 6]], "distance": "1"});
+        let mouth = doc.add_feature(json(mouth), Some("Mouth")).unwrap();
+        let ring = serde_json::json!({
+            "type": "pattern", "features": [pocket, mouth],
+            "pattern": {"type": "circular", "origin": [0, 0, 0], "axis": [0, 0, 1], "count": "8", "angle": "360 deg"},
+            "blend_copies_together": together,
+        });
+        doc.add_feature(json(ring), Some("Pockets")).unwrap();
+        super::FILLET_COPIES_BLENDED_TOGETHER.with(|c| c.set(0));
+        super::FILLET_FIRST_COPIES_REDONE.with(|c| c.set(0));
+        super::CHAMFER_FIT_SEARCHES.with(|c| c.set(0));
+        let mut m = Model::new();
+        m.evaluate(&doc);
+        assert!(m.results.iter().all(|r| r.error.is_none()), "together {together}: {:?}", m.results);
+        let b = &m.state().bodies[0];
+        let tried = (super::FILLET_COPIES_BLENDED_TOGETHER.with(Cell::get), super::FILLET_FIRST_COPIES_REDONE.with(Cell::get));
+        (b.body.face_count(), kernel::measure(&b.body).unwrap().volume, tried, super::CHAMFER_FIT_SEARCHES.with(Cell::get))
+    };
+    let (faces_one, volume_one, tried_one, _) = made(false);
+    let (faces, volume, tried, searches) = made(true);
+    assert_eq!(tried_one, (0, 0), "an older pattern goes one by one from the start");
+    assert_eq!(tried, (0, 1), "the copies were tried together, which failed, then made one by one");
+    assert_eq!(searches, 0, "the failed try looks for no size that fits");
+    assert_eq!(faces, faces_one);
+    assert!((volume - volume_one).abs() <= 1e-9 * volume_one, "{volume} mm³ together, {volume_one} mm³ one by one");
 }
 
 /// #27889: copies whose joint call would pass the kernel more picks than one blend call takes
