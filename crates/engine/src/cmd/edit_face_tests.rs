@@ -829,15 +829,24 @@ fn a_box_wall_corner_moved_square_to_the_wall_adds_its_bilinear_bulge() {
 
 /// A prism 40 high on the triangle (0, 0), (60, 0), (0, 60), as body `P`.
 fn triangular_prism(s: &mut Session) {
+    prism_on(s, json!([[0, 0], [60, 0], [0, 60]]));
+}
+
+/// A prism 40 high on the closed outline `points`, as body `P`.
+fn prism_on(s: &mut Session, points: Value) {
     run(s, "sketch.create", json!({"plane": "XY", "name": "S"}));
-    run(s, "sketch.line", json!({"points": [[0, 0], [60, 0], [0, 60]], "closed": true}));
+    run(s, "sketch.line", json!({"points": points, "closed": true}));
     run(s, "sketch.finish", json!({}));
     run(s, "solid.extrude", json!({"sketch": "S", "distance": 40, "body_name": "P"}));
 }
 
 /// The moves of the net points at `corner` (every one of them) of `P`'s face at `on` by `by` up.
 fn corner_raised(s: &mut Session, on: [f64; 3], corner: [f64; 3], by: f64) -> Vec<Value> {
-    edit_points(s, "P", on).into_iter().filter(|(_, p)| near(*p, corner)).map(|(at, _)| json!({"at": at, "by": [0, 0, by]})).collect()
+    edit_points(s, "P", on)
+        .into_iter()
+        .filter(|(_, p)| p.iter().zip(corner).all(|(x, y)| (x - y).abs() <= 1e-7))
+        .map(|(at, _)| json!({"at": at, "by": [0, 0, by]}))
+        .collect()
 }
 
 /// The length of the edge of `P` that stands on the origin.
@@ -869,6 +878,30 @@ fn each_corner_of_a_flat_triangle_and_the_whole_of_it_can_be_moved() {
                 let added = 600.0 * picked.len() as f64 * if z > 0.0 { by } else { -by };
                 let v = volume(&s, "P");
                 assert!((v - 72000.0 - added).abs() <= 1e-6 * 72000.0, "{picked:?} by {by}: {v}");
+            }
+        }
+    }
+}
+
+/// The same on (0, 0), (60, 0), (0, 47.7): there the two net points on one corner lie a few 1e-9
+/// apart, and the edit was still refused. A corner adds a third of the area, 477, the whole end 1431.
+#[test]
+fn a_flat_triangle_s_corner_moves_where_its_two_net_points_are_a_hair_apart() {
+    for z in [0.0, 40.0] {
+        let on = [20.0, 15.0, z];
+        let corners = [[0.0, 0.0, z], [60.0, 0.0, z], [0.0, 47.7, z]];
+        for by in [1.0, -1.0] {
+            for picked in [&corners[..1], &corners[1..2], &corners[2..], &corners[..]] {
+                let mut s = Session::default();
+                prism_on(&mut s, json!([[0, 0], [60, 0], [0, 47.7]]));
+                let mut moves = Vec::new();
+                for c in picked {
+                    moves.extend(corner_raised(&mut s, on, *c, by));
+                }
+                run(&mut s, "surface.edit_face", json!({"body": "P", "face": on, "moves": moves, "freeform": true}));
+                let added = 477.0 * picked.len() as f64 * if z > 0.0 { by } else { -by };
+                let v = volume(&s, "P");
+                assert!((v - 57240.0 - added).abs() <= 1e-6 * 57240.0, "{picked:?} by {by}: {v}");
             }
         }
     }

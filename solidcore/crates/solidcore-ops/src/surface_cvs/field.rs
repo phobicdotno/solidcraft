@@ -14,14 +14,18 @@
 //! their combined knots; a side that moves is then taken as the new surface's edge only where no
 //! other face uses it, since the points of a neighbour's row are named by the net.
 
+use cad_geom::loop_flatten::within;
 use solidcore::nurbs::b_spline_surface::BSplineSurface;
 use solidcore::nurbs::crv_basic::Boundary;
+use solidcore::nurbs::math::CPoint;
 use solidcore::nurbs::offset_field::{moved_sides, Locks, OffsetField};
+use solidcore::nurbs::srf_basic::Surface as NurbSurface;
+use solidcore::Vec3;
 use solidcore_record::brep::Brep;
 
 use super::{
     control_net, edge_sides, face_sheet, falloff_weight, first_side, follow_and_splice,
-    kernel_surface, sheet_sided_loop, splice, untrimmed, Edit, Falloff,
+    kernel_surface, net_of, sheet_sided_loop, splice, untrimmed, Edit, Falloff, Net,
 };
 use crate::error::status;
 use crate::session::run;
@@ -203,13 +207,16 @@ pub fn field_face(body: &Brep, face: usize, field: &OffsetField) -> Result<Brep>
     let first = first_side(&sheet)?;
     let ((u, v), points) = untrimmed(&sheet)?;
     let original = kernel_surface(u, v, points)?;
-    let displaced = field.apply(&original).map_err(status)?;
-    let made = record(run("surface_cvs::field_face", |k| {
-        sheet_starting(k, BSplineSurface::from_gw_nurb(&displaced), first)
-    }))?;
+    let mut displaced = field.apply(&original).map_err(status)?;
     // The sides the field moved, read off the displaced face against the face, and the
     // boundary points of the displaced net on them.
     let sides = moved_sides(&original, &displaced).map_err(status)?;
+    if sides.contains(&true) {
+        displaced = tied_at_one_place(&original, displaced, sheet.tolerance)?;
+    }
+    let made = record(run("surface_cvs::field_face", |k| {
+        sheet_starting(k, BSplineSurface::from_gw_nurb(&displaced), first)
+    }))?;
     let [moves_u_min, moves_u_max, moves_v_min, moves_v_max] = sides;
     let mut picked = Vec::new();
     if moves_u_min || moves_u_max || moves_v_min || moves_v_max {
@@ -232,6 +239,50 @@ pub fn field_face(body: &Brep, face: usize, field: &OffsetField) -> Result<Brep>
         }
     }
     follow_and_splice(body, face, &sheet, made, &picked)
+}
+
+/// `displaced` with the points that are one point of `original`'s net ([`Net::ties`]) at one
+/// place, their first one's, wherever the field moved them together, as [`super::move_cvs`] puts
+/// them. The field moves each by itself, so two points on a flat triangle's corner a few 1e-9
+/// apart stay as far apart, and the edge that follows the one misses the other. Points the field
+/// drew apart, or left where they were (within `tol`, the record's), stay as they are, and so
+/// does a net that is no longer `original`'s.
+///
+/// # Errors
+/// As [`net_of`].
+fn tied_at_one_place(
+    original: &NurbSurface,
+    mut displaced: NurbSurface,
+    tol: f64,
+) -> Result<NurbSurface> {
+    let (before, after) = (net_of(original, tol)?, net_of(&displaced, tol)?);
+    if (after.rows, after.cols) != (before.rows, before.cols) {
+        return Ok(displaced);
+    }
+    let place = |net: &Net, (i, j): (usize, usize)| {
+        let n = i.checked_mul(net.cols).and_then(|r| r.checked_add(j));
+        n.and_then(|n| net.points.get(n))
+            .copied()
+            .ok_or(Error::Argument)
+    };
+    for group in &after.ties {
+        let were_one = before
+            .ties
+            .iter()
+            .any(|g| group.iter().all(|p| g.contains(p)));
+        let Some((&first, rest)) = group.split_first().filter(|_| were_one) else {
+            continue;
+        };
+        let to = place(&after, first)?;
+        if within(place(&before, first)?.into(), to.into(), tol) {
+            continue;
+        }
+        for &(i, j) in rest {
+            let c = displaced.cpt_mut(i, j).map_err(|_| Error::Argument)?;
+            *c = CPoint::weighted(Vec3::new(to[0], to[1], to[2]), c.w);
+        }
+    }
+    Ok(displaced)
 }
 
 /// [`field_face`]'s record where the displaced face's net (`dims`) is not the face's and the sides
