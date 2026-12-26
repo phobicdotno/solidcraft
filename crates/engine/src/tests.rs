@@ -2897,6 +2897,7 @@ mod shell_lost_top_saved;
 mod shell_post_with_a_side_boss;
 mod shell_round_past_corner_saved;
 mod shell_thin_rounds_saved;
+mod shell_touching_solids_saved;
 mod shell_uncut_saved;
 mod shelled_ball_saved;
 mod shelled_disc_two_pockets_saved;
