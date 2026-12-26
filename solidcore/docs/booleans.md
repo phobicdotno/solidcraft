@@ -528,9 +528,9 @@ surface meets the other face. At an edge with a loose tolerance τ the two faces
 along it, φ the angle between the edge and the face it crosses, whatever the angle at which the
 curves meet the edge (an imported edge of tolerance 4.0e-3 crossed at 1.3° to 1.8°: the ends 0.057
 apart). Both are the one crossing of that edge with that face. A proto vertex's ball cannot take
-both in: the capture distance stays below half the smallest distance between two vertices of either
-operand, so that no ball reaches two vertices the body keeps distinct (`intersect_insert_relate`,
-`topology_intersector/p2.rs`), and the two points lie farther apart than such vertices do. So the
+both in: near two vertices of one operand the capture distance stays below half the distance between
+them, so that no ball reaches two vertices the body keeps distinct (`intersect_insert_relate`,
+`topology_intersector/p2.rs`; `CloseVertices`, `proto_topology/p1/proto.rs`), and the two points lie farther apart than such vertices do. So the
 lookup of `find_or_create_proto_vertex_pcs` (`find_proto_vertex_holding`, `proto_topology/p3.rs`)
 holds a point in a proto vertex by its ball or by its crossing: the proto vertex has a definition on
 the same edge and the same face, and the edge between that definition's parameter and the point's
@@ -788,8 +788,12 @@ tolerance is on it. A cylinder's seam vertex 1e-5 off a bar's edge, made one wit
 edge (placed midway), is 1e-5 from where the seam crosses the bar's face beside the edge, and
 1.12e-5 from the midway point: the crossing is on the seam vertex, so it is the same proto vertex
 (`solidcore-ops` `boolean.rs`,
-`a_cut_whose_seam_edge_ends_within_tolerance_across_the_seam_is_valid`). The capture distance (0.01, or half the nearest vertex pair of either operand) only says
-where to look. Upstream merges everything within it, and points 1.4e-4 to 1.7e-4 apart (a box edge
+`a_cut_whose_seam_edge_ends_within_tolerance_across_the_seam_is_valid`). The capture distance (0.01, or near two vertices of one operand half the distance between them) only says
+where to look. It is bounded near such vertices only: one bound for the whole boolean let a short edge at
+one end of a part decide at the other (solidcraft#41309: a blind hole that ends tangent to a bore, 0.003
+before the bore's wall ends, leaves an edge that long; the same hole at the part's other end was refused,
+because the two places there were no longer looked at as one). With tolerances so coarse that upstream's
+distance is wider than 0.01, the one bound still holds wherever it is over 0.01. Upstream merges everything within it, and points 1.4e-4 to 1.7e-4 apart (a box edge
 crossing a 0.3 mm sphere twice, each crossing fixed to 5e-6) became one vertex: the arc between them
 a loop, the boolean the sphere alone or "no radial sector of the edge takes the new edge use".
 

@@ -162,6 +162,7 @@ use crate::surface::surface::p2::TsectCurveType;
 use crate::surface::surface::p4::NoObject;
 use crate::surface::surface::p5::DropPointOptions;
 use crate::topology::brep::validation::spatial::SpatialIndex;
+use crate::topology::proto_topology::p1::proto::CloseVertices;
 use crate::topology::proto_topology::p3::Mates;
 use crate::topology::proto_topology::{
     ProtoBrep, ProtoEdge, ProtoEdgeId, ProtoTopologyManager, ProtoVertex, ProtoVertexId,
@@ -1454,7 +1455,7 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         crate::profile::profile_scope!(k, "boolean::intersect_insert_relate");
         self.dropped_definition = None;
         // Capture Distance (see upstream's [B669] note)
-        let mut capture_distance = 0.01;
+        let mut capture_distance = CAPTURE_DISTANCE;
 
         // Make sure it's not smaller than our tolerance value.
         let topo_int_tol = self.this_approx_tol_3d();
@@ -1489,13 +1490,26 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
         // points are one. Upstream's capture distance is unbounded: with a STEP file's
         // tolerances (0.01 everywhere) it is 10 mm, every vertex of a 30 mm rim was captured
         // into one proto vertex, and the rim minus its own copy failed in the merge.
-        let mut nearest = f64::INFINITY;
-        for b in [brep.brep_arena(this)?, brep.brep_arena(other)?] {
-            nearest = nearest.min(nearest_vertex_pair_distance(b)?);
-        }
+        let points = [
+            vertex_points(brep.brep_arena(this)?)?,
+            vertex_points(brep.brep_arena(other)?)?,
+        ];
+        let [nearest, other_nearest] = points.each_ref().map(|p| nearest_pair_distance(p));
+        let nearest = nearest.min(other_nearest);
         if nearest.is_finite() {
             capture_distance = capture_distance.min(max2(0.5 * nearest, topo_int_tol));
         }
+        // Two close vertices bound it only near them (solidcraft#41309): a blind hole that ended
+        // tangent to a bore left an edge 0.003 long, and the same hole at the part's other end
+        // was refused, its rim's tangent point and the bore's end 0.003 beside it no longer one
+        // point. Elsewhere it is upstream's 0.01, never more: with coarser tolerances the one
+        // distance stays.
+        let wider = if capture_distance < CAPTURE_DISTANCE {
+            let [this_points, other_points] = &points;
+            CloseVertices::of([this_points, other_points], CAPTURE_DISTANCE)
+        } else {
+            None
+        };
 
         let mut mgr = ProtoTopologyManager::new(
             k,
@@ -1506,6 +1520,7 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
             capture_distance,
             0.0,
         )?;
+        mgr.set_wider_capture(wider);
         mgr.set_coincident_edges(
             coincident_edges
                 .into_iter()
@@ -4823,19 +4838,27 @@ fn pair_apart_off_planes(
     false
 }
 
-/// The smallest distance between two distinct vertices of `b` (by their points);
-/// infinite with fewer than two vertices. The points are swept along x, so a pair is
-/// compared only while its x gap is below the best distance found so far.
+/// Upstream's capture distance: how far from a proto vertex another point is looked for.
+const CAPTURE_DISTANCE: f64 = 0.01;
+
+/// The points of the vertices of `b`, in the order of their x.
 ///
 /// # Errors
 ///
 /// Those of the vertex list and the vertex records.
-fn nearest_vertex_pair_distance(b: &crate::topology::Brep) -> Result<f64> {
+fn vertex_points(b: &crate::topology::Brep) -> Result<Vec<Point3>> {
     let mut points = Vec::new();
     for v in crate::topology::brep::p1::vertices(b, None)? {
         points.push(crate::topology::vertex::point(b, v)?);
     }
     points.sort_by(|p, q| p.x.total_cmp(&q.x));
+    Ok(points)
+}
+
+/// The smallest distance between two of `points`, sorted by x; infinite with fewer than two.
+/// They are swept along x, so a pair is compared only while its x gap is below the best
+/// distance found so far.
+fn nearest_pair_distance(points: &[Point3]) -> f64 {
     let mut nearest = f64::INFINITY;
     for (i, p) in points.iter().enumerate() {
         for q in points.iter().skip(i + 1) {
@@ -4845,7 +4868,7 @@ fn nearest_vertex_pair_distance(b: &crate::topology::Brep) -> Result<f64> {
             nearest = nearest.min(p.distance(*q));
         }
     }
-    Ok(nearest)
+    nearest
 }
 
 #[cfg(test)]

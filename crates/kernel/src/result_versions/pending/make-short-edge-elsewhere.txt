@@ -1,0 +1,1 @@
+make: a feature joined from pieces reads which crossings are one point the same way whether or not the part has a very short edge somewhere else (#41309)

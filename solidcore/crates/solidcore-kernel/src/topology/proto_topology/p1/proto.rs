@@ -2842,6 +2842,9 @@ pub struct ProtoTopologyManager<O> {
     imprinted_edges2: Vec<O>,
     /// `m_dCaptureDistance`.
     capture_distance: f64,
+    /// Not upstream (solidcraft#41309): where the capture distance is wider than
+    /// `capture_distance` ([`Self::capture_distance_at`]).
+    wider_capture: Option<CloseVertices>,
     /// `m_sPVs`.
     pvs: Vec<ProtoVertexId>,
     /// `m_sPEs`.
@@ -2986,6 +2989,82 @@ impl PvRegionIndex {
     }
 }
 
+/// Not upstream (solidcraft#41309): the vertices of either operand that have another of the same
+/// operand close by, each with its distance to the closest one, in a grid. A proto vertex's ball
+/// must not reach two of them, and no other vertices bound it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CloseVertices {
+    /// The capture distance where none is near.
+    widest: f64,
+    cells: BTreeMap<(i64, i64, i64), Vec<(Point3, f64)>>,
+}
+
+impl CloseVertices {
+    /// The grid's cell: twice as wide as [`Self::at`] looks, so what is that near is in the next
+    /// cell at most.
+    fn cell(widest: f64) -> f64 {
+        4.0 * widest
+    }
+
+    /// Of two operands whose vertices are at `operands`, with a capture distance of `widest`
+    /// away from their close vertices. `None` where a vertex has no place in the grid (not
+    /// finite, or too far out): the one distance then holds everywhere.
+    pub(crate) fn of(operands: [&[Point3]; 2], widest: f64) -> Option<Self> {
+        if !(widest.is_finite() && widest > 0.0) {
+            return None;
+        }
+        let mut close = Self {
+            widest,
+            cells: BTreeMap::new(),
+        };
+        for points in operands {
+            let mut all: BTreeMap<(i64, i64, i64), Vec<(usize, Point3)>> = BTreeMap::new();
+            for (i, &p) in points.iter().enumerate() {
+                let key = pv_point_cell(p, Self::cell(widest))?;
+                all.entry(key).or_default().push((i, p));
+            }
+            for (&key, here) in &all {
+                for &(i, p) in here {
+                    let mut nearest = f64::INFINITY;
+                    for (_, q) in in_cells_round(&all, key).filter(|&&(j, _)| j != i) {
+                        nearest = min2(nearest, p.distance(*q));
+                    }
+                    if nearest < 2.0 * widest {
+                        close.cells.entry(key).or_default().push((p, nearest));
+                    }
+                }
+            }
+        }
+        Some(close)
+    }
+
+    /// The capture distance at `position`: the widest, or half the smallest distance from a
+    /// vertex within twice the widest to the closest other of its operand. A ball that small
+    /// holds no two of them: one vertex in it is that near, and the other is at least twice
+    /// the ball's radius from it. `None` where the position has no place in the grid.
+    fn at(&self, position: Point3) -> Option<f64> {
+        let key = pv_point_cell(position, Self::cell(self.widest))?;
+        let mut here = self.widest;
+        for &(p, nearest) in in_cells_round(&self.cells, key) {
+            if p.distance(position) <= 2.0 * self.widest {
+                here = min2(here, 0.5 * nearest);
+            }
+        }
+        Some(here)
+    }
+}
+
+/// What `cells` holds in the cell `key` and the 26 round it.
+fn in_cells_round<T>(
+    cells: &BTreeMap<(i64, i64, i64), Vec<T>>,
+    (x, y, z): (i64, i64, i64),
+) -> impl Iterator<Item = &T> {
+    (-1..=1)
+        .flat_map(move |dx| (-1..=1).flat_map(move |dy| (-1..=1).map(move |dz| (dx, dy, dz))))
+        .filter_map(move |(dx, dy, dz)| cells.get(&(x + dx, y + dy, z + dz)))
+        .flatten()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PvGridSlot {
     Cell((i64, i64, i64)),
@@ -3021,7 +3100,7 @@ fn pv_valid_cell_size(capture_distance: f64) -> Option<f64> {
     cell.is_finite().then_some(cell)
 }
 
-/// Derived 3D spatial grid (`cell = 2 * capture_distance`) for listed `ProtoVertex`
+/// Derived 3D spatial grid (`cell = 2 * widest_capture_distance`) for listed `ProtoVertex`
 /// queries (`find_proto_vertex`, `find_proto_vertex_within_if`,
 /// `proto_vertex_not_apart_from`). Ignored by `PartialEq`.
 #[derive(Debug, Clone, Default)]
@@ -3770,6 +3849,7 @@ impl<O: ClassObject> ProtoTopologyManager<O> {
             imprinted_edges1: Vec::new(),
             imprinted_edges2: Vec::new(),
             capture_distance,
+            wider_capture: None,
             pvs: Vec::new(),
             pes: Vec::new(),
             pfs: Vec::new(),
@@ -4067,6 +4147,36 @@ impl<O: ClassObject> ProtoTopologyManager<O> {
     #[must_use]
     pub const fn capture_distance(&self) -> f64 {
         self.capture_distance
+    }
+
+    /// Not upstream (solidcraft#41309): the capture distance at `position`. The one distance
+    /// for the whole intersection is bounded by the closest two vertices of an operand
+    /// wherever they are, so a short edge at one end of a part changed which crossings were
+    /// one at the other end. Where no two close vertices are near, it is the distance an
+    /// operand without them has ([`CloseVertices`]).
+    #[must_use]
+    pub(crate) fn capture_distance_at(&self, position: Point3) -> f64 {
+        let here = self.wider_capture.as_ref().and_then(|w| w.at(position));
+        here.map_or(self.capture_distance, |here| {
+            max2(self.capture_distance, here)
+        })
+    }
+
+    /// Not upstream (solidcraft#41309): the largest that [`Self::capture_distance_at`] is
+    /// anywhere.
+    #[must_use]
+    pub(crate) fn widest_capture_distance(&self) -> f64 {
+        let widest = self.wider_capture.as_ref().map(|w| w.widest);
+        widest.map_or(self.capture_distance, |w| max2(self.capture_distance, w))
+    }
+
+    /// Not upstream (solidcraft#41309): sets where the capture distance is wider than the one
+    /// distance of the whole intersection.
+    pub(crate) fn set_wider_capture(&mut self, wider: Option<CloseVertices>) {
+        self.wider_capture = wider;
+        if self.pv_spatial.active {
+            self.rebuild_pv_spatial();
+        }
     }
 
     /// Sets the capture distance (`SetCaptureDistance`).
@@ -4884,7 +4994,8 @@ impl<O: ClassObject> ProtoTopologyManager<O> {
     /// if any listed PV is deleted or duplicated so `&self` queries preserve exact
     /// dangling-object errors.
     fn rebuild_pv_spatial(&mut self) {
-        self.pv_spatial.reset_for_rebuild(self.capture_distance);
+        self.pv_spatial
+            .reset_for_rebuild(self.widest_capture_distance());
         let mut all_valid = true;
         for &pv in &self.pvs {
             if self.pv_spatial.is_listed(pv) {
@@ -5528,8 +5639,15 @@ impl<O: ClassObject> ProtoTopologyManager<O> {
         }
 
         // The 3d curves have to be roughly the same (use the stored larger
-        // CaptureDistance).
-        let tol = self.capture_distance;
+        // CaptureDistance; not upstream, solidcraft#41309: the smaller of those at the ends).
+        let mut tol = self.widest_capture_distance();
+        for pv in [start, end] {
+            let here = match pv {
+                Some(_) => self.capture_distance_at(self.pv(pv)?.position()),
+                None => self.capture_distance,
+            };
+            tol = min2(tol, here);
+        }
         if !are_same_curve(
             k,
             geometry,
@@ -7881,5 +7999,34 @@ mod tests {
             m.vertex_defs_on_src_topo(&geo, 1, f1).unwrap(),
             vec![vd_good]
         );
+    }
+
+    /// solidcraft#41309: two vertices 0.003 apart bound the capture distance beside them, at half
+    /// of that, and nowhere else; two of different operands bound nothing. A ball that wide holds
+    /// no two vertices of one operand anywhere on a line past them.
+    #[test]
+    fn close_vertices_bound_the_capture_distance_only_near_them() {
+        let near = [
+            Point3::new(8.0, 0.0, 26.0),
+            Point3::new(8.0, 0.003, 26.0),
+            Point3::new(8.0, 0.0, -26.0),
+        ];
+        let other = [Point3::new(8.0, 0.004, -26.0)];
+        let close = CloseVertices::of([&near, &other], 0.01).expect("a place in the grid");
+        let at = |y: f64, z: f64| close.at(Point3::new(8.0, y, z)).expect("in the grid");
+        assert_eq!(at(0.0, 26.0), 0.0015);
+        assert_eq!(at(0.02, 26.0), 0.0015);
+        assert_eq!(at(0.024, 26.0), 0.01);
+        assert_eq!(at(0.0, -26.0), 0.01);
+        for i in -600..600 {
+            let p = Point3::new(8.0, f64::from(i) * 1e-4, 26.0);
+            let ball = close.at(p).expect("in the grid");
+            assert!(
+                near.iter().filter(|v| v.distance(p) < ball).count() < 2,
+                "{i}"
+            );
+        }
+        let far = [Point3::new(f64::NAN, 0.0, 0.0)];
+        assert_eq!(CloseVertices::of([&near, &far], 0.01), None);
     }
 }
