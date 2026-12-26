@@ -1995,6 +1995,38 @@ impl<O: ClassObject + SolutionObject + Ord> TopologyIntersector<O> {
             }
         }
 
+        if std::env::var_os("SC_DIAG").is_some() {
+            let name = |o: O| ClassGeometry::topology_entity(&*brep, o).map(|(_, e)| e);
+            for (f1, f2, coincident, fi, points) in &intersections {
+                let (f1, f2) = (name(*f1), name(*f2));
+                for (n, (c1, c2)) in fi.cc1.iter().zip(&fi.cc2).enumerate() {
+                    for (which, cc) in [(1, c1), (2, c2)] {
+                        for i in 0..cc.size() {
+                            let ivl = cc.at(i)?;
+                            let at = |t: f64| {
+                                cc.curve()
+                                    .and_then(|c| ClassGeometry::curve(&*brep, c))
+                                    .and_then(|c| c.evaluate_point(k, t).ok())
+                            };
+                            eprintln!(
+                                "PAIR {f1:?} {f2:?} co {coincident} pts {} cc{which}[{n}] ivl{i} {:?} start {:?} {:?} mid {:?} {:?} end {:?} {:?} from {:?} to {:?}",
+                                points.len(),
+                                ivl.interval,
+                                ivl.start.point_class(),
+                                ivl.start.object().and_then(name),
+                                ivl.mid.point_class(),
+                                ivl.mid.object().and_then(name),
+                                ivl.end.point_class(),
+                                ivl.end.object().and_then(name),
+                                at(ivl.interval.min()),
+                                at(ivl.interval.max())
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         // Not upstream (#18166): a curve over a strip of a face within the tolerance of
         // the other face beside an edge the coincident pairs imprint is no event (module
         // docs of `curved_strip`).

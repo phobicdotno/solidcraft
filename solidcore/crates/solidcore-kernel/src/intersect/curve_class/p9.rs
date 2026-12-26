@@ -421,6 +421,99 @@ fn collapse_tangent_touch<S>(
     Ok(())
 }
 
+/// Not upstream: the solve reports a touch near an end of the source's interval, one the curves
+/// are still within `tolerance` at, now as the touch and now as that end alone. An end the target
+/// is off by more than the touch, tangent beside it, is moved to the touch ([`fits_a_touch`]), as
+/// a range is ([`collapse_tangent_touch`]). An end on the target is that end.
+///
+/// # Errors
+///
+/// As [`collapse_tangent_touch`].
+#[allow(clippy::too_many_arguments)]
+fn touch_before_the_end<S>(
+    k: &Kernel,
+    source: &Curve,
+    source_interval: &Extent1d,
+    target: &Curve,
+    target_interval: &Extent1d,
+    tolerance: f64,
+    s: &mut Solution<S>,
+) -> Result<()> {
+    if s.solution_type != SolutionType::SingleValue
+        || tolerance.is_nan()
+        || tolerance <= 0.0
+        || !has_curvature(source)
+        || !has_curvature(target)
+    {
+        return Ok(());
+    }
+    let (t, u) = (s.start.param(0)?, s.start.param(1)?);
+    let (lo, hi) = (source_interval.min(), source_interval.max());
+    let length = hi - lo;
+    let at_end = length > 0.0 && ((t - lo).abs().min((hi - t).abs()) <= EFF_ZERO * (1.0 + t.abs()));
+    if !at_end || !u.is_finite() {
+        return Ok(());
+    }
+    let into = if (t - lo).abs() < (hi - t).abs() {
+        1.0
+    } else {
+        -1.0
+    };
+    let snap = tolerance;
+    let Some((end_gap, end_u)) = touch_gap(k, source, target, target_interval, t, u, snap)? else {
+        return Ok(());
+    };
+    // out of the band: twice as far each time, never past half the curve
+    let mut reach = length * 1e-6;
+    let (mut far, mut guess) = (None, end_u);
+    while reach < 0.5 * length {
+        let Some((gap, foot)) = touch_gap(
+            k,
+            source,
+            target,
+            target_interval,
+            t + into * reach,
+            guess,
+            snap,
+        )?
+        else {
+            return Ok(());
+        };
+        guess = foot;
+        if gap >= tolerance {
+            far = Some((t + into * reach, gap, foot));
+            break;
+        }
+        reach *= 1.5;
+    }
+    let Some(far) = far else {
+        return Ok(());
+    };
+    let mut best = (t, end_gap, end_u);
+    golden_touch(
+        k,
+        source,
+        target,
+        target_interval,
+        min2(t, far.0),
+        max2(t, far.0),
+        snap,
+        &mut best,
+    )?;
+    let (touch, gap, foot) = best;
+    let ends = [(t, end_gap, end_u), far];
+    if touch == t
+        || gap > end_gap * TOUCH_DIP_SHARE
+        || !fits_a_touch(k, source, target, (touch, gap, foot), ends, tolerance)?
+    {
+        return Ok(());
+    }
+    *s.start.param_mut(0)? = touch;
+    *s.start.param_mut(1)? = foot;
+    s.start.solution_value = gap;
+    Ok(())
+}
+
 /// Whether `curve` evaluates its second derivative, so a touch on it can be told from a
 /// crossing by curvature ([`evaluable_derivs`]). A range on any other curve stays a
 /// range.
@@ -1141,6 +1234,31 @@ impl<O: ClassObject> CurveClassification<O> {
             for s in found.as_slice() {
                 let mut s = *s;
                 collapse_tangent_touch(k, working, target, &edge.interval, tolerance, &mut s)?;
+                let was = s;
+                if std::env::var_os("SC_TOUCH").is_some() {
+                    touch_before_the_end(
+                        k,
+                        working,
+                        &self.interval(),
+                        target,
+                        &edge.interval,
+                        tolerance,
+                        &mut s,
+                    )?;
+                }
+                if std::env::var_os("SC_DIAG").is_some() {
+                    eprintln!(
+                        "CCI src {:?} tgt {:?} tol {tolerance:e} {:?} {:?}..{:?} val {:e} -> {:?} val {:e}",
+                        self.interval(),
+                        edge.interval,
+                        was.solution_type,
+                        was.start.parameters.get(..2),
+                        was.end.parameters.get(..2),
+                        was.start.solution_value,
+                        s.start.parameters.get(..2),
+                        s.start.solution_value
+                    );
+                }
                 solutions.push(named(&s, source_handle, edge.curve));
             }
             // Not upstream (#13645): the copied edge's own tolerance finds where it crosses

@@ -5160,6 +5160,47 @@ fn editing_stages(
     if operation != BooleanOperation::ExtractSeparate {
         repair_lists(primary, other, operation, faces)?;
     }
+    if std::env::var_os("SC_DIAG").is_some() {
+        for (name, b, keep, delete) in [
+            ("PRIMARY", &*primary, &faces.keep, &faces.delete),
+            ("OTHER", &*other, &faces.other_keep, &faces.other_delete),
+        ] {
+            for f in bp::faces(b, None)? {
+                let kind = face::surface(b, f)?.map(|s| format!("{:?}", s.kind()));
+                let kind: String = kind.unwrap_or_default().chars().take(14).collect();
+                let edges: Vec<String> = traverser::face_edges(b, f)?
+                    .into_iter()
+                    .map(|e| {
+                        let point = |v: Result<Option<crate::topology::VertexId>>| {
+                            v.ok()
+                                .flatten()
+                                .and_then(|v| crate::topology::vertex::point(b, v).ok())
+                                .map(|p| format!("({:.6},{:.6},{:.6})", p.x, p.y, p.z))
+                                .unwrap_or_default()
+                        };
+                        let mate = state.intersection_edges.contains(&e);
+                        format!(
+                            "{e:?}{} {}-{} {:?}",
+                            if mate { "*" } else { "" },
+                            point(crate::topology::edge::start_vertex(b, e)),
+                            point(crate::topology::edge::end_vertex(b, e)),
+                            crate::topology::edge::faces(b, e, None).unwrap_or_default()
+                        )
+                    })
+                    .collect();
+                eprintln!(
+                    "{name} {f:?} {kind} {} {}",
+                    match (keep.contains(&f), delete.contains(&f)) {
+                        (true, false) => "KEEP",
+                        (false, true) => "DELETE",
+                        (true, true) => "BOTH",
+                        (false, false) => "NONE",
+                    },
+                    edges.join(" | ")
+                );
+            }
+        }
+    }
     if operation == BooleanOperation::ImprintClassify || options.imprint_and_classify_faces {
         label_classification(state, intersector, faces, attributes)?;
         return Ok(true);
