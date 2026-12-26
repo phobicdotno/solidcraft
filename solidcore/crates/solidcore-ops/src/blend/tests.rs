@@ -574,6 +574,7 @@ fn an_edge_left_on_a_crease_is_seen_and_a_rounded_one_is_not() {
 /// rounded on a copy: the places would name edges of the body as it was, so the blend is
 /// refused for it. A bar's top rim and the foot of a post on it that touches that side.
 #[test]
+#[allow(clippy::disallowed_methods)] // finds the picks, not ops geometry
 fn an_edit_after_the_places_were_read_refuses_rims_before_feet() {
     crate::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
         .unwrap();
@@ -673,6 +674,7 @@ fn refused_after_an_edit(
 /// far edge and a boss's foot, a side at a time; two far edges of a slab, taken as crossing; a
 /// plate's twelve edges at half its thickness; and a flat's edges touching a cone's rim.
 #[test]
+#[allow(clippy::disallowed_methods)] // a pick's place, not ops geometry
 fn an_edit_after_the_places_were_read_refuses_rounds_in_turns() {
     crate::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
         .unwrap();
