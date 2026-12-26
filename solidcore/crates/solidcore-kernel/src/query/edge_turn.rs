@@ -663,11 +663,16 @@ pub type BarEnd = (Vec3, Vec3, f64);
 /// second one's plane. It crosses both ends where `D` is less than the radius `r` of each bar, and lies
 /// in the wall alone where `D` is more than each `r - wall`, here by a thousandth of the wall at least.
 /// Lengthened by `e`, `D` grows by `e (1 - n1 . n2) / s`; the ends are apart where it is `r + wall`.
+///
+/// `None` too where the bars open by a right angle or more. Below that, the hollow of each bar behind
+/// its own end stays behind the other bar's end too, all along it, so what the longer hollow has past
+/// one end is none of the other bar's. Past a right angle a bar's far part comes round before the
+/// other's end.
 #[must_use]
 pub fn bar_ends_part_after([one, two]: [BarEnd; 2], wall: f64) -> Option<f64> {
     let (cosine, sine) = (one.1.dot(two.1), one.1.cross(two.1).length());
     let radii = one.2.min(two.2);
-    let fits = wall > 0.0 && wall < radii && sine > 1e-3;
+    let fits = wall > 0.0 && wall < radii && sine > 1e-3 && cosine > 0.0;
     if !fits {
         return None;
     }
@@ -876,5 +881,10 @@ mod hole_measure_tests {
         assert_eq!(bar_ends_part_after(ends(17.0, 14.5), 2.0), None);
         assert_eq!(bar_ends_part_after(ends(17.0, 13.0), 13.0), None);
         assert_eq!(bar_ends_part_after(ends(0.0, 13.0), 2.0), None);
+        // Two stubs 7 long that open by 120 degrees: the line lies 12.12 before both ends, in the wall.
+        let (sin, cos) = det::sin_cos(2.0 * PI / 3.0);
+        let axes = [Vec3::new(0.0, 0.0, 1.0), Vec3::new(sin, 0.0, cos)];
+        let stubs = axes.map(|axis| (axis * 7.0, axis, 13.0));
+        assert_eq!(bar_ends_part_after(stubs, 2.0), None);
     }
 }
