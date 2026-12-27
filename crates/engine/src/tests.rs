@@ -2744,6 +2744,7 @@ mod barrel_join;
 mod bent_rod_saved;
 mod bent_tube_loop_reversed_saved;
 mod blend_fit;
+mod blend_on_a_long_part;
 mod blend_past_a_split_wall_saved;
 mod blend_surface_seam_saved;
 mod bore_rim_box_side;
