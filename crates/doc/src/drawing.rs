@@ -1785,10 +1785,7 @@ impl Drawing {
             name(&mut Arc::make_mut(b).edge.body, renames);
         }
         for m in self.centre_marks.iter_mut() {
-            // A flat's cut-out is on the body its view draws, so it names none.
-            if let centre_mark::MarkRim::Edge(edge) = &mut Arc::make_mut(m).edge {
-                name(&mut edge.body, renames);
-            }
+            name(&mut Arc::make_mut(m).edge.body, renames);
         }
         for c in self.centre_circles.iter_mut() {
             for hole in &mut Arc::make_mut(c).holes {
@@ -1797,11 +1794,8 @@ impl Drawing {
         }
         for l in self.centre_lines.iter_mut() {
             let l = Arc::make_mut(l);
-            for end in [&mut l.a, &mut l.b] {
-                if let centre_line::CentrePoint::Model(p) = end {
-                    point(p, renames);
-                }
-            }
+            point(&mut l.a, renames);
+            point(&mut l.b, renames);
         }
         for n in self.notes.iter_mut() {
             let n = Arc::make_mut(n);
