@@ -1679,6 +1679,12 @@ pub(crate) fn corner_section_contact(
 /// it that only the solve across the seam found is taken only where it lies nearer the vertex than
 /// the side edge's far end ([`at_this_end`]). Otherwise the end is looked for as without a section.
 ///
+/// A chamfer that keeps one offset along its edge ([`keeps_one_offset`]) takes no section across the
+/// seam: where the wedge varies its setback is not the size asked but where the wedge was measured,
+/// and it is made so only where it always was, not where the seam alone had it refused. One 5 wide
+/// came out from 4 to 6.8 wide so (solidcraft#39942). One offset on a wedge that doesn't vary is exact,
+/// but nothing here tells the two apart, so on purpose it goes without as well.
+///
 /// # Errors
 ///
 /// Those of the topology queries, the section, the evaluation and the drop.
@@ -1696,7 +1702,7 @@ fn corner_section_on_side_edge(
         return Ok(None);
     };
     let at = vertex::point(target, at)?;
-    let contact = if bounded.is_some_and(|c| c.in_plane) {
+    let contact = if bounded.is_some_and(|c| c.in_plane) || keeps_one_offset(ops.solver()) {
         bounded
     } else {
         let saved = ops.solver().seam_domain;
@@ -1741,6 +1747,13 @@ fn corner_section_on_side_edge(
         t,
         in_plane: contact.in_plane,
     }))
+}
+
+/// Whether `solver` traces a chamfer by the one offset its size gives at the wedge it was measured
+/// at, not by its size at every station
+/// ([`crate::surface::procedural_blend::chamfer::ChamferDefinition::station_size`]).
+fn keeps_one_offset(solver: &FilletSolver) -> bool {
+    solver.chamfer.is_some() && solver.station_size().is_none()
 }
 
 /// Whether `p` lies nearer the corner `at` than the end of `side_edge`'s `interval` further from it.
