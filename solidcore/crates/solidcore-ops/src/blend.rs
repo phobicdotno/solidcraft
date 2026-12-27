@@ -10822,16 +10822,16 @@ fn carried_faces_impl(
     })?
 }
 
-/// How many heights over the face [`covers_a_slanted_opening`] reads each line at, closer together the
+/// How many heights over the face [`covers_a_slanted_opening`] reads each point at, closer together the
 /// nearer they are to it: a blend is thin over its contact line.
 const HEIGHTS: u32 = 24;
 
 /// Whether the blend `rounded` of `carried`, which is `body` with its face `c` carried on, covers an
-/// opening of that face whose hole runs through it at an angle: a point of
-/// the kernel's lines there ([`solidcore::blend::carried_face::slanted_openings`]) is in material of
-/// `rounded` and was in none of `carried`. `added`: the least and the greatest corner of the box of what
-/// the blend adds, past which no line is read. `picked`: the edge the blend is of; it and `c` are indexed
-/// by `order`. `feet`: whether the feet of what stands on the face are read as well.
+/// opening of that face whose hole runs through it at an angle: somewhere square over one of the kernel's
+/// points there ([`solidcore::blend::carried_face::slanted_openings`]) is material of `rounded` and clear
+/// of `carried`. `added`: the least and the greatest corner of the box of what the blend adds, past which
+/// nothing is read. `picked`: the edge the blend is of; it and `c` are indexed by `order`. `feet`: whether
+/// the feet of what stands on the face are read as well.
 ///
 /// # Errors
 /// [`Error::Argument`] for an index past the faces or the edges; the kernel's refusals; those of
@@ -10844,43 +10844,43 @@ pub fn covers_a_slanted_opening(
     added: [[f64; 3]; 2],
 ) -> Result<bool> {
     let (copy, mapped) = body.copy_with_order(order)?;
-    let (lines, height) = with_body("slanted_openings", &copy, |k, b| {
+    let (openings, up) = with_body("slanted_openings", &copy, |k, b| {
         let (Some(&face), Some(&e)) = (mapped.faces.get(c.face), mapped.edges.get(picked)) else {
             return Ok(Err(Error::Argument));
         };
         let face = kernel_carried_face(c, face);
-        let lines = solidcore::blend::carried_face::slanted_openings(k, b, &face, e, feet)?;
-        Ok(Ok((lines, face.height_of(added))))
+        let openings = solidcore::blend::carried_face::slanted_openings(k, b, &face, e, feet)?;
+        let up = face.along.cross(face.across) * face.height_of(added);
+        Ok(Ok((openings, up)))
     })??;
-    if lines.is_empty() || height <= 0.0 {
-        return Ok(false);
-    }
-    let shares: Vec<f64> = (1..=HEIGHTS)
-        .map(|i| f64::from(i) / f64::from(HEIGHTS))
-        .collect();
     let mut points: Vec<[f64; 3]> = Vec::new();
-    for (from, along) in lines {
-        points.extend(shares.iter().map(|share| {
-            let p = from + along * (height * share * share);
+    for from in openings {
+        points.extend((1..=HEIGHTS).map(|i| {
+            let share = f64::from(i) / f64::from(HEIGHTS);
+            let p = from + up * (share * share);
             [p.x, p.y, p.z]
         }));
     }
-    let inside = |of: &Body, points: &[[f64; 3]]| -> Result<Vec<[f64; 3]>> {
+    if points.is_empty() {
+        return Ok(false);
+    }
+    let on_side = |of: &Body, points: &[[f64; 3]], side| -> Result<Vec<[f64; 3]>> {
         let mut found = Vec::new();
-        for (&p, side) in points.iter().zip(of.classify_points(points)?) {
-            match side {
-                Ok(crate::PointClass::Inside) => found.push(p),
+        for (&p, read) in points.iter().zip(of.classify_points(points)?) {
+            match read {
+                Ok(read) if read == side => found.push(p),
                 Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
                 _ => {}
             }
         }
         Ok(found)
     };
-    let blended = inside(rounded, &points)?;
+    let blended = on_side(rounded, &points, crate::PointClass::Inside)?;
     if blended.is_empty() {
         return Ok(false);
     }
-    Ok(inside(carried, &blended)?.len() < blended.len())
+    // (one on the side of what stands there tells nothing)
+    Ok(!on_side(carried, &blended, crate::PointClass::Outside)?.is_empty())
 }
 
 /// `c` as the kernel has it, its face `face`, without what it says of the other face.

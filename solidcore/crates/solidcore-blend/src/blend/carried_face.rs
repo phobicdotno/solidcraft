@@ -43,7 +43,7 @@ use std::f64::consts::{PI, TAU};
 
 mod slanted;
 
-pub use slanted::{slanted_openings, Lines};
+pub use slanted::slanted_openings;
 
 const OP: &str = "blend::carried_face::carried_faces";
 

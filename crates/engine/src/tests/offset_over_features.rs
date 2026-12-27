@@ -665,7 +665,7 @@ fn chamfered_boss(p: UnderAChamfer, size: &Value, first: bool, pin: bool) -> std
 /// filled, with no message, by one distance, by two, and by a distance and an angle, under a leaning
 /// wall and an upright one. The issue's part, the larger one from its comment with the hole in two
 /// places, and a hole that ends in the floor. A boss that stands partly out of the chamfer comes out
-/// the same way, or the chamfer is refused and names the hole or its boss.
+/// the same way; by one distance, 0.1612 too much before, the chamfer may be refused and names the hole.
 ///
 /// The issue's chamfer of 3 along both sides is `(3 - x) c / (1 - s)` high at `x` from the foot, `s`
 /// and `c` the sine and cosine of the lean (1 in 10): 2.652 over the hole's axis, so the hole takes
@@ -695,18 +695,13 @@ fn a_chamfer_over_a_low_boss_leaves_its_blind_hole_open() {
         }
     }
     let partly_out = UnderAChamfer { boss: [1.2, 0.4, 1.9], ..small };
-    let mut built = 0;
-    for size in [equal, json!({"distance": 3, "distance2": 2.4}), json!({"distance": 3, "angle": "40 deg"})] {
+    for (size, may_refuse) in [(equal, true), (json!({"distance": 3, "distance2": 2.4}), false), (json!({"distance": 3, "angle": "40 deg"}), false)] {
         let want = chamfered_boss(partly_out, &size, true, false).unwrap();
         match chamfered_boss(partly_out, &size, false, false) {
-            Ok(got) => {
-                built += 1;
-                assert!((got - want).abs() < 1e-5, "a boss partly out, {size}: {got} against {want}");
-            }
-            Err(e) => assert!(e.contains("the chamfer would remove the"), "a boss partly out, {size}: {e}"),
+            Ok(got) => assert!((got - want).abs() < 1e-5, "a boss partly out, {size}: {got} against {want}"),
+            Err(e) => assert!(may_refuse && e.contains("the chamfer would remove the hole"), "a boss partly out, {size}: {e}"),
         }
     }
-    assert!(built > 0, "a boss partly out is never built");
 }
 
 /// #41303: a blind hole in a boss under a wall that leans over it, drilled up through that wall, the hole's
@@ -732,10 +727,55 @@ fn a_blend_beside_a_hole_that_runs_up_through_a_leaning_wall_is_right_or_refused
         (part([11.75, 1.741, 38.6], [1.182, 0.824, 3.713], [0.388, 0.0]), json!({"distance": 6.432, "angle": "42.5 deg"}), false),
         (part([17.75, 4.061, 39.4], [2.085, 1.737, 2.347], [0.608, -2.6]), json!({"distance": 6.559}), true),
         (part([25.38, 3.22, 46.3], [1.597, 1.479, 1.931], [0.4, -1.5555]), json!({"radius": 7.721}), true),
+        // the hole breaks through the wall's top end
+        (part([6.867, 2.273, 29.5], [1.418, 1.214, 0.617], [0.95, 0.0]), json!({"distance": 4.915, "angle": "44.7 deg"}), false),
+        (part([5.011, 1.3198, 19.3], [1.074, 0.374, 0.516], [0.273, 0.0]), json!({"distance": 3.212}), false),
     ] {
         let want = chamfered_boss(part, &size, true, pin).unwrap();
         if let Ok(got) = chamfered_boss(part, &size, false, pin) {
             assert!((got - want).abs() < 2e-5, "{size}: {got} against {want}");
+        }
+    }
+}
+
+/// #41303: a hole at an angle to the floor that the blend does not cover changes nothing about it, on a
+/// floor too narrow at one end for the blend, where it is built on the floor carried on. The hole leans
+/// towards the wall with its mouth outside the band, so that its own line meets the blend above the floor;
+/// or it is far off, and an upright boss stands in the band. By hand, a chamfer of 3 adds 180 less what
+/// lies past the floor's slanted end, `u` from 3 to 0 for the first 5 mm of the length: 5/6.
+#[test]
+fn a_hole_at_an_angle_beside_a_blend_leaves_it_as_it_is() {
+    let built = |blend: &str, size: &Value, features: &[Value], first: bool| {
+        let mut s = Session::default();
+        run(&mut s, "sketch.create", json!({"plane": "XY", "name": "S"}));
+        run(&mut s, "sketch.line", json!({"points": [[0, 0], [40, 0], [40, 10], [0, 2]], "closed": true}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.extrude", json!({"sketch": "S", "distance": -10, "body_name": "B"}));
+        run(&mut s, "solid.box", json!({"corner": [0, -10, -10], "length": 40, "width": 10, "height": 30, "operation": "join"}));
+        if first {
+            run(&mut s, blend, size.clone());
+        }
+        for f in features {
+            run(&mut s, "solid.cylinder", f.clone());
+        }
+        let before = volume_of(&mut s, "B");
+        if !first {
+            run(&mut s, blend, size.clone());
+        }
+        (before, volume_of(&mut s, "B"))
+    };
+    let leaning = json!({"base": [30, 3.502_669_744_853, 0.447_750_607_697], "axis": [0, 0.841_470_984_808, -0.540_302_305_868], "radius": 0.5, "height": 8, "operation": "cut"});
+    let boss = json!({"base": [27, 2.4, -1], "axis": "Z", "radius": 0.8, "height": 12, "operation": "join"});
+    let far = json!({"base": [37.221_378_473_471, 7, 0.323_588_017_443], "axis": [-0.564_642_473_395, 0, -0.825_335_614_91], "radius": 0.5, "height": 6, "operation": "cut"});
+    let edge = json!([[20, 0, 0]]);
+    for (blend, size) in [("solid.chamfer", json!({"distance": 3, "edges": edge})), ("solid.fillet", json!({"radius": 3, "edges": edge}))] {
+        for features in [&[leaning.clone()][..], &[boss.clone(), far.clone()][..]] {
+            let (_, want) = built(blend, &size, features, true);
+            let (before, got) = built(blend, &size, features, false);
+            assert!((got - want).abs() < 1e-5, "{blend}, {features:?}: {got} against {want}");
+            if blend == "solid.chamfer" && features.len() == 1 {
+                assert!((got - before - (180.0 - 5.0 / 6.0)).abs() < 1e-5, "{}", got - before);
+            }
         }
     }
 }
