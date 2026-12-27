@@ -344,6 +344,10 @@ pub fn before_other(
     behind_other(along, across, length, other.map(|n| -n), None, room)
 }
 
+/// How many heights over the face [`CarriedFace::points_over`] gives, closer together the nearer they are
+/// to it: a blend is thin over its contact line.
+const HEIGHTS: u32 = 24;
+
 impl CarriedFace {
     /// The outline of the region past the edge's line on the other face's side of it, out
     /// to `room` from the line ([`past_edge_outline`]).
@@ -365,6 +369,18 @@ impl CarriedFace {
             + furthest(up.y, lo[1] - from.y, hi[1] - from.y)
             + furthest(up.z, lo[2] - from.z, hi[2] - from.z);
         height.max(0.0)
+    }
+
+    /// Points square over `from`, a point of the face, up to the top of the box between the corners of
+    /// `added` ([`Self::height_of`]): `HEIGHTS` of them, the lowest first.
+    #[must_use]
+    pub fn points_over(&self, from: Point3, added: [[f64; 3]; 2]) -> Vec<Point3> {
+        let up = self.along.cross(self.across) * self.height_of(added);
+        let at = |i| {
+            let share = f64::from(i) / f64::from(HEIGHTS);
+            from + up * (share * share)
+        };
+        (1..=HEIGHTS).map(at).collect()
     }
 }
 

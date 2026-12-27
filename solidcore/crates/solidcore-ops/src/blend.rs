@@ -11411,10 +11411,6 @@ fn carried_faces_impl(
     })?
 }
 
-/// How many heights over the face [`covers_a_slanted_opening`] reads each point at, closer together the
-/// nearer they are to it: a blend is thin over its contact line.
-const HEIGHTS: u32 = 24;
-
 /// Whether the blend `rounded` of `carried`, which is `body` with its face `c` carried on, covers an
 /// opening of that face whose hole runs through it at an angle: somewhere square over one of the kernel's
 /// points there ([`solidcore::blend::carried_face::slanted_openings`]) is material of `rounded` and clear
@@ -11433,23 +11429,17 @@ pub fn covers_a_slanted_opening(
     added: [[f64; 3]; 2],
 ) -> Result<bool> {
     let (copy, mapped) = body.copy_with_order(order)?;
-    let (openings, up) = with_body("slanted_openings", &copy, |k, b| {
+    let points = with_body("slanted_openings", &copy, |k, b| {
         let (Some(&face), Some(&e)) = (mapped.faces.get(c.face), mapped.edges.get(picked)) else {
             return Ok(Err(Error::Argument));
         };
         let face = kernel_carried_face(c, face);
         let openings = solidcore::blend::carried_face::slanted_openings(k, b, &face, e, feet)?;
-        let up = face.along.cross(face.across) * face.height_of(added);
-        Ok(Ok((openings, up)))
+        let over = openings
+            .into_iter()
+            .flat_map(|from| face.points_over(from, added));
+        Ok(Ok(over.map(|p| [p.x, p.y, p.z]).collect::<Vec<_>>()))
     })??;
-    let mut points: Vec<[f64; 3]> = Vec::new();
-    for from in openings {
-        points.extend((1..=HEIGHTS).map(|i| {
-            let share = f64::from(i) / f64::from(HEIGHTS);
-            let p = from + up * (share * share);
-            [p.x, p.y, p.z]
-        }));
-    }
     if points.is_empty() {
         return Ok(false);
     }
