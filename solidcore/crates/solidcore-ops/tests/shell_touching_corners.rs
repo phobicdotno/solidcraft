@@ -76,7 +76,7 @@ fn shelled(b: &Body, open: [f64; 3], wall: f64) -> Result<f64, Error> {
     Ok(b.volume(1e-10).unwrap())
 }
 
-/// The body read back from its record, as a saved design's is: the record lists the hollow's
+/// The body read back from its record and healed, as an import's is: the record lists the hollow's
 /// walls with the outside's.
 fn read_back(b: &Body) -> Body {
     Body::from_record(&b.to_record().unwrap().0, false)
@@ -410,6 +410,14 @@ fn a_hollow_as_wide_as_twice_the_move_closes() {
     }
 }
 
+/// The body read back from its record as the app reads a saved design's, without the healer: the
+/// healer changes the topology where solids lie on one another, and the record's order with it.
+fn as_saved(b: &Body) -> Body {
+    Body::from_record(&b.to_record().unwrap().0, true)
+        .unwrap()
+        .0
+}
+
 /// Solids side by side in one body, in the order given, read back from their record as a design
 /// holds them.
 fn side_by_side(solids: &[Body]) -> Body {
@@ -419,7 +427,7 @@ fn side_by_side(solids: &[Body]) -> Body {
         .map(|b| solidcore::topology::brep::p3::brep_copy(&mut k, &b.kernel()).unwrap())
         .collect();
     let all = solidcore::boolean::api_brep::combine_disjoint_breps(&mut k, breps).unwrap();
-    read_back(&Body::from_kernel(all))
+    as_saved(&Body::from_kernel(all))
 }
 
 /// `blocks` as the solids of one body, in that order.
@@ -556,7 +564,7 @@ fn every_solid_that_touches_another_is_hollowed() {
                     size(block) - size(hollow)
                 })
                 .sum();
-            let kept = read_back(&b);
+            let kept = as_saved(&b);
             for (b, what) in [(&b, "made"), (&kept, "read back")] {
                 let got = b.volume(1e-10).unwrap();
                 assert!(
