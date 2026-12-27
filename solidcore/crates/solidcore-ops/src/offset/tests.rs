@@ -27604,7 +27604,9 @@ fn a_moved_face_names_the_one_radius_it_has() {
 /// #36371: a cone between a sleeve of radius 5 and a disc of 20, and the same countersunk into a block,
 /// curves with a radius of `5 sqrt 2` = 7.07 at its narrow end, which the sleeve cuts off as the cone
 /// moves in: it builds on, by the closed form, until its wide end has come in to the sleeve at
-/// `15 / sqrt 2` = 10.6066, which the refusal names. No limit of 7.07 is given anywhere.
+/// `15 / sqrt 2` = 10.6066. Past it both are refused. The countersink's refusal names that distance;
+/// the shoulder's comes before the faces are moved, from the room test, which shows no room behind the
+/// face and names none. No limit of 7.07 is given anywhere.
 #[test]
 #[allow(clippy::disallowed_methods)] // closed-form oracle, not ops geometry
 fn a_cone_moves_past_the_radius_a_neighbour_cuts_off() {
@@ -27664,12 +27666,16 @@ fn a_cone_moves_past_the_radius_a_neighbour_cuts_off() {
             let o = order(&b);
             let cone = face(&b, &o, slanted);
             assert_eq!(super::faces_fold(&b, &o, &[cone], side * by), Ok(None));
-            match offset_faces(&b, &o, &[cone], side * by) {
-                Err(Error::OffsetRefused {
-                    why: crate::OffsetRefusal::FaceCloses { largest },
-                    ..
-                }) => assert!((largest.abs() - 15.0 / 2.0_f64.sqrt()).abs() < 1e-6),
-                other => panic!("{name} {by}: {other:?}"),
+            match (name, offset_faces(&b, &o, &[cone], side * by)) {
+                ("shoulder", Err(Error::NoRoom)) => {}
+                (
+                    "countersink",
+                    Err(Error::OffsetRefused {
+                        why: crate::OffsetRefusal::FaceCloses { largest },
+                        ..
+                    }),
+                ) => assert!((largest.abs() - 15.0 / 2.0_f64.sqrt()).abs() < 1e-6),
+                (_, other) => panic!("{name} {by}: {other:?}"),
             }
         }
     }
