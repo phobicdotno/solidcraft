@@ -8926,7 +8926,6 @@ fn a_hole_partly_under_a_boss_is_open_beside_it() {
             .unwrap()
             .unwrap()
     };
-    let make_cylinder = solidcore_ops::make_cylinder;
     let floor = || {
         let floor = make_box([0.0, -40.0, -20.0], [60.0, 60.0, 20.0]).unwrap();
         let step = join(
@@ -8951,7 +8950,7 @@ fn a_hole_partly_under_a_boss_is_open_beside_it() {
             .value
             .abs()
     };
-    let crescent = std::f64::consts::PI / 3.0 + det::sqrt(3.0) / 2.0;
+    let crescent = PI / 3.0 + det::sqrt(3.0) / 2.0;
     for deep in [0.0, 1.0] {
         let boss = make_cylinder([31.0, -3.0, -deep], 1.0, 0.5 + deep).unwrap();
         let raised = read(&join(floor(), boss));
@@ -8985,7 +8984,7 @@ fn a_hole_partly_under_a_boss_is_open_beside_it() {
     );
     let raised = read(&join(floor(), tube));
     assert!(!raised.unsure.is_empty() && raised.feet.is_empty());
-    let cone = solidcore_ops::make_cone([31.0, -3.0, 0.0], 1.0, 1.5, 0.5).unwrap();
+    let cone = make_cone([31.0, -3.0, 0.0], 1.0, 1.5, 0.5).unwrap();
     let raised = read(&join(floor(), cone));
     assert!(!raised.unsure.is_empty() && raised.feet.is_empty());
 }
