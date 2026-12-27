@@ -813,6 +813,46 @@ fn a_chamfer_0_73_0_filled_a_boss_s_hole_with_says_so_when_opened() {
     assert!((open - 6_188.780_268).abs() < 1e-5, "{open}");
 }
 
+/// #41303 beside #41690: a leaning boss with a hole through it and the part, on a low step whose top edge is
+/// chamfered wider than its wall is high. The hole stays open and the boss goes on along its own lean, down
+/// to the chamfer. In one more part the same chamfer also covers a bored boss at the foot of the wall behind
+/// the step, whose hole goes on up through it. 0.75.0 stood the leaning boss on an upright post and filled
+/// the other's hole, with no message: 0.0053 too little, and 0.0952 too much for the two.
+///
+/// By hand: the chamfer of 2 keeps the step's foot, 1 below its edge, so it takes 1 x 20 off 6400 and its face is
+/// `(y - 8) / 2` under the step's top at `y`. The boss's axis goes through the top at y 8.4 and gains 0.28
+/// in `y` over 0.96 down: it meets that face `0.4 / (2 x 0.96 - 0.28)` further along. An oblique cylinder
+/// between two planes is its cross-section times its axis between them, so the boss adds `0.04 pi` times
+/// that and the 3 it stands out, and its hole takes `0.01 pi` times those 3 and the 11 / 0.96 down to the
+/// part's underside. At the wall's foot the chamfer adds 2 x 20 to the 8200, 1.1 high over the other hole's axis,
+/// which starts 0.3 up: `0.04 pi 0.8` stays open.
+#[test]
+fn a_leaning_boss_with_a_hole_through_it_goes_on_along_its_lean_under_a_wide_chamfer() {
+    let along = |t: f64| [10.0, 8.4 - 0.28 * t, 11.0 + 0.96 * t];
+    let axis = [0.0, -0.28, 0.96];
+    let boss = 0.04 * PI * (3.0 + 0.4 / (2.0 * 0.96 - 0.28)) - 0.01 * PI * (3.0 + 11.0 / 0.96);
+    let parts = [("the step alone", false, 6_380.0 + boss), ("a wall behind it", true, 8_220.0 + boss - 0.04 * PI * 0.8)];
+    for (what, wall, want) in parts {
+        let mut s = Session::default();
+        run(&mut s, "sketch.create", json!({"plane": "YZ", "name": "S"}));
+        let mut outline = vec![[-10, 0], [20, 0], [20, 10], [10, 10], [10, 11]];
+        outline.extend(if wall { vec![[0, 11], [0, 20], [-10, 20]] } else { vec![[-10, 11]] });
+        run(&mut s, "sketch.line", json!({"points": outline, "closed": true}));
+        run(&mut s, "solid.extrude", json!({"sketch": "S", "distance": 20, "body_name": "B"}));
+        run(&mut s, "solid.cylinder", json!({"base": along(-1.0), "axis": axis, "radius": 0.2, "height": 4, "operation": "join"}));
+        run(&mut s, "solid.cylinder", json!({"base": along(-14.0), "axis": axis, "radius": 0.1, "height": 21, "operation": "cut"}));
+        let mut edges = vec![[1, 10, 11]];
+        if wall {
+            run(&mut s, "solid.cylinder", json!({"base": [5, 0.9, 10], "axis": "Z", "radius": 0.4, "height": 1.6, "operation": "join"}));
+            run(&mut s, "solid.cylinder", json!({"base": [5, 0.9, 11.3], "axis": "Z", "radius": 0.2, "height": 5, "operation": "cut"}));
+            edges.push([1, 0, 11]);
+        }
+        run(&mut s, "solid.chamfer", json!({"edges": edges, "distance": 2, "overflow": "keep_edges"}));
+        let got = volume_of(&mut s, "B");
+        assert!((got - want).abs() < 1e-5, "{what}: {got} against {want}");
+    }
+}
+
 /// The same pins and holes beside the bend of a sheet 3 thick and 20 wide: its upright leg's inner
 /// face moves in, and the bend's inner round [`R`] rolls over them. The leg gains `17 x 20 d`,
 /// the round over the pin or in the hole as in [`with`], and the outer round of 5 stays.
