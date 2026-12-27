@@ -27,7 +27,10 @@
 //! [`super::carry_on()`] may fill such a hole first, and the finished body is read for it: that
 //! step closes the bores through a tube, and they are opened again after it.
 //!
-//! A chamfer is watched for those bosses alone, and made once more the same way where it fills the
+//! Such a boss is watched too where it runs into the other face beside the edge, as under a wall that leans
+//! over it ([`bored_bosses_on_two_faces`]).
+//!
+//! A chamfer is watched for bosses with a hole alone, and made once more the same way where it fills the
 //! hole ([`chamfer_over`], solidcraft#41303).
 //!
 //! Of the rounds, only those of one size along each edge (constant radius, chord length, and
@@ -37,7 +40,8 @@
 use std::cell::Cell;
 
 use solidcore::blend::band_islands::{
-    chamfer_radius, chord_radius, holds_more, islands_in_band, BandIsland,
+    bored_bosses_on_two_faces, chamfer_radius, chord_radius, holds_more, islands_in_band,
+    BandIsland,
 };
 use solidcore::blend::fillet_executive::session::{
     noting_narrow_rims, with_features_kept_in_fills,
@@ -47,7 +51,7 @@ use solidcore::geom::attribute::{Attribute, AttributeHandle, Behavior};
 use solidcore::query::api_queries::face_get_boundary_loops;
 use solidcore::surface::procedural_blend::chamfer::ChamferSize;
 use solidcore::topology::{edge, EdgeId};
-use solidcore::{EntityRef, Point3};
+use solidcore::{Brep, EntityRef, Kernel, Point3};
 
 use super::{BlendOptions, TurnMade, TURN_MADE_ID};
 use crate::body::Body;
@@ -106,7 +110,7 @@ pub fn lost_beside(
     };
     let islands = crate::session::with_body("blend_band_features", &copy, |k, b| {
         let chord = chord_radius(k, b, e, reach)?;
-        islands_in_band(k, b, &[(e, reach), (e, chord)]).map(Some)
+        watched_islands(k, b, &[(e, reach), (e, chord)]).map(Some)
     });
     let mut islands = match islands {
         Ok(Some(islands)) => islands,
@@ -119,6 +123,26 @@ pub fn lost_beside(
     };
     let lost = lost(made, &watch)?;
     Ok(lost.first().map(|w| (w.kind, [w.at.x, w.at.y, w.at.z])))
+}
+
+/// The islands in the bands of the `picked` edges, and the bosses with a hole in their top that run into
+/// both faces beside one of them, which are none ([`bored_bosses_on_two_faces`]).
+///
+/// # Errors
+/// Those of [`islands_in_band`], and a cancellation.
+fn watched_islands(
+    k: &mut Kernel,
+    b: &mut Brep,
+    picked: &[(EdgeId, f64)],
+) -> solidcore::Result<Vec<BandIsland>> {
+    let mut found = islands_in_band(k, b, picked)?;
+    match bored_bosses_on_two_faces(k, b, picked) {
+        Ok(bosses) => found.extend(bosses),
+        Err(e) if e.is_cancelled() => return Err(e),
+        // the others are watched all the same
+        Err(_) => {}
+    }
+    Ok(found)
 }
 
 /// What a probe is of its island.
@@ -399,7 +423,7 @@ pub(super) fn chamfer_over<T>(
         if picked.is_empty() {
             return Ok(None);
         }
-        islands_in_band(k, b, &picked).map(Some)
+        watched_islands(k, b, &picked).map(Some)
     });
     let islands = match islands {
         Ok(Some(islands)) => islands,
@@ -543,7 +567,7 @@ pub(super) fn round_over(
         let concave = picked
             .iter()
             .all(|&(e, _)| is_concave_edge(k, b, e).unwrap_or(false));
-        let found = islands_in_band(k, b, &picked)?;
+        let found = watched_islands(k, b, &picked)?;
         Ok((!found.is_empty()).then_some((found, concave)))
     });
     let (islands, concave) = match islands {

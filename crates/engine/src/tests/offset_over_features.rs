@@ -633,8 +633,8 @@ struct UnderAChamfer {
 }
 
 /// The part of `p`, its wall's foot chamfered by `size` before the boss and its hole are made, or
-/// after: its volume, or what the chamfer is refused with. `pin`: a solid boss as high as the bored
-/// one beside it.
+/// after: its volume, or what the chamfer is refused with. A `size` with a radius is a round's. `pin`: a
+/// solid boss as high as the bored one beside it.
 fn chamfered_boss(p: UnderAChamfer, size: &Value, first: bool, pin: bool) -> std::result::Result<f64, String> {
     let ([height, lean, length], [off, radius, tall], [bore, from]) = (p.wall, p.boss, p.hole);
     let mut s = Session::default();
@@ -642,10 +642,11 @@ fn chamfered_boss(p: UnderAChamfer, size: &Value, first: bool, pin: bool) -> std
     let outline = json!([[-20, 0], [0, 0], [0, 10.0 + height], [-10.0 - lean, 10.0 + height], [-10, 10], [-20, 10]]);
     run(&mut s, "sketch.line", json!({"points": outline, "closed": true}));
     run(&mut s, "solid.extrude", json!({"sketch": "S", "distance": length, "body_name": "B"}));
+    let blend = if size.get("radius").is_some() { "solid.fillet" } else { "solid.chamfer" };
     let mut size = size.clone();
     size["edges"] = json!([[1, -10, 10]]);
     if first {
-        run(&mut s, "solid.chamfer", size.clone());
+        run(&mut s, blend, size.clone());
     }
     let round = |x: f64, z: f64, radius: f64, height: f64, operation: &str| json!({"base": [x, -10.0 - off, z], "axis": "Z", "radius": radius, "height": height, "operation": operation});
     if pin {
@@ -654,7 +655,7 @@ fn chamfered_boss(p: UnderAChamfer, size: &Value, first: bool, pin: bool) -> std
     run(&mut s, "solid.cylinder", round(length / 2.0, 9.0, radius, 1.0 + tall, "join"));
     run(&mut s, "solid.cylinder", round(length / 2.0, 10.0 + from, bore, 50.0, "cut"));
     if !first {
-        s.execute("solid.chamfer", &size).map_err(|e| e.to_string())?;
+        s.execute(blend, &size).map_err(|e| e.to_string())?;
     }
     Ok(volume_of(&mut s, "B"))
 }
@@ -663,7 +664,8 @@ fn chamfered_boss(p: UnderAChamfer, size: &Value, first: bool, pin: bool) -> std
 /// through it, as when the chamfer is made first and the boss and its hole after it. The hole was
 /// filled, with no message, by one distance, by two, and by a distance and an angle, under a leaning
 /// wall and an upright one. The issue's part, the larger one from its comment with the hole in two
-/// places, a hole that ends in the floor, and a boss that stands partly out of the chamfer.
+/// places, and a hole that ends in the floor. A boss that stands partly out of the chamfer comes out
+/// the same way, or the chamfer is refused and names the hole or its boss.
 ///
 /// The issue's chamfer of 3 along both sides is `(3 - x) c / (1 - s)` high at `x` from the foot, `s`
 /// and `c` the sine and cosine of the lean (1 in 10): 2.652 over the hole's axis, so the hole takes
@@ -685,12 +687,55 @@ fn a_chamfer_over_a_low_boss_leaves_its_blind_hole_open() {
         ("a hole that ends in the floor", UnderAChamfer { hole: [0.2, -2.0], ..small }, 3.0),
         ("the comment's", large, 4.0),
         ("the comment's further out", UnderAChamfer { boss: [1.6, 1.0, 1.2], ..large }, 4.0),
-        ("a boss partly out", UnderAChamfer { boss: [1.2, 0.4, 1.9], ..small }, 3.0),
     ] {
         for size in [json!({"distance": d}), json!({"distance": d, "distance2": 0.8 * d}), json!({"distance": d, "angle": "40 deg"})] {
             let want = chamfered_boss(part, &size, true, false).unwrap();
             let got = chamfered_boss(part, &size, false, false).unwrap_or_else(|e| panic!("{what}, {size}: {e}"));
             assert!((got - want).abs() < 1e-5, "{what}, {size}: {got} against {want}");
+        }
+    }
+    let partly_out = UnderAChamfer { boss: [1.2, 0.4, 1.9], ..small };
+    let mut built = 0;
+    for size in [equal, json!({"distance": 3, "distance2": 2.4}), json!({"distance": 3, "angle": "40 deg"})] {
+        let want = chamfered_boss(partly_out, &size, true, false).unwrap();
+        match chamfered_boss(partly_out, &size, false, false) {
+            Ok(got) => {
+                built += 1;
+                assert!((got - want).abs() < 1e-5, "a boss partly out, {size}: {got} against {want}");
+            }
+            Err(e) => assert!(e.contains("the chamfer would remove the"), "a boss partly out, {size}: {e}"),
+        }
+    }
+    assert!(built > 0, "a boss partly out is never built");
+}
+
+/// #41303: a blind hole in a boss under a wall that leans over it, drilled up through that wall, the hole's
+/// rim on the wall inside the blend's band, or the boss running into the wall. The blend is built as when
+/// it is made first, or refused, never another part with no message. Built on the wall carried on past its
+/// foot, it was kept square to the wall, not along the hole: 1.9868, 2.1982 and -0.4661 off in the first
+/// three, which 0.73.0 refused, 3.6791 and -0.2933 in the next two. In the last three the boss runs into
+/// the wall and the blend closed its hole whole, 2.2752, 9.5383 and 3.2450 too much.
+///
+/// The first part by hand, material over the floor column by column: 13621.79207.
+#[test]
+fn a_blend_beside_a_hole_that_runs_up_through_a_leaning_wall_is_right_or_refused() {
+    let part = |wall: [f64; 3], boss: [f64; 3], hole: [f64; 2]| UnderAChamfer { wall, boss, hole };
+    let first = part([19.29, 6.385, 29.5], [1.418, 1.214, 0.617], [0.95, 0.0]);
+    let by_hand = chamfered_boss(first, &json!({"distance": 4.915, "angle": "44.7 deg"}), true, false).unwrap();
+    assert!((by_hand - 13_621.792_07).abs() < 2e-5, "{by_hand}");
+    for (part, size, pin) in [
+        (first, json!({"distance": 4.915, "angle": "44.7 deg"}), false),
+        (part([10.72, 2.824, 20.8], [1.148, 0.808, 1.41], [0.581, 0.1078]), json!({"distance": 3.462, "angle": "52 deg"}), true),
+        (part([10.41, 3.616, 27.3], [1.042, 0.461, 1.861], [0.117, 0.0]), json!({"distance": 4.546, "distance2": 7.001}), false),
+        (part([8.23, 1.368, 32.7], [1.426, 1.292, 3.665], [0.556, 1.7674]), json!({"distance": 5.448, "distance2": 6.864}), false),
+        (part([8.35, 2.213, 21.9], [0.708, 0.32, 0.827], [0.196, 0.6]), json!({"distance": 3.651}), false),
+        (part([11.75, 1.741, 38.6], [1.182, 0.824, 3.713], [0.388, 0.0]), json!({"distance": 6.432, "angle": "42.5 deg"}), false),
+        (part([17.75, 4.061, 39.4], [2.085, 1.737, 2.347], [0.608, -2.6]), json!({"distance": 6.559}), true),
+        (part([25.38, 3.22, 46.3], [1.597, 1.479, 1.931], [0.4, -1.5555]), json!({"radius": 7.721}), true),
+    ] {
+        let want = chamfered_boss(part, &size, true, pin).unwrap();
+        if let Ok(got) = chamfered_boss(part, &size, false, pin) {
+            assert!((got - want).abs() < 2e-5, "{size}: {got} against {want}");
         }
     }
 }

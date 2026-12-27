@@ -149,6 +149,20 @@ pub trait CarryOnOps {
     /// # Errors
     /// The application's.
     fn keeps_features(&self, joined: &Self::Body) -> Result<bool, Self::Error>;
+    /// Whether the blend of the asked body with `face` carried on covers an opening of `face` that it
+    /// can't be kept over `face` for ([`super::covers_a_slanted_opening`]). `added`: the box of what the
+    /// blend adds, its least and its greatest corner.
+    /// `raised`: what stands on the face. `made`: the body with `face` carried on, and its blend.
+    ///
+    /// # Errors
+    /// The application's.
+    fn covers_a_slanted_opening(
+        &self,
+        face: &CarriedFace,
+        raised: &Raised,
+        made: [&Self::Body; 2],
+        added: [[f64; 3]; 2],
+    ) -> Result<bool, Self::Error>;
     /// Whether `rounded` (the blend of `carried`, the asked body with `face` carried on) rolled
     /// off the edge's other face onto a sharp edge of it.
     ///
@@ -554,7 +568,9 @@ fn over_holes<O: CarryOnOps>(
 /// too, the first route's failure.
 ///
 /// A face whose blend fails with the face carried on, that rolls off the other face and
-/// loses the carried face, or whose blend adds material behind the other face
+/// loses the carried face, whose blend covers a hole that runs through the face at an angle
+/// ([`CarryOnOps::covers_a_slanted_opening`]: kept square to the face, the blend would fill some of the
+/// hole and leave a gap beside it, solidcraft#41303), or whose blend adds material behind the other face
 /// ([`fills_behind_other`]), gives way to the next. After that last kind, the next face's blend is
 /// taken only where it has all of the blend that the one before it has in front of its other face,
 /// but for what stands over the open bores of that face ([`lacks_blend_of`]). `Ok(None)` where no face builds and none failed at a later step.
@@ -687,6 +703,16 @@ pub fn carry_on<O: CarryOnOps>(
         if !ops
             .keeps_features(&joined)
             .map_err(failed("checking the holes in the bosses beside the edge"))?
+        {
+            return Err(None);
+        }
+        let reaches = [
+            [bounds.min.x, bounds.min.y, bounds.min.z],
+            [bounds.max.x, bounds.max.y, bounds.max.z],
+        ];
+        if ops
+            .covers_a_slanted_opening(c, &raised, [&carried, &rounded], reaches)
+            .map_err(failed("checking the holes at an angle to the flat face"))?
         {
             return Err(None);
         }

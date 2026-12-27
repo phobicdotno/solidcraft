@@ -22,6 +22,10 @@ use crate::query::brep::BrepClassifier;
 use crate::surface::procedural_blend::chamfer::ChamferSize;
 use crate::topology::{edge, loopuse, Brep, EdgeId, FaceId};
 
+mod two_faces;
+
+pub use two_faces::bored_bosses_on_two_faces;
+
 /// How much wider than the band at the edge's middle a feature's rim may lie and still be
 /// watched: the band's width is read at one place, and a feature watched where the round
 /// misses it is only classified twice.

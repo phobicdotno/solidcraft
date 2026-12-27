@@ -1100,6 +1100,20 @@ impl solidcore_ops::CarryOnOps for CarryOn<'_> {
         rolled_off_other_face(self.body, rec, e, c.face, carried, rounded, c.along)
     }
 
+    fn covers_a_slanted_opening(
+        &self,
+        c: &solidcore_ops::CarriedFace,
+        raised: &solidcore_ops::Raised,
+        [carried, rounded]: [&Body; 2],
+        added: [[f64; 3]; 2],
+    ) -> Result<bool> {
+        let (Some((_, picked)), Some(form)) = (self.faces, self.body.ops_body()) else { return Ok(false) };
+        let (Some(carried), Some(rounded)) = (carried.ops_body(), rounded.ops_body()) else { return Ok(false) };
+        // (beside a hole at an angle nothing is taken as standing on the face)
+        solidcore_ops::covers_a_slanted_opening((&form.0, &form.1), (c, picked), raised.feet.is_empty(), [&carried.0, &rounded.0], added)
+            .map_err(|err| crate::body::ops_failure("checking the holes at an angle to the flat face", err))
+    }
+
     fn keeps_features(&self, joined: &Body) -> Result<bool> {
         let (Some(beside), Some(before), Some(after)) = (&self.beside, self.body.ops_body(), joined.ops_body()) else { return Ok(true) };
         let lost = solidcore_ops::lost_beside(&before.0, &before.1, beside.edge, beside.reach, &after.0)
