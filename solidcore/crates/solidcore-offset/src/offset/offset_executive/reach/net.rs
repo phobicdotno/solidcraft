@@ -4089,7 +4089,10 @@ mod tests {
             vec![0.0, 0.0, 1.0, 1.0],
         )
         .unwrap();
-        let n = net(&k, &Surface::from(BSplineSurface::from_gw_nurb(&patch)));
+        let surface = Surface::from(BSplineSurface::from_gw_nurb(&patch));
+        // (with a tolerance, as every part's net has: a crossing counts only within it, and none
+        // of a line slanted to the net is found to the last bit)
+        let n = Net::of(&k, &surface, 1e-6).unwrap().unwrap();
         let size = 145.0_f64.sqrt();
         let (x0, u) = (
             Vec3::new(7.5, 54.0, 5.0),
