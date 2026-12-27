@@ -93,7 +93,8 @@ fn a_side_that_weaves_about_a_bar_s_flat_and_bends_away_is_cut_as_drawn() {
 }
 
 /// Another such side, whose crossings the kernel can't cut as drawn: it is cut as before, with the
-/// weave, 0.00416 in all, put on the edge.
+/// weave, 0.00416 in all, put on the edge. So is its intersection with a bar on the flat's other side,
+/// which most of the plate lies in.
 #[test]
 fn a_weaving_side_that_cannot_be_cut_as_drawn_is_cut_as_before() {
     let side = [
@@ -119,6 +120,13 @@ fn a_weaving_side_that_cannot_be_cut_as_drawn_is_cut_as_before() {
     run(&mut s, "solid.combine", json!({"target": "P", "tools": ["T"], "operation": "cut"}));
     let got = volume_of_plate(&mut s);
     assert!(got < 116.273_365 && got > 116.273_364 - 0.004_161, "{got}");
+
+    let mut s = Session::default();
+    weaving_plate_and_bar(&mut s, &side);
+    run(&mut s, "solid.box", json!({"corner": [-1, 0, -1], "length": 27.19, "width": 8, "height": 3, "operation": "new", "body_name": "U"}));
+    run(&mut s, "solid.combine", json!({"target": "P", "tools": ["U"], "operation": "intersect"}));
+    let got = volume_of_plate(&mut s);
+    assert!((got - 116.273_364).abs() < 0.004_161, "inside: {got}");
 }
 
 /// The issue's plate, cut by its bar: both its dips are cut off, `0.0123784` in all from the spline.
