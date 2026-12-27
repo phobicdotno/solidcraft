@@ -253,8 +253,11 @@ fn install(body: &Body, made: &Body, seen: u64) -> Result<()> {
 /// not the chamfer's alone: another face bounds it (a hole's, a pin's, a step's), or it has more
 /// than one part; and where an end of the chamfer is not on the part (a wall too short for it).
 ///
-/// Where an end is `allowed` to lie past the part, never in it, the piece is all that the section
-/// holds: another one would lie between the chamfer's line and its end.
+/// Where an end is `allowed` to lie past the part, never in it, and one does, or the cut takes whole
+/// faces, the piece is all that the section holds: another one could lie between the chamfer's line
+/// and its end. With both ends on the edge's own two faces the section may hold more past them, as
+/// where a chamfer beside a bite, its line carried on, meets the bar again under the bite: only the
+/// piece at the edge is taken.
 ///
 /// # Errors
 /// The kernel's errors from the prism, the booleans and the pieces; the contract's refusals.
@@ -267,11 +270,11 @@ fn cut_from(
 ) -> Result<Option<Body>> {
     let solids = part.solid_count()?;
     let run = &cut.run;
-    let past = allowed == Ends::OnOrPastIt;
+    let mut whole = cut.in_its_way != InItsWay::Nothing;
     for p in run.backs {
         match part.classify_point([p.x, p.y, p.z])? {
             PointClass::OnBoundary => {}
-            PointClass::Outside if past => {}
+            PointClass::Outside if allowed == Ends::OnOrPastIt => whole = true,
             PointClass::Outside | PointClass::Inside => return Ok(None),
         }
     }
@@ -279,7 +282,7 @@ fn cut_from(
     let Some(within) = boolean(part.copy()?, prism, BooleanOp::Intersect)? else {
         return Ok(None);
     };
-    if past && within.solid_count()? != 1 {
+    if whole && within.solid_count()? != 1 {
         return Ok(None);
     }
     let mut pieces = blend_pieces(&within, run)?;
