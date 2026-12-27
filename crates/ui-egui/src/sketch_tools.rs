@@ -2536,7 +2536,11 @@ fn project_to_surface_click(app: &mut SolveApp, tool: &mut Tool, hits: &[Hit]) {
             // A curve the face's surface could not be continued far enough for stops short of its
             // end: say so, unless curves were left out, which is said instead.
             let cut = v.get("cut_at_edge").and_then(Value::as_array).is_some_and(|cut| !cut.is_empty());
-            if left_out.is_empty() && cut {
+            let hidden = v.get("part_hidden").and_then(Value::as_array).is_some_and(|hidden| !hidden.is_empty());
+            if left_out.is_empty() && hidden {
+                let text = tr!(app, "ui.project_surface_part_hidden").to_string();
+                app.set_status(text, false);
+            } else if left_out.is_empty() && cut {
                 let text = tr!(app, "ui.project_surface_cut_at_edge").to_string();
                 app.set_status(text, false);
             } else if left_out.is_empty() {

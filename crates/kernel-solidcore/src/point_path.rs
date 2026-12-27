@@ -325,18 +325,60 @@ pub fn project_onto_face_with_turns(
 /// the source lies on, which the projection goes on through. A line that runs in the plane starts
 /// outside the body. `false` where the line misses `face`.
 pub fn projection_hidden(body: &Body, face: usize, source: &Plane, piece: &(brep::Curve, [f64; 2]), direction: Vec3, on_source: f64) -> Result<bool> {
-    let bad = |what: &str| KernelError::Invalid(format!("projected curve: {what}"));
-    let (curve, [a, b]) = piece;
-    let eval = solidcore_ops::eval_curve::ExactCurve::new(curve).map_err(|_| bad("it does not evaluate"))?;
-    let mid = eval.point(0.5 * (a + b)).ok_or_else(|| bad("no middle point"))?;
+    let InFront { own, other } = in_front(body, face, source, piece, direction, on_source)?;
+    Ok(own || other)
+}
+
+/// [`projection_hidden`] by other faces of `body` alone: `false` too where `face` itself is met
+/// before the piece, as the near side of a ring is before its far one.
+pub fn projection_behind_another_face(
+    body: &Body,
+    face: usize,
+    source: &Plane,
+    piece: &(brep::Curve, [f64; 2]),
+    direction: Vec3,
+    on_source: f64,
+) -> Result<bool> {
+    let InFront { own, other } = in_front(body, face, source, piece, direction, on_source)?;
+    Ok(other && !own)
+}
+
+/// What a projection meets before a piece of its curve: the face it lies on, or another.
+struct InFront {
+    own: bool,
+    other: bool,
+}
+
+/// What stands in front of the middle of `piece` ([`projection_hidden`]).
+fn in_front(body: &Body, face: usize, source: &Plane, piece: &(brep::Curve, [f64; 2]), direction: Vec3, on_source: f64) -> Result<InFront> {
+    let mid = middle(piece)?;
     let size = body.size().max(1e-9);
     let start = solidcore_ops::measure::line_plane_point(source, mid, direction).unwrap_or(mid - direction * (2.0 * size));
     let ahead = start.dist(mid);
     let hits = body.face_hits_by_ray(start.into(), direction.into())?;
-    let own = hits.iter().filter(|h| h.face == face).map(|h| h.distance).min_by(|p, q| (p - ahead).abs().total_cmp(&(q - ahead).abs()));
-    let Some(own) = own else { return Ok(false) };
+    let at = hits.iter().filter(|h| h.face == face).map(|h| h.distance).min_by(|p, q| (p - ahead).abs().total_cmp(&(q - ahead).abs()));
+    let Some(at) = at else { return Ok(InFront { own: false, other: false }) };
     let apart = size * 1e-6;
-    Ok(hits.iter().any(|h| h.distance < own - apart && (h.face == face || h.distance > on_source)))
+    let before = |h: &solidcraft_kernel_api::FaceHit| h.distance < at - apart;
+    Ok(InFront {
+        own: hits.iter().any(|h| before(h) && h.face == face),
+        other: hits.iter().any(|h| before(h) && h.face != face && h.distance > on_source),
+    })
+}
+
+/// The point halfway along the parameters of `piece`, a curve a projection made.
+fn middle((curve, [a, b]): &(brep::Curve, [f64; 2])) -> Result<Vec3> {
+    let bad = |what: &str| KernelError::Invalid(format!("projected curve: {what}"));
+    let eval = solidcore_ops::eval_curve::ExactCurve::new(curve).map_err(|_| bad("it does not evaluate"))?;
+    eval.point(0.5 * (a + b)).ok_or_else(|| bad("no middle point"))
+}
+
+/// Whether a projection along `direction` goes out of `body` through face `face` at the middle of
+/// `piece`, a curve it made there: it meets the face from inside the material. Two pieces of one
+/// projection between which the face's outline, seen along `direction`, lies differ in this.
+/// `None` where the face has no normal there.
+pub fn projection_leaves_body(body: &Body, face: usize, piece: &(brep::Curve, [f64; 2]), direction: Vec3) -> Result<Option<bool>> {
+    Ok(body.face_normal_at(face, middle(piece)?)?.map(|normal| solidcore_ops::measure::cosine_between(normal.into(), direction.into()) > 0.0))
 }
 
 /// The face `face` of `body` through `at` cut along `along` by the plane through `at` that holds
