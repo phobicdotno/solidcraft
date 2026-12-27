@@ -757,7 +757,8 @@ fn named_vertex_of<'a>(bodies: impl Iterator<Item = &'a ModelBody> + Clone, at: 
             // on the body that has it: picked again by a point on it, a corner found the first
             // edge of any body through that corner, such as another body's edge running past
             // it, so a vertex took that edge's end (#8650).
-            bodies.clone()
+            bodies
+                .clone()
                 .find_map(|b| ends(b, crate::name_lookup::locate_edge(b, n, at).ok()?.edge))
                 // A piece of a seam that is whole again is that seam: it ends where the piece did, or
                 // where the piece's end has moved to (#41165). Only where no body has the piece: the
