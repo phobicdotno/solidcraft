@@ -143,6 +143,8 @@ fn bored_boss(
             around: Vec::new(),
             bores,
             brim,
+            // (every edge of its foot rises from `floor`: it covers no part of a hole there)
+            pit: None,
             fills: true,
             far: top,
             off,
