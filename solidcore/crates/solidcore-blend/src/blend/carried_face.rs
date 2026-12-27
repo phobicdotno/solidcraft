@@ -699,6 +699,10 @@ impl CoveredMouth {
 /// How far apart, in tolerances of the outlines, two curves drawn from the same edge may lie.
 const SAME_SIDE: f64 = 10.0;
 
+/// The holes read some way below a carried face, or above it: the depth they are read at, each hole
+/// with whether it runs square to the face over the further half of that, and the holes at half of it.
+type HolesDownTo = (f64, Vec<(Loop2, bool)>, Vec<Loop2>);
+
 /// The mouth of a hole in a carried face ([`raised`]).
 struct Mouth {
     /// The face with the piece of it the hole is in as its own ([`Raised::faces`]).
@@ -1054,8 +1058,8 @@ pub fn raised(
         let (a, b) = (middle(a), middle(b));
         crate::math::det::hypot(a.x - b.x, a.y - b.y) <= BORE_ASIDE * depth.abs()
     };
-    let holes_down_to = |b: &Brep, depth: f64| -> Result<(f64, Vec<(Loop2, bool)>, Vec<Loop2>)> {
-        let read = |depth: f64| -> Result<(f64, Vec<(Loop2, bool)>, Vec<Loop2>)> {
+    let holes_down_to = |b: &Brep, depth: f64| -> Result<HolesDownTo> {
+        let read = |depth: f64| -> Result<HolesDownTo> {
             let (deep, half) = (holes_at(b, depth)?, holes_at(b, 0.5 * depth)?);
             let holes = deep.into_iter().map(|hole| {
                 let square = half.iter().any(|o| still(&hole, o, depth));
