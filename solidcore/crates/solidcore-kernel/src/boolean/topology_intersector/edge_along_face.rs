@@ -184,6 +184,9 @@ const DRAWN_EDGE_PARTS: u8 = 32;
 /// against a point in it ([`points_in_dips`]): the point halfway down is then ten of them from both.
 const CLEAR_DIP: f64 = 20.0;
 
+/// How many parts of a dip its deepest place is looked for between.
+const DIP_PARTS: u8 = 16;
+
 /// The edge a classification object names (an edge or its use), with its B-rep.
 fn edge_of<O: ClassObject>(g: &impl ClassGeometry<O>, o: O) -> Option<(&Brep, EdgeId)> {
     match g.topology_entity(o)? {
@@ -210,10 +213,11 @@ fn side_classes<O>(pair: &FacePairIntersection<O>, second: bool) -> &[CurveClass
     }
 }
 
-/// The point halfway between `curve`, in the middle of each of `runs`, and each of `planes`, where
-/// the two are more than `deep` apart, and the points as far to either side of it off each of `ends`,
-/// the flat faces the curve's edge bounds: where the other body ends flush with one of those, the
-/// first lies on both boundaries and tells nothing, and one of the others is inside both bodies.
+/// The point halfway between `curve`, where each of `runs` lies furthest from each of `planes`, and
+/// that plane, where the two are more than `deep` apart (a dip need not be deepest in its middle), and
+/// the points as far to either side of it off each of `ends`, the flat faces the curve's edge bounds:
+/// where the other body ends flush with one of those, the first lies on both boundaries and tells
+/// nothing, and one of the others is inside both bodies.
 ///
 /// # Errors
 ///
@@ -228,9 +232,18 @@ fn points_in_dips(
 ) -> Result<Vec<[f64; 3]>> {
     let mut within = Vec::new();
     for (_, _, _, [s0, s1]) in runs {
-        let point = curve.evaluate_point(k, 0.5 * (s0 + s1))?;
+        // not its ends, which lie on the plane or at the end of the edge
+        let points = (1..DIP_PARTS)
+            .map(|i| curve.evaluate_point(k, s0 + (s1 - s0) * f64::from(i) / f64::from(DIP_PARTS)))
+            .collect::<Result<Vec<_>>>()?;
         for plane in planes {
-            let (distance, rounding) = plane.signed_distance(point);
+            let deepest = points
+                .iter()
+                .map(|&point| (point, plane.signed_distance(point)))
+                .max_by(|(_, (a, _)), (_, (b, _))| a.abs().total_cmp(&b.abs()));
+            let Some((point, (distance, rounding))) = deepest else {
+                continue;
+            };
             if distance.abs() - rounding > deep {
                 let halfway = point - plane.unit_normal * (0.5 * distance);
                 let off = |end: &PlanePos| end.unit_normal * (0.5 * distance);

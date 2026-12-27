@@ -173,7 +173,9 @@ mod smlib {
     ///
     /// A merge can lose a dip that was cut, where the outline all but touches the plane between two
     /// of them: the body is sound and a piece is missing. Such an answer is refused where the other
-    /// way has no right one, by a point in the dip ([`refuted`]).
+    /// way has no right one, by a point in the dip ([`refuted`]). An intersection the other way that
+    /// misses a dip is no answer either, where the first way fails: the dip is a piece of its own there.
+    /// A cut or a join is: it has the dip on its edge, as a weave.
     pub(crate) fn boolean(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
         let dips = solidcore_ops::session::DrawnDips::cut();
         let first = boolean_with_dips(a, b, op, &dips);
@@ -188,7 +190,8 @@ mod smlib {
         };
         // a body that lost a dip it was to cut is no answer, however sound
         let Some(lost) = lost_one(&first) else {
-            return solidcore_ops::session::settling_by(first, as_before, sound);
+            let whole = |r: &Result<Option<Body>>| op != BoolOp::Intersect || lost_one(r).is_none_or(|e| stopped(&e));
+            return solidcore_ops::session::settling_by(first, as_before, |r| sound(r) && whole(r));
         };
         if stopped(&lost) {
             return Err(lost);

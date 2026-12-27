@@ -158,7 +158,8 @@ fn the_issue_s_plate_is_cut_by_its_bar() {
 }
 
 /// A spline that stands in for an arc stays within 0.003 mm of a cylinder of that radius all along
-/// and crosses it: such an edge is put on the cylinder, as before, and the two still combine.
+/// and crosses it: such an edge is put on the cylinder, as before, and the two still combine. The last one
+/// stays outside the cylinder and touches it at its ends alone, so the join leaves two bodies.
 #[test]
 fn a_spline_drawn_for_an_arc_still_combines_with_the_cylinder() {
     for k in [0.5518, 0.5519150244935106, 0.5525] {
@@ -173,7 +174,8 @@ fn a_spline_drawn_for_an_arc_still_combines_with_the_cylinder() {
             run(&mut s, "solid.combine", json!({"target": "P", "tools": ["T"], "operation": operation}));
             let ring = 3.0 * (225.0 - 25.0 * std::f64::consts::PI);
             let want = if operation == "join" { ring + 400.0 * std::f64::consts::PI } else { ring };
-            let got = volume_of_plate(&mut s);
+            let m = run(&mut s, "inspect.measure", json!({}));
+            let got: f64 = m["bodies"].as_array().unwrap().iter().map(|b| b["volume_mm3"].as_f64().unwrap()).sum();
             // (the spline's own area is off the arc's by up to 0.003 along 15.7)
             assert!((got - want).abs() < 0.15, "{operation} {k}: {got} for {want}");
         }
