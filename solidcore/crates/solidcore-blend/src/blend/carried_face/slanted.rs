@@ -9,7 +9,7 @@ use super::{
     OrientType, BORE_ASIDE,
 };
 use crate::geom::vector2d::Point2;
-use crate::prism::profile::Loop2;
+use crate::prism::profile::{Loop2, Seg2};
 use crate::{Brep, Kernel, Point3, Result, Vec3};
 
 /// The least cosine between a hole's axis and the face's normal at which it opens on the face: the walls
@@ -156,7 +156,7 @@ fn in_a_bite(outline: &Loop2, bite: &Loop2, at: Point2, off: f64) -> Vec<Point2>
 /// A corner, from which neither way or both lead into it, is left out.
 fn just_inside(outline: &Loop2, part: &Loop2, off: f64) -> Vec<Point2> {
     let mut found = Vec::new();
-    for s in part.segs.iter().step_by(EVERY) {
+    for s in segments_read(part) {
         // the middle of a side of the polygon: `part` may close with one that is none of the outline's
         let (a, b, p) = (s.point_at(0.0), s.point_at(1.0), s.point_at(0.5));
         let (x, y) = (b.x - a.x, b.y - a.y);
@@ -175,7 +175,16 @@ fn just_inside(outline: &Loop2, part: &Loop2, off: f64) -> Vec<Point2> {
     found
 }
 
+/// The segments of an outline that are read: the first of every [`EVERY`].
+fn segments_read(outline: &Loop2) -> impl Iterator<Item = &Seg2> + '_ {
+    outline
+        .segs
+        .iter()
+        .zip((0..EVERY).cycle())
+        .filter_map(|(s, nth)| (nth == 0).then_some(s))
+}
+
 /// The points an outline is read at.
 fn points(outline: &Loop2) -> impl Iterator<Item = Point2> + '_ {
-    outline.segs.iter().step_by(EVERY).map(|s| s.point_at(0.0))
+    segments_read(outline).map(|s| s.point_at(0.0))
 }
