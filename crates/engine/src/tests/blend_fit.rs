@@ -4353,7 +4353,6 @@ fn a_chamfer_of_a_strips_two_edges_names_the_distance_that_fits() {
     run(&mut s, "solid.chamfer", chamfer(named));
 }
 
-
 /// A rod revolved about `axis` (in the XZ plane), `size[0]` wide at its foot and `size[1]` high, its
 /// wall widening by `wall` per mm and its sketch plane turned by `tilt` off square to the axis, the
 /// rim at its top blended by 1 mm with `command`: its volume, or the refusal.
