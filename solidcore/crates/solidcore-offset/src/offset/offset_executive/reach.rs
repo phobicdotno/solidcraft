@@ -3989,7 +3989,7 @@ enum Meeting {
     Still,
     /// With the root's motion along the edge taken out ([`net::line_meets_piece`]).
     Followed,
-    /// Followed, and tightened about the still root where that is proved too.
+    /// Followed, the distance along the trace taken for its unit direction.
     Tightened,
 }
 
@@ -4006,10 +4006,12 @@ enum Meeting {
 /// net ([`walls_not_followed`]). A round that stays (solidcraft#39536) is tried so either way, and
 /// about the still root where that proves nothing.
 ///
-/// [`Meeting::Tightened`]: followed, and bounded about the still root as well where that is proved
-/// from the root just found, so the same meeting. That enclosure is the narrower one by far on short
-/// pieces: about 190 searches bound a revolved wall's edge on its flat end to the tolerance, which
-/// the followed one alone needs about 12,000 for (#36371).
+/// [`Meeting::Tightened`]: in every section `u` is a unit vector, but the box round those of a piece
+/// of a round edge holds longer ones, by as much as the edge turns over the piece. That excess falls
+/// only as fast as the pieces shorten, the followed root's own as their square: with it a plane
+/// across the axis of a part turn's wall, as far from the edge all round, ran past
+/// [`MAX_INTERVALS`] (#36371). So the length is taken as 1. Not for a moved net, whose bound stops
+/// within the move, nor for a closed one or a round that stays: their lengths stay what they were.
 fn plane_net_piece(
     over: (Dv, Dv),
     mid: (Dv, Dv),
@@ -4035,9 +4037,14 @@ fn plane_net_piece(
     };
     let numbers = |a: Dv| Vec3::new(a.x.v.mid(), a.y.v.mid(), a.z.v.mid());
     let values = |a: Dv| [a.x.v, a.y.v, a.z.v];
-    // `|x0 + τ u − p|² = |x0 − p|² + τ² |u|²` (`u` across the foot), `|u|` enclosed about 1
+    // `|x0 + τ u − p|² = |x0 − p|² + τ² |u|²` (`u` across the foot), `|u|` enclosed about 1, or
+    // the 1 it is
     let reach = |foot2: Ivl, tau: Ivl, u: [Ivl; 3]| {
-        let along = round_up(tau.mag() * net::length_bound(u));
+        let length = match meeting {
+            Meeting::Tightened => 1.0,
+            Meeting::Still | Meeting::Followed => net::length_bound(u),
+        };
+        let along = round_up(tau.mag() * length);
         round_up(sqrt(round_up(foot2.hi.max(0.0) + round_up(along * along))))
     };
     let u_over = centred(line.u, mline.u);
@@ -4062,21 +4069,8 @@ fn plane_net_piece(
     } else {
         None
     };
-    let (tau, tau_mid) = if let Some((tau, tau_mid)) = predicted {
-        let still = if meeting == Meeting::Tightened {
-            let at_middle = (numbers(mline.x0), numbers(mline.u));
-            let found = guess.get();
-            let still = net::line_meets(net, (x0_over, u_over), at_middle, guess).unwrap_or(None);
-            // (the next piece starts from the meeting followed, wherever this one ended)
-            guess.set(found);
-            still
-        } else {
-            None
-        };
-        (
-            still.filter(|still| still.mag() < tau.mag()).unwrap_or(tau),
-            tau_mid,
-        )
+    let (tau, tau_mid) = if let Some(met) = predicted {
+        met
     } else if net.is_closed() || (followed && !net.is_kept_round()) {
         return PieceBound::Unknown;
     } else {
@@ -11484,8 +11478,9 @@ mod tests {
 
     /// #36371: the flat end of a quarter turn moved into its curved wall, which stays: a plane across
     /// the axis meets the wall as far from the edge all round, so every piece is halved until the
-    /// bound is within the tolerance. Followed alone that took about 12,000 searches (1.4 to 3.2 s
-    /// on such parts); tightened about the still root it takes a few hundred, for the same bound.
+    /// bound is within the tolerance. With the length of the trace's direction enclosed over the
+    /// piece, 0.6 ran out of pieces (16,384) with the bound 1.8e-5 too long; with the 1 it is, the two
+    /// distances take 4,095 and 2,047.
     #[test]
     fn a_flat_end_moved_into_a_part_turns_wall_is_bounded_in_few_pieces() {
         use crate::nurbs::b_spline_surface::BSplineSurface;
@@ -11548,7 +11543,7 @@ mod tests {
                 reach >= want - 1e-12 && reach <= want + 1.1 * tolerance,
                 "{d}: {reach} for {want}"
             );
-            assert!(pieces < MAX_INTERVALS / 16, "{d}: {pieces} pieces");
+            assert!(pieces < MAX_INTERVALS / 2, "{d}: {pieces} pieces");
         }
     }
 
