@@ -44,6 +44,10 @@ use crate::{Brep, Kernel, Point3, Result, SolidError, Vec3};
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
+mod slanted;
+
+pub use slanted::slanted_openings;
+
 const OP: &str = "blend::carried_face::carried_faces";
 
 /// How far from 0 the cosine between two directions may be for them to be square to each
@@ -348,6 +352,19 @@ impl CarriedFace {
     /// As [`past_edge_outline`].
     pub fn past_edge(&self, room: f64) -> Result<[[f64; 2]; 4]> {
         past_edge_outline(self.length, self.ends, &self.outline, self.other_side, room)
+    }
+
+    /// How far over the face, along its normal, the box between the corners `lo` and `hi` reaches; 0
+    /// where all of it lies behind the face.
+    #[must_use]
+    pub fn height_of(&self, [lo, hi]: [[f64; 3]; 2]) -> f64 {
+        let up = self.along.cross(self.across);
+        let from = self.origin;
+        let furthest = |up: f64, lo: f64, hi: f64| (up * lo).max(up * hi);
+        let height = furthest(up.x, lo[0] - from.x, hi[0] - from.x)
+            + furthest(up.y, lo[1] - from.y, hi[1] - from.y)
+            + furthest(up.z, lo[2] - from.z, hi[2] - from.z);
+        height.max(0.0)
     }
 }
 

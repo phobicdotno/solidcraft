@@ -4228,6 +4228,28 @@ fn blend_impl_tried(
     // a round over a hole or boss inside its band: refused where it would lose it
     // ([`band_features`], solidcraft#33635-#33637, #36692)
     let over = |body: &Body, order: Option<&crate::Order>, sizes: &[f64]| {
+        // a chamfer over a boss with a hole in its top: the hole goes on up through it
+        // ([`band_features::chamfer_over`], solidcraft#41303)
+        if kind == Blend::Chamfer
+            && setbacks.is_empty()
+            && edge_turns.is_empty()
+            && sizes.iter().all(|&s| s.is_finite() && s > 0.0)
+        {
+            let widest = sizes.iter().copied().fold(0.0, f64::max);
+            return band_features::chamfer_over(
+                body,
+                order,
+                edges,
+                ChamferSize::Distances([widest; 2]),
+                |copy, copy_order| {
+                    held_or_one_offset(
+                        copy,
+                        || build(copy, Some(copy_order), sizes),
+                        || round_the_rim(copy, Some(copy_order), sizes),
+                    )
+                },
+            );
+        }
         if matches!(kind, Blend::Round | Blend::Curvature | Blend::Chord)
             && setbacks.is_empty()
             && edge_turns.is_empty()
@@ -5162,7 +5184,8 @@ fn note_carried_past(size: Option<(f64, Option<Vec3>)>) {
 /// `run`; where it fails without naming a size, though a session of it built a blend with a
 /// round carried on behind a notch (its result was then found unusable, or a hole lost), the
 /// refusal for its size that round would have had without that: too large, with the kernel's
-/// estimate.
+/// estimate. A chamfer refused for the hole it would fill keeps that refusal: a smaller one may
+/// fill it too.
 fn or_size_carried_past(run: impl FnOnce() -> Result<Blended>) -> Result<Blended> {
     let was = CARRIED_PAST.with(|c| c.replace(None));
     let made = run();
@@ -5173,7 +5196,10 @@ fn or_size_carried_past(run: impl FnOnce() -> Result<Blended>) -> Result<Blended
             if !sized
                 && !matches!(
                     e,
-                    Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile
+                    Error::Cancelled
+                        | Error::OutOfFuel { .. }
+                        | Error::ChangedMeanwhile
+                        | Error::ChamferFeatureLost { .. }
                 ) =>
         {
             Err(Error::TooLarge {
@@ -11385,6 +11411,90 @@ fn carried_faces_impl(
     })?
 }
 
+/// How many heights over the face [`covers_a_slanted_opening`] reads each point at, closer together the
+/// nearer they are to it: a blend is thin over its contact line.
+const HEIGHTS: u32 = 24;
+
+/// Whether the blend `rounded` of `carried`, which is `body` with its face `c` carried on, covers an
+/// opening of that face whose hole runs through it at an angle: somewhere square over one of the kernel's
+/// points there ([`solidcore::blend::carried_face::slanted_openings`]) is material of `rounded` and clear
+/// of `carried`. `added`: the least and the greatest corner of the box of what the blend adds, past which
+/// nothing is read. `picked`: the edge the blend is of; it and `c` are indexed by `order`. `feet`: whether
+/// the feet of what stands on the face are read as well.
+///
+/// # Errors
+/// [`Error::Argument`] for an index past the faces or the edges; the kernel's refusals; those of
+/// [`Body::copy_with_order`] and of the classifications.
+pub fn covers_a_slanted_opening(
+    (body, order): (&Body, &crate::Order),
+    (c, picked): (&CarriedFace, usize),
+    feet: bool,
+    [carried, rounded]: [&Body; 2],
+    added: [[f64; 3]; 2],
+) -> Result<bool> {
+    let (copy, mapped) = body.copy_with_order(order)?;
+    let (openings, up) = with_body("slanted_openings", &copy, |k, b| {
+        let (Some(&face), Some(&e)) = (mapped.faces.get(c.face), mapped.edges.get(picked)) else {
+            return Ok(Err(Error::Argument));
+        };
+        let face = kernel_carried_face(c, face);
+        let openings = solidcore::blend::carried_face::slanted_openings(k, b, &face, e, feet)?;
+        let up = face.along.cross(face.across) * face.height_of(added);
+        Ok(Ok((openings, up)))
+    })??;
+    let mut points: Vec<[f64; 3]> = Vec::new();
+    for from in openings {
+        points.extend((1..=HEIGHTS).map(|i| {
+            let share = f64::from(i) / f64::from(HEIGHTS);
+            let p = from + up * (share * share);
+            [p.x, p.y, p.z]
+        }));
+    }
+    if points.is_empty() {
+        return Ok(false);
+    }
+    let on_side = |of: &Body, points: &[[f64; 3]], side| -> Result<Vec<[f64; 3]>> {
+        let mut found = Vec::new();
+        for (&p, read) in points.iter().zip(of.classify_points(points)?) {
+            match read {
+                Ok(read) if read == side => found.push(p),
+                Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(found)
+    };
+    let blended = on_side(rounded, &points, crate::PointClass::Inside)?;
+    if blended.is_empty() {
+        return Ok(false);
+    }
+    // (one on the side of what stands there tells nothing)
+    Ok(!on_side(carried, &blended, crate::PointClass::Outside)?.is_empty())
+}
+
+/// `c` as the kernel has it, its face `face`, without what it says of the other face.
+fn kernel_carried_face(
+    c: &CarriedFace,
+    face: solidcore::topology::FaceId,
+) -> solidcore::blend::carried_face::CarriedFace {
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    solidcore::blend::carried_face::CarriedFace {
+        face,
+        origin: v(c.origin),
+        along: v(c.along),
+        across: v(c.across),
+        outline: c.outline,
+        length: c.length,
+        ends: c.ends,
+        depth: c.depth,
+        reach: c.reach,
+        contact: c.contact,
+        other_side: c.other_side,
+        other: None,
+        other_turns: None,
+    }
+}
+
 fn carried_face_indices(
     k: &mut Kernel,
     b: &mut Brep,
@@ -11521,22 +11631,7 @@ pub fn raised_ordered(
         let (Some(&face), Some(&e)) = (mapped.faces.get(c.face), mapped.edges.get(picked)) else {
             return Ok(Err(Error::Argument));
         };
-        let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
-        let carried = solidcore::blend::carried_face::CarriedFace {
-            face,
-            origin: v(c.origin),
-            along: v(c.along),
-            across: v(c.across),
-            outline: c.outline,
-            length: c.length,
-            ends: c.ends,
-            depth: c.depth,
-            reach: c.reach,
-            contact: c.contact,
-            other_side: c.other_side,
-            other: None,
-            other_turns: None,
-        };
+        let carried = kernel_carried_face(c, face);
         let raised = solidcore::blend::carried_face::raised(k, b, &carried, e, down_to_the_face)?;
         let faces: Option<Vec<usize>> = raised
             .faces
@@ -14053,35 +14148,50 @@ fn chamfer_sides_tried(
     in_turn: InTurn,
 ) -> Result<()> {
     let equal = matches!(second, ChamferSecond::Distance(d) if d == distance);
-    let executives = |body: &Body, order: Option<&crate::Order>| {
-        or_refused_at_the_wall(|| {
-            chamfer_sides_by_executives(
-                body, order, edges, along, distance, second, contract, in_turn,
-            )
-        })
-    };
-    // (not upstream) beside a round face, at the size asked wherever it fits
     let sized = in_turn == InTurn::No && sides_ok(edges, along, distance, second);
-    let made = if sized {
-        let asked = sized_cut::Asked {
-            body,
-            order,
-            edges,
-            along,
-            size: side_size(distance, second),
-            contract,
+    let whole = |body: &Body, order: Option<&crate::Order>| {
+        let executives = |body: &Body, order: Option<&crate::Order>| {
+            or_refused_at_the_wall(|| {
+                chamfer_sides_by_executives(
+                    body, order, edges, along, distance, second, contract, in_turn,
+                )
+            })
         };
-        sized_cut::at_the_size_asked(asked, executives)
-    } else {
-        executives(body, order)
-    };
-    match made {
-        Err(refused) if equal && in_turn == InTurn::No => {
-            let each = vec![distance; edges.len()];
-            cut_where_refused(body, order, edges, &each, contract, None, true, refused).map(|_| ())
+        // (not upstream) beside a round face, at the size asked wherever it fits
+        let made = if sized {
+            let asked = sized_cut::Asked {
+                body,
+                order,
+                edges,
+                along,
+                size: side_size(distance, second),
+                contract,
+            };
+            sized_cut::at_the_size_asked(asked, executives)
+        } else {
+            executives(body, order)
+        };
+        match made {
+            Err(refused) if equal && in_turn == InTurn::No => {
+                let each = vec![distance; edges.len()];
+                cut_where_refused(body, order, edges, &each, contract, None, true, refused)
+                    .map(|_| ())
+            }
+            made => made,
         }
-        made => made,
+    };
+    // over a boss with a hole in its top, as an equal chamfer ([`band_features::chamfer_over`]);
+    // a turn's own losses are read on the whole chamfer
+    if sized {
+        let size = side_size(distance, second);
+        let over = band_features::chamfer_over(body, order, edges, size, |copy, copy_order| {
+            whole(copy, Some(copy_order))
+        })?;
+        if over.is_some() {
+            return Ok(());
+        }
     }
+    whole(body, order)
 }
 
 /// (not upstream) An equal chamfer of `edges` (distances `each`) that everything else has `refused`,

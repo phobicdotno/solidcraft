@@ -40,6 +40,12 @@ pub fn round_loses_a_feature(code: &ErrorCode) -> bool {
     code.kind == solidcore_ops::FailureCode::OPS && code.operation == "BandFeatureLost"
 }
 
+/// As [`round_loses_a_feature`], for a chamfer ([`solidcore_ops::Error::ChamferFeatureLost`]).
+#[must_use]
+pub fn chamfer_loses_a_feature(code: &ErrorCode) -> bool {
+    code.kind == solidcore_ops::FailureCode::OPS && code.operation == "ChamferFeatureLost"
+}
+
 /// Forgets the last failed call on this thread: before the work whose failure [`code_in`] is
 /// asked about.
 pub fn clear() {
