@@ -11475,7 +11475,7 @@ pub fn covers_a_slanted_opening(
 /// `c` as the kernel has it, its face `face`, without what it says of the other face.
 fn kernel_carried_face(
     c: &CarriedFace,
-    face: solidcore::topology::FaceId,
+    face: FaceId,
 ) -> solidcore::blend::carried_face::CarriedFace {
     let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     solidcore::blend::carried_face::CarriedFace {
