@@ -64,7 +64,7 @@ pub fn bored_bosses_on_two_faces(
                 {
                     continue;
                 }
-                if let Some(boss) = ignored(bored_boss(k, b, floor, &rim, sides, &supports))? {
+                if let Some(boss) = ignored(bored_boss(k, b, floor, &rim, &sides, &supports))? {
                     found.extend(boss);
                 }
             }
@@ -98,7 +98,7 @@ fn bored_boss(
     b: &mut Brep,
     floor: FaceId,
     rim: &[EdgeId],
-    sides: BTreeSet<FaceId>,
+    sides: &BTreeSet<FaceId>,
     supports: &BTreeSet<FaceId>,
 ) -> Result<Option<BandIsland>> {
     let (Some(at), Some(&first)) = (middle_of(k, b, rim)?, rim.first()) else {
@@ -110,7 +110,7 @@ fn bored_boss(
     let up: Vec3 = face_normal_at_edge(k, b, first, floor, fu)?.normal.value;
     let zone = brep_zone_tol_3d(k, b, SmallTopoType::NormalSize);
     let mut tops: BTreeSet<FaceId> = BTreeSet::new();
-    for &side in &sides {
+    for &side in sides {
         for g in crate::topology::face::p4::edges(b, side, None, false, None)? {
             tops.extend(edge::faces(b, g, None)?);
         }
@@ -128,13 +128,14 @@ fn bored_boss(
         if height <= 2.0 * zone || normal.is_none_or(|n| n.value.dot(up) < LEVEL_TOP) {
             continue;
         }
-        let (bores, brim) = bored(k, b, top, (height, up), zone)?;
+        // (without the hole's own faces, so that it is read by its mouth alone)
+        let mut faces = sides.clone();
+        faces.insert(top);
+        let (bores, brim) = bored(k, b, (&faces, top), (height, up), zone)?;
         if bores.is_empty() {
             continue;
         }
         let off = up * -probe_step(height, zone);
-        let mut faces = sides;
-        faces.insert(top);
         return Ok(Some(BandIsland {
             faces,
             at,
