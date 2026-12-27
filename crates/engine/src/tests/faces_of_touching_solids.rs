@@ -358,7 +358,7 @@ fn a_shell_hollows_every_solid_that_touches_another() {
 fn a_shell_to_the_outside_has_walls_on_every_face_of_touching_solids() {
     let beside: Cuboid = [[10.0, 3.0, 3.0], [20.0, 13.0, 13.0]];
     for order in [[LOW, beside], [beside, LOW]] {
-        for thickness in [0.3, 0.7, 1.3] {
+        for thickness in [0.3_f64, 0.7, 1.3] {
             for (direction, out) in [("outside", thickness), ("both", thickness / 2.0)] {
                 let mut s = inserted(&order);
                 run(&mut s, "solid.shell", json!({"faces": [], "body": "Import", "thickness": thickness, "direction": direction}));
