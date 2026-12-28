@@ -326,7 +326,7 @@ fn a_leaning_wall_moved_after_the_end_keeps_its_lip() {
     for (case, faces, distance, want) in moves {
         let mut s = revolved([11.16, 15.879, 10.623, 7.681], turn);
         run(&mut s, "solid.transform_face", json!({"face": at(3.0, 0.0), "translate": [0, 0, 0.5346]}));
-        starts_as(&mut s, case, 3273.363_992);
+        starts_as(&mut s, case, 3_273.363_992);
         let done = s.execute("solid.offset_face", &json!({"faces": faces, "distance": distance}));
         wrong.extend(built_or_refused(&mut s, case, done, want));
     }
@@ -372,7 +372,7 @@ fn a_spline_wall_the_end_meets_twice_keeps_its_lip() {
     let mut wrong = Vec::new();
     for (moved, points, wall, d, want) in moves {
         let mut s = part(points);
-        starts_as(&mut s, moved, if moved.starts_with("leaning") { 2706.114_617 } else { 5370.841_523 });
+        starts_as(&mut s, moved, if moved.starts_with("leaning") { 2_706.114_617 } else { 5_370.841_523 });
         let done = if let Some([r, z]) = wall {
             s.execute("solid.offset_face", &json!({"faces": [at(r, z)], "distance": d}))
         } else {
@@ -398,7 +398,7 @@ fn a_spline_wall_the_end_meets_twice_keeps_its_lip() {
 #[test]
 fn a_second_move_under_a_smaller_lip_keeps_it() {
     let parts = [
-        ([7.951, 10.176, 6.981, 3.968], 331.71_f64, "solid.transform_face", [0.2296, 0.8272], [1086.764_300, 983.4787]),
+        ([7.951, 10.176, 6.981, 3.968], 331.71_f64, "solid.transform_face", [0.2296, 0.8272], [1_086.764_300, 983.4787]),
         ([8.545, 9.574, 8.465, 1.766], 197.34, "solid.offset_face", [0.1827, 0.4466], [247.056_030, 198.6627]),
         ([3.449, 4.039, 3.483, 0.883], 126.39, "solid.transform_face", [0.0237, 0.1066], [14.942_505, 13.657_565]),
     ];
