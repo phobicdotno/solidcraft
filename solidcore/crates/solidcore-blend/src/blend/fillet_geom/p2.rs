@@ -1976,6 +1976,27 @@ fn corner_contact(
 /// faces hold elsewhere; with `own` that is shown ([`corner_contact`]). `None` where `vertex` ends
 /// neither end of the solver's edge, or the section is not found.
 ///
+/// Where no section is found in the vertex's plane, it is solved once more with a closed face
+/// wrapped across its seam ([`SeamDomain::Wrapped`]). Where the side edge is a seam, the vertex
+/// lies on it, and the contact may lie just past it. Bounded at the seam, the solve let the plane
+/// move and answered with one the faces hold anywhere: on a bored ball the one at the bore's other
+/// rim, and the rail ended there (solidcraft#39297). But the solve across the seam lets the plane
+/// move too, and can end at the other rim where the bounded one had found nothing. So a section in
+/// the vertex's plane is taken before any other, and of two off it the one nearer the vertex. One off
+/// it that only the solve across the seam found is taken only where it lies nearer the vertex than
+/// the side edge's far end ([`at_this_end`]). Otherwise the end is looked for as without a section.
+///
+/// Only on a side edge that ends at the vertex. Where a cylinder's seam lies past the end of the
+/// edge, it parts the rim there in two, and the end is looked for on the piece past the seam too.
+/// The section across the seam lies on that piece, but the rail does not end there: taken, a round
+/// that builds without it came out as no closed solid (solidcraft#39942).
+///
+/// A chamfer that keeps one offset along its edge ([`keeps_one_offset`]) takes no section across the
+/// seam: where the wedge varies its setback is not the size asked but where the wedge was measured,
+/// and it is made so only where it always was, not where the seam alone had it refused. One 5 wide
+/// came out from 4 to 6.8 wide so (solidcraft#39942). One offset on a wedge that doesn't vary is exact,
+/// but nothing here tells the two apart, so on purpose it goes without as well.
+///
 /// # Errors
 ///
 /// Those of the topology queries, the section, the evaluation and the drop.
@@ -1989,7 +2010,38 @@ fn corner_section_on_side_edge(
     interval: &Extent1d,
     own: bool,
 ) -> Result<Option<CornerGuess>> {
-    let contact = corner_contact(k, ops, target, vertex, rail_index, own)?;
+    let bounded = corner_contact(k, ops, target, vertex, rail_index, own)?;
+    let Some(at) = vertex else {
+        return Ok(None);
+    };
+    let at = vertex::point(target, at)?;
+    // (a section shown to be of this edge was solved across the seam already)
+    let contact = if bounded.is_some_and(|c| c.in_plane || c.other.is_some())
+        || keeps_one_offset(ops.solver())
+        || !(edge::start_vertex(target, side_edge)? == vertex
+            || edge::end_vertex(target, side_edge)? == vertex)
+    {
+        bounded
+    } else {
+        let saved = ops.solver().seam_domain;
+        ops.solver_mut().seam_domain = SeamDomain::Wrapped;
+        let wrapped = corner_section_contact(k, ops, target, vertex, rail_index);
+        // the solver's own flag back, whatever the solve did
+        ops.solver_mut().seam_domain = saved;
+        // On purpose, any failure of this second look but a stop leaves what the first found, one not
+        // certified or not ported too: it only proposes where the rail's end is looked for first, and
+        // without it the end is looked for as before.
+        let wrapped = match wrapped {
+            Err(e) if e.is_cancelled() => return Err(e),
+            found => found.unwrap_or(None),
+        };
+        match (bounded, wrapped) {
+            (_, Some(c)) if c.in_plane => Some(c),
+            (Some(b), Some(c)) if c.point.distance(at) < b.point.distance(at) => Some(c),
+            (None, Some(c)) if at_this_end(k, target, side_edge, interval, c.point, at)? => Some(c),
+            (b, _) => b,
+        }
+    };
     let Some(contact) = contact else {
         return Ok(None);
     };
@@ -2014,6 +2066,42 @@ fn corner_section_on_side_edge(
         in_plane: contact.in_plane,
         other: contact.other,
     }))
+}
+
+/// Whether `solver` traces a chamfer by the one offset its size gives at the wedge it was measured
+/// at, not by its size at every station
+/// ([`crate::surface::procedural_blend::chamfer::ChamferDefinition::station_size`]).
+fn keeps_one_offset(solver: &FilletSolver) -> bool {
+    solver.chamfer.is_some() && solver.station_size().is_none()
+}
+
+/// Whether `p` lies nearer the corner `at` than the end of `side_edge`'s `interval` further from it.
+/// `false` for an edge without a curve.
+///
+/// # Errors
+///
+/// Those of the curve's evaluation.
+fn at_this_end(
+    k: &Kernel,
+    target: &Brep,
+    side_edge: EdgeId,
+    interval: &Extent1d,
+    p: Point3,
+    at: Point3,
+) -> Result<bool> {
+    let Some(curve) = edge::curve(target, side_edge)? else {
+        return Ok(false);
+    };
+    let [a, b] = [
+        curve.evaluate_point(k, interval.min())?,
+        curve.evaluate_point(k, interval.max())?,
+    ];
+    let far = if a.distance(at) > b.distance(at) {
+        a
+    } else {
+        b
+    };
+    Ok(p.distance(at) < p.distance(far))
 }
 
 // ---- sm_SrfSrfIntersection --------------------------------------------------------------
@@ -4965,7 +5053,6 @@ impl FilletBrep {
     /// `depth` counts those continuations (at most
     /// [`crate::blend::blend_corner::end::SIDE_EDGE_CHAIN_STEPS`], then `SM_ERR`; the fork
     /// has no bound).
-    #[allow(clippy::too_many_arguments)]
     /// Not upstream (#23834): the face the rail at `rail_index` lies on (its original face),
     /// where the corner is a convex round's End on its end face: only there does the rail end
     /// on the end face's tangent continuation past its side edge
