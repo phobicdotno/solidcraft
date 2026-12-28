@@ -11,21 +11,23 @@ const FORMAT: &str = "solidcraft-model-cache/10";
 // Only caches with drafted or separate walls need a reader that understands them. A reader
 // that sees the old format could turn the difference into permanent base features. A design
 // with both names both, so a reader that knows only one of them evaluates it again.
+// So does one with distances that an older reader keeps but doesn't build by (`own_distances`
+// lists the kinds of features that have them, which `SavedModel::reads_own_distances` compares).
 // A cache without its final state (#33879) says so too: a reader that takes another build's cache
 // to show it would build the rest of it on that build's states.
 fn model_format(records: &Value) -> String {
     let has = |key: &str| records.get(key).and_then(Value::as_u64) == Some(1);
-    let mut format = FORMAT.to_string();
-    if has("rib_draft_records") {
-        format.push_str("+rib-draft");
-    }
-    if has("rib_new_body_records") {
-        format.push_str("+rib-new-body");
-    }
-    if !solidcraft_doc::records_keep_final_state(records) {
-        format.push_str(NO_FINAL_STATE);
-    }
-    format
+    // (an inclined wall names the next version, which no reader that ignores its direction takes)
+    let version = if has("rib_growth_records") { "solidcraft-model-cache/11" } else { FORMAT };
+    let walls = match (has("rib_draft_records"), has("rib_new_body_records")) {
+        (true, true) => "+rib-draft+rib-new-body",
+        (true, false) => "+rib-draft",
+        (false, true) => "+rib-new-body",
+        (false, false) => "",
+    };
+    let distances = if records.get("own_distances").is_some() { "+own-distances" } else { "" };
+    let ending = if solidcraft_doc::records_keep_final_state(records) { "" } else { NO_FINAL_STATE };
+    format!("{version}{walls}{distances}{ending}")
 }
 
 /// How the format of a cache without its final state ends ([`model_format`]).
@@ -82,7 +84,7 @@ fn build() -> String {
 /// that source as it was (only the interface or the commands changed) reads the caches of the
 /// build before it; one that changed it (a kernel fix, the codec) evaluates the design again.
 pub(super) fn evaluation() -> String {
-    format!("{}/{}-{}", env!("SOLIDCRAFT_EVALUATION_SOURCE"), std::env::consts::ARCH, std::env::consts::OS)
+    format!("{}/{}-{}", crate::evaluation_source(), std::env::consts::ARCH, std::env::consts::OS)
 }
 
 pub(super) fn identity() -> Value {
@@ -174,6 +176,8 @@ impl std::io::Write for ByteCount {
 /// Exact Deflate-compressed byte length of `bytes` as [`PackageWriter`] stores `entry`.
 /// Checks cancellation in 1 MiB chunks so a cancelled save does not stall here.
 pub(super) fn deflated_len(bytes: &[u8], entry: &str) -> Result<usize> {
+    #[cfg(test)]
+    tries::PACKED.with(|n| n.set(n.get() + 1));
     use std::io::Write as _;
     let level = deflate_level(entry, bytes.len());
     if deflate::in_pieces(bytes.len()) {
@@ -188,6 +192,21 @@ pub(super) fn deflated_len(bytes: &[u8], entry: &str) -> Result<usize> {
     }
     let counter = encoder.finish().map_err(invalid)?;
     Ok(counter.0)
+}
+
+/// How many caches a save made up to find one that fits, and how many parts it packed only to know
+/// their size, on this test's thread.
+#[cfg(test)]
+pub(super) mod tries {
+    use std::cell::Cell;
+    thread_local! {
+        pub static MADE: Cell<usize> = const { Cell::new(0) };
+        pub static PACKED: Cell<usize> = const { Cell::new(0) };
+    }
+    /// The counts since the last call.
+    pub fn take() -> (usize, usize) {
+        (MADE.take(), PACKED.take())
+    }
 }
 
 /// Which size limit prevented keeping a model cache candidate.
@@ -299,7 +318,15 @@ pub(super) fn encode_model_with_budget(model: &SavedModel, document: &[u8], file
         why =
             Some(format!("unpacked bodies are {} MB, over the {} MB unpacked room in the file", over(total), expanded_space.min(max_payload) >> 20));
     }
-    // Fewer states. The bodies are encoded already: a state costs the slices it adds.
+    // Fewer states. The bodies are encoded already: a state costs the slices it adds. They have the
+    // payload's limit and the records the manifest's, so a choice within both fits at the first try
+    // (#41291). Where the file has room for nearly all of it unpacked, the choice stays within that:
+    // no part is packed only to learn its size.
+    let unpacked = (file_space.saturating_sub(64) / 1001).saturating_mul(1000);
+    // The bodies' table and the slices' places are not counted by the choice.
+    let unpacked = unpacked.saturating_sub(model.bodies.len().saturating_mul(64).saturating_add(4096));
+    let most = if unpacked >= max_payload / 8 * 7 { max_raw.min(unpacked) } else { max_raw };
+    budget = budget.min(most);
     let size = |s: &usize| encoded.slices.get(*s).map_or(0, Vec::len);
     let pieces: Vec<Vec<(usize, usize)>> = encoded
         .bodies
@@ -320,11 +347,11 @@ pub(super) fn encode_model_with_budget(model: &SavedModel, document: &[u8], file
             if failing || model.is_unchecked() {
                 break;
             }
-            budget = max_raw.min(max_payload);
+            budget = most;
         }
         let mut record_room = cap;
         for _ in 0..16 {
-            let room = SavedModelRoom { bytes: budget, records: record_room, unusable: &encoded.unusable, final_state };
+            let room = SavedModelRoom { bytes: budget, bodies: max_payload, records: record_room, unusable: &encoded.unusable, final_state };
             let Some(thin) = model.thinned_to(&pieces, &room) else { break };
             let counted = thin.bytes;
             // Only the final state, which is kept whatever it costs: nothing smaller is left to try.
@@ -799,6 +826,8 @@ impl Encoded {
     /// here): its manifest and payload. Refused when it holds too many bodies or its payload is
     /// too large.
     fn cache(&self, records: &Value, bodies: &[usize], document: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+        #[cfg(test)]
+        tries::MADE.with(|n| n.set(n.get() + 1));
         if bodies.is_empty() || bodies.len() > MAX_RECORDS {
             return Err(invalid("cached body count"));
         }
@@ -855,7 +884,7 @@ impl Encoded {
             } else {
                 evaluation()
             },
-            format: model_format(records),
+            format: &model_format(records),
             kernel: &kernel,
             model: records,
             payload: digest(&data),
@@ -960,15 +989,11 @@ pub enum CacheStanding {
 fn standing(manifest: &Value, document: &[u8]) -> Option<CacheStanding> {
     let kernel = solidcraft_kernel::persistent_cache_kernel()?;
     let is = |key: &str, value: &str| manifest.get(key).and_then(Value::as_str) == Some(value);
-    if !(is("format", &model_format(manifest.get("model")?))
-        && is("producer", PRODUCER)
-        && is("kernel", &kernel)
-        && is("document", &digest(document)))
-    {
+    let format = model_format(manifest.get("model")?);
+    if !(is("format", &format) && is("producer", PRODUCER) && is("kernel", &kernel) && is("document", &digest(document))) {
         return None;
     }
-    let ours =
-        is("evaluation", &evaluation()) && source_trusted(env!("SOLIDCRAFT_EVALUATION_SOURCE"), cfg!(any(test, feature = "trust-unknown-source")));
+    let ours = is("evaluation", &evaluation()) && source_trusted(crate::evaluation_source(), cfg!(any(test, feature = "trust-unknown-source")));
     Some(if ours { CacheStanding::Current } else { CacheStanding::Stale })
 }
 
@@ -1111,7 +1136,7 @@ thread_local! {
 /// build trusts no cache (its source could not be hashed) or its kernel keeps none.
 pub fn import_store_identity() -> Option<String> {
     let kernel = solidcraft_kernel::persistent_cache_kernel()?;
-    if !source_trusted(env!("SOLIDCRAFT_EVALUATION_SOURCE"), cfg!(any(test, feature = "trust-unknown-source"))) {
+    if !source_trusted(crate::evaluation_source(), cfg!(any(test, feature = "trust-unknown-source"))) {
         return None;
     }
     Some(json!([FORMAT, PRODUCER, kernel, evaluation()]).to_string())
