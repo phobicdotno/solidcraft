@@ -37,7 +37,14 @@ pub fn corner_edges_not_computed(code: &ErrorCode) -> bool {
 /// ([`solidcore_ops::Error::BandFeatureLost`]), told by the refusal's name, never its words.
 #[must_use]
 pub fn round_loses_a_feature(code: &ErrorCode) -> bool {
-    code.kind == solidcore_ops::FailureCode::OPS && code.operation == "BandFeatureLost"
+    code.kind == solidcore_ops::FailureCode::OPS && (code.operation == "BandFeatureLost" || code.operation == "BandHoleLost")
+}
+
+/// Whether [`round_loses_a_feature`] for a hole that no round made another way keeps
+/// ([`solidcore_ops::Error::BandHoleLost`]).
+#[must_use]
+pub fn round_loses_a_running_hole(code: &ErrorCode) -> bool {
+    code.kind == solidcore_ops::FailureCode::OPS && code.operation == "BandHoleLost"
 }
 
 /// As [`round_loses_a_feature`], for a chamfer ([`solidcore_ops::Error::ChamferFeatureLost`]).

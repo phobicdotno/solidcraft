@@ -1,1 +1,1 @@
-blend: a chamfer over a low boss with a blind hole covers the boss and the hole goes on up through it, where the hole was filled; and a round or chamfer beside a hole that runs up through a leaning wall is refused where part of that hole was filled or a gap left beside it (#41303)
+blend: a chamfer over a low boss with a blind hole covers the boss and the hole goes on up through it, where the hole was filled; and a round or chamfer that would fill the hole in a boss running into the wall is refused where that hole goes on up through the wall inside the blend (#41303)

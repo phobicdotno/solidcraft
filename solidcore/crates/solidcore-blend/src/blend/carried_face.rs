@@ -42,10 +42,6 @@ use crate::{Brep, Kernel, Point3, Result, SolidError, Vec3};
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
-mod slanted;
-
-pub use slanted::slanted_openings;
-
 const OP: &str = "blend::carried_face::carried_faces";
 
 /// How far from 0 the cosine between two directions may be for them to be square to each
@@ -342,10 +338,6 @@ pub fn before_other(
     behind_other(along, across, length, other.map(|n| -n), None, room)
 }
 
-/// How many heights over the face [`CarriedFace::points_over`] gives, closer together the nearer they are
-/// to it: a blend is thin over its contact line.
-const HEIGHTS: u32 = 24;
-
 /// A square in the plane of a carried face, in the frame of its slab, that a blend of `reach` on a
 /// body of `size` stays inside.
 #[must_use]
@@ -362,31 +354,6 @@ impl CarriedFace {
     /// As [`past_edge_outline`].
     pub fn past_edge(&self, room: f64) -> Result<[[f64; 2]; 4]> {
         past_edge_outline(self.length, self.ends, &self.outline, self.other_side, room)
-    }
-
-    /// How far over the face, along its normal, the box between the corners `lo` and `hi` reaches; 0
-    /// where all of it lies behind the face.
-    #[must_use]
-    pub fn height_of(&self, [lo, hi]: [[f64; 3]; 2]) -> f64 {
-        let up = self.along.cross(self.across);
-        let from = self.origin;
-        let furthest = |up: f64, lo: f64, hi: f64| (up * lo).max(up * hi);
-        let height = furthest(up.x, lo[0] - from.x, hi[0] - from.x)
-            + furthest(up.y, lo[1] - from.y, hi[1] - from.y)
-            + furthest(up.z, lo[2] - from.z, hi[2] - from.z);
-        height.max(0.0)
-    }
-
-    /// Points square over `from`, a point of the face, up to the top of the box between the corners of
-    /// `added` ([`Self::height_of`]): `HEIGHTS` of them, the lowest first.
-    #[must_use]
-    pub fn points_over(&self, from: Point3, added: [[f64; 3]; 2]) -> Vec<Point3> {
-        let up = self.along.cross(self.across) * self.height_of(added);
-        let at = |i| {
-            let share = f64::from(i) / f64::from(HEIGHTS);
-            from + up * (share * share)
-        };
-        (1..=HEIGHTS).map(at).collect()
     }
 }
 

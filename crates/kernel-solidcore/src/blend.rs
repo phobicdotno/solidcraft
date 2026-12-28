@@ -251,6 +251,7 @@ fn open_loops(body: &Body) -> Result<usize> {
 /// as for [`concave_overflow_round`].
 pub(crate) fn or_carried_on(plain: Result<Body>, body: &Body, edges: &[Vec3], reach: f64, blend: impl Fn(&Body) -> Result<Body>) -> Result<Body> {
     match (plain, edges) {
+        (Err(e), _) if loses_a_running_hole(&e) => Err(e),
         (Err(e @ (KernelError::TooLarge(_) | KernelError::Failed(_) | KernelError::Wrapper { .. })), [pick]) => {
             attempts::run_opt("app.carried_on.concave_overflow_round", || concave_overflow_round(body, *pick, reach, Beside::Read, blend))?.ok_or(e)
         }
@@ -556,6 +557,7 @@ fn fillet_carrying(body: &Body, edges: &[Vec3], radius: f64, turn: FilletTurn) -
             Ok((straight(body, b)?, gone))
         }
         Err(e) if solidcraft_smlib::stop::current().is_some_and(|s| s.is_stopped()) => Err(e),
+        Err(e) if loses_a_running_hole(&e) => Err(e),
         // Just past the largest round that fits, SMLib fails it as an operation (its status 1001)
         // rather than sizing it as too large, as it does the chamfer ([`chamfer_carrying_face`]).
         Err(e @ (KernelError::TooLarge(_) | KernelError::Failed(_) | KernelError::Wrapper { .. })) => match edges {
@@ -1057,7 +1059,7 @@ fn carried_on_found(
     // With the holes left unread the round is made on the face as it is, so it has room there and
     // ends there without the boss: on the face carried on it would end elsewhere. Only one that
     // has no room there either is made once more on the faces carried on, keeping the holes.
-    let loses = beside == Beside::Read && lost.get().is_some() && carried.is_ok();
+    let loses = beside == Beside::Read && lost.get().is_some_and(|(_, _, goes_on)| !goes_on) && carried.is_ok();
     if loses && !cancelled() && solidcore_ops::with_bores_unread(|| blend(&asked)).is_err() {
         let first = lost.take();
         keeping.set(true);
@@ -1204,12 +1206,13 @@ struct BossesBeside<'a> {
     lost: &'a std::cell::Cell<Option<LostFeature>>,
 }
 
-/// A boss or a hole a round lost, and the middle of its rim.
-type LostFeature = (solidcore_ops::BandFeatureKind, [f64; 3]);
+/// A boss or a hole a round lost, the middle of its rim, and whether no other round is to be tried for it
+/// ([`solidcore_ops::lost_beside`]).
+type LostFeature = (solidcore_ops::BandFeatureKind, [f64; 3], bool);
 
 /// The refusal of a round for the boss or hole it lost, with the code the kernel's own refusal of it
 /// has.
-fn feature_lost((kind, at): LostFeature) -> KernelError {
+fn feature_lost((kind, at, _): LostFeature) -> KernelError {
     use solidcore_ops::{Error, ErrorClass, FailureCode};
     let code = FailureCode { call: "blend", kind: FailureCode::OPS, operation: "BandFeatureLost", class: ErrorClass::Refusal };
     let error = crate::body::ops_failure("fillet", Error::BandFeatureLost { kind, at });
@@ -1347,20 +1350,6 @@ impl solidcore_ops::CarryOnOps for CarryOn<'_> {
     fn rolled_off_other_face(&self, c: &solidcore_ops::CarriedFace, carried: &Traced, rounded: &Traced) -> Result<bool> {
         let Some((rec, e)) = self.faces else { return Ok(false) };
         rolled_off_other_face(self.body, rec, e, c.face, &carried.body, &rounded.body, c.along)
-    }
-
-    fn covers_a_slanted_opening(
-        &self,
-        c: &solidcore_ops::CarriedFace,
-        raised: &solidcore_ops::Raised,
-        [carried, rounded]: [&Traced; 2],
-        added: [[f64; 3]; 2],
-    ) -> Result<bool> {
-        let (Some((_, picked)), Some(form)) = (self.faces, self.body.ops_body()) else { return Ok(false) };
-        let (Some(carried), Some(rounded)) = (carried.body.ops_body(), rounded.body.ops_body()) else { return Ok(false) };
-        // (beside a hole at an angle nothing is taken as standing on the face)
-        solidcore_ops::covers_a_slanted_opening((&form.0, &form.1), (c, picked), raised.feet.is_empty(), [&carried.0, &rounded.0], added)
-            .map_err(|err| crate::body::ops_failure("checking the holes at an angle to the flat face", err))
     }
 
     fn keeps_features(&self, joined: &Traced) -> Result<bool> {
@@ -2685,6 +2674,12 @@ pub fn chamfer_carrying_face(body: &Body, edges: &[Vec3], distance: f64) -> Resu
     let out = chamfer_carrying_face_tried(body, edges, distance);
     op.end(&out);
     out
+}
+
+/// Whether `e` refuses a round for a hole in a boss that the round carried on past a face would not keep
+/// either (#41303).
+fn loses_a_running_hole(e: &KernelError) -> bool {
+    crate::failure::code_for(e).as_ref().is_some_and(crate::failure::round_loses_a_running_hole)
 }
 
 /// Whether `e` refuses a chamfer for a hole in a boss that it would fill (#41303).

@@ -7,10 +7,10 @@
 use std::collections::BTreeSet;
 
 use super::{
-    band_width, bored, brep_zone_tol_3d, edge, face_internal_point, face_normal_at_edge,
-    face_normal_at_point, is_concave_edge, island, loopuse, probe_step, rim_in_band,
-    wedge_at_middle, BandIsland, Brep, EdgeId, FaceId, Kernel, Point3, Result, SmallTopoType, Vec3,
-    BAND_MARGIN, RIM_SAMPLES,
+    band_width, bored, brep_zone_tol_3d, edge, edge_closest_point, face_internal_point,
+    face_normal_at_edge, face_normal_at_point, is_concave_edge, island, loopuse, probe_step,
+    rim_in_band, wedge_at_middle, BandIsland, Brep, EdgeId, FaceId, Kernel, Point3, Result,
+    SmallTopoType, Vec3, BAND_MARGIN, RIM_SAMPLES,
 };
 use crate::error::ignored;
 
@@ -64,8 +64,12 @@ pub fn bored_bosses_on_two_faces(
                 {
                     continue;
                 }
-                if let Some(boss) = ignored(bored_boss(k, b, floor, &rim, &sides, &supports))? {
-                    found.extend(boss);
+                let boss = ignored(bored_boss(k, b, floor, &rim, &sides, &supports))?;
+                if let Some((mut boss, up)) = boss.flatten() {
+                    // (one that cannot be read is taken as none)
+                    boss.goes_on = ignored(opens_over(k, b, (e, r), (&boss, &rim), (floor, up)))?
+                        .unwrap_or(false);
+                    found.push(boss);
                 }
             }
         }
@@ -92,7 +96,7 @@ fn sides_of_a_foot(
 }
 
 /// The boss with the foot `rim` on `floor` and the sides `sides`, where a face across them is a level
-/// top with a hole in it.
+/// top with a hole in it, and the normal of `floor` there.
 fn bored_boss(
     k: &Kernel,
     b: &mut Brep,
@@ -100,7 +104,7 @@ fn bored_boss(
     rim: &[EdgeId],
     sides: &BTreeSet<FaceId>,
     supports: &BTreeSet<FaceId>,
-) -> Result<Option<BandIsland>> {
+) -> Result<Option<(BandIsland, Vec3)>> {
     let (Some(at), Some(&first)) = (middle_of(k, b, rim)?, rim.first()) else {
         return Ok(None);
     };
@@ -136,7 +140,7 @@ fn bored_boss(
             continue;
         }
         let off = up * -probe_step(height, zone);
-        return Ok(Some(BandIsland {
+        let boss = BandIsland {
             faces,
             at,
             probe: inner + off,
@@ -145,15 +149,79 @@ fn bored_boss(
             bores,
             brim,
             fills: true,
+            goes_on: false,
             far: top,
             off,
-        }));
+        };
+        return Ok(Some((boss, up)));
     }
     Ok(None)
 }
 
+/// Whether a face beside `e` other than `floor` has a loop, of neither `e` nor `boss` itself, that comes into
+/// the band of the round of radius `r` right over `boss`: above its foot `rim` on `floor` along `up`, no
+/// further aside than the foot goes.
+fn opens_over(
+    k: &Kernel,
+    b: &mut Brep,
+    (e, r): (EdgeId, f64),
+    (boss, rim): (&BandIsland, &[EdgeId]),
+    (floor, up): (FaceId, Vec3),
+) -> Result<bool> {
+    let width = band_width(r, wedge_at_middle(k, b, e)?);
+    let aside = |p: Point3| {
+        let off = p - boss.at;
+        (off - up * off.dot(up)).length()
+    };
+    let Some(foot) = points_along(k, b, rim)? else {
+        return Ok(false);
+    };
+    let reach = foot.into_iter().map(aside).fold(0.0, f64::max);
+    for other in edge::faces(b, e, None)? {
+        if other == floor {
+            continue;
+        }
+        for l in crate::topology::face::p2::loops(b, other, false, None)? {
+            let mouth: Vec<EdgeId> = loopuse::loop_edges(b, l)?.into_iter().flatten().collect();
+            let mut own = mouth.contains(&e);
+            for &g in &mouth {
+                own |= edge::faces(b, g, None)?
+                    .iter()
+                    .any(|f| boss.faces.contains(f));
+            }
+            if own {
+                continue;
+            }
+            for p in points_along(k, b, &mouth)?.into_iter().flatten() {
+                if aside(p) < reach
+                    && (p - boss.at).dot(up) > 0.0
+                    && edge_closest_point(k, b, e, p)?.closest.distance < width
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// The middle of the points along the edges `rim`; `None` where one has no curve.
 fn middle_of(k: &Kernel, b: &Brep, rim: &[EdgeId]) -> Result<Option<Point3>> {
+    let Some(points) = points_along(k, b, rim)? else {
+        return Ok(None);
+    };
+    let Some(&first) = points.first() else {
+        return Ok(None);
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let share = 1.0 / points.len() as f64;
+    Ok(Some(
+        points.iter().fold(first, |at, &p| at + (p - first) * share),
+    ))
+}
+
+/// Points along each of the edges `rim`; `None` where one has no curve.
+fn points_along(k: &Kernel, b: &Brep, rim: &[EdgeId]) -> Result<Option<Vec<Point3>>> {
     let mut points: Vec<Point3> = Vec::new();
     for &g in rim {
         let Some(curve) = b.edge(g)?.curve.as_ref() else {
@@ -166,12 +234,5 @@ fn middle_of(k: &Kernel, b: &Brep, rim: &[EdgeId]) -> Result<Option<Point3>> {
             points.push(curve.evaluate_point(k, t)?);
         }
     }
-    let Some(&first) = points.first() else {
-        return Ok(None);
-    };
-    #[allow(clippy::cast_precision_loss)]
-    let share = 1.0 / points.len() as f64;
-    Ok(Some(
-        points.iter().fold(first, |at, &p| at + (p - first) * share),
-    ))
+    Ok(Some(points))
 }

@@ -500,6 +500,15 @@ pub enum Error {
         /// The middle of its rim on the face the round rolls on.
         at: [f64; 3],
     },
+    /// As [`Error::BandFeatureLost`], for the hole in a boss that goes on into the other face beside the
+    /// edge ([`solidcore::blend::band_islands::BandIsland::goes_on`]): no round made another way keeps it
+    /// either (solidcraft#41303).
+    BandHoleLost {
+        /// A hole or a boss.
+        kind: crate::blend::BandFeatureKind,
+        /// The middle of the boss's rim on the face the round rolls on.
+        at: [f64; 3],
+    },
     /// As [`Error::BandFeatureLost`], for a chamfer (solidcraft#41303).
     ChamferFeatureLost {
         /// A hole or a boss.
@@ -970,6 +979,7 @@ impl Error {
             Error::Invariant { .. } => "Invariant",
             Error::ContactUndecided { .. } => "ContactUndecided",
             Error::BandFeatureLost { .. } => "BandFeatureLost",
+            Error::BandHoleLost { .. } => "BandHoleLost",
             Error::ChamferFeatureLost { .. } => "ChamferFeatureLost",
             Error::Cancelled => "Cancelled",
             Error::OutOfFuel { .. } => "OutOfFuel",
@@ -1222,6 +1232,7 @@ impl Error {
             | Error::Exception
             | Error::ContactUndecided { .. }
             | Error::BandFeatureLost { .. }
+            | Error::BandHoleLost { .. }
             | Error::ChamferFeatureLost { .. }
             | Error::Cancelled
             | Error::DefinitionNotCertified { .. }
@@ -2500,7 +2511,9 @@ impl std::fmt::Display for Error {
                 f,
                 "contact with body {other} is undecided: the boundary distance is in [{lower}, {upper}]"
             ),
-            Error::BandFeatureLost { kind, at } | Error::ChamferFeatureLost { kind, at } => {
+            Error::BandFeatureLost { kind, at }
+            | Error::BandHoleLost { kind, at }
+            | Error::ChamferFeatureLost { kind, at } => {
                 // rounding only (3.7e-16) reads as 0, not as a coordinate or -0.000
                 let [x, y, z] = at.map(|c| if c.abs() < 1e-9 { 0.0 } else { c });
                 let what = match kind {
@@ -4278,6 +4291,13 @@ mod remedy_tests {
             ),
             (
                 Error::BandFeatureLost {
+                    kind: crate::blend::BandFeatureKind::Hole,
+                    at: p,
+                },
+                None,
+            ),
+            (
+                Error::BandHoleLost {
                     kind: crate::blend::BandFeatureKind::Hole,
                     at: p,
                 },

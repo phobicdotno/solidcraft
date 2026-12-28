@@ -28,7 +28,9 @@
 //! step closes the bores through a tube, and they are opened again after it.
 //!
 //! Such a boss is watched too where it runs into the other face beside the edge, as under a wall that leans
-//! over it ([`bored_bosses_on_two_faces`]).
+//! over it ([`bored_bosses_on_two_faces`]). Where its hole goes on up through that face inside the band, a blend
+//! that fills it is refused for good ([`Error::BandHoleLost`]): the hole meets the face at an angle, and a blend
+//! that keeps it, or one on that face carried on, leaves a gap beside it.
 //!
 //! A chamfer is watched for bosses with a hole alone, and made once more the same way where it fills the
 //! hole ([`chamfer_over`], solidcraft#41303).
@@ -97,7 +99,8 @@ pub(super) fn bores_unread() -> bool {
 /// The hole or boss of `body` beside its edge `edge` (an index in `order.edges`) that `made`,
 /// `body` with that edge rounded, lost: its kind and the middle of its rim. Watched are the bosses
 /// with a hole in their top ([`with_bores_unread`]) within `reach` of the edge, a radius or a
-/// chord's width. `None` where none is lost, or none can be read.
+/// chord's width; and whether that boss's hole goes on into the other face beside the edge, for which no
+/// other round is to be tried. `None` where none is lost, or none can be read.
 ///
 /// # Errors
 /// A cancellation, and running out of fuel.
@@ -107,7 +110,7 @@ pub fn lost_beside(
     edge: usize,
     reach: f64,
     made: &Body,
-) -> Result<Option<(BandFeatureKind, [f64; 3])>> {
+) -> Result<Option<(BandFeatureKind, [f64; 3], bool)>> {
     let Ok((copy, input)) = body.copy_with_order(order) else {
         return Ok(None);
     };
@@ -128,7 +131,8 @@ pub fn lost_beside(
         return Ok(None);
     };
     let lost = lost(made, &watch)?;
-    Ok(lost.first().map(|w| (w.kind, [w.at.x, w.at.y, w.at.z])))
+    let first = running(&lost).or_else(|| lost.first());
+    Ok(first.map(|w| (w.kind, point(&w.at), w.goes_on)))
 }
 
 /// The islands in the bands of the `picked` edges, and the bosses with a hole in their top that run into
@@ -171,6 +175,8 @@ struct Watched {
     part: Part,
     /// Its island is a boss with a hole in its top, in a round's fill.
     bored: bool,
+    /// That hole goes on into the other face beside the edge ([`BandIsland::goes_on`]).
+    goes_on: bool,
 }
 
 /// The probes of the islands in the bands.
@@ -271,6 +277,7 @@ fn watch(body: &Body, islands: Vec<BandIsland>, pieces: bool) -> Result<Option<W
             at: island.at,
             part: Part::Whole,
             bored: !bores.is_empty(),
+            goes_on: island.goes_on,
         };
         found.probes.push(whole);
         found.points.push(point(&island.probe));
@@ -322,6 +329,12 @@ fn lost(made: &Body, watch: &Watch) -> Result<Vec<Watched>> {
     }
     lost.extend(pitted(made, watch)?);
     Ok(lost)
+}
+
+/// The first of `lost` whose hole goes on into the other face beside the edge, for which no other blend is
+/// tried ([`Error::BandHoleLost`]).
+fn running(lost: &[Watched]) -> Option<&Watched> {
+    lost.iter().find(|w| w.goes_on)
 }
 
 /// The first of `watch`'s bosses with a hole in its top that `made`'s round has left open over
@@ -392,7 +405,8 @@ fn sides(body: &Body, points: &[[f64; 3]]) -> Result<Vec<Option<PointClass>>> {
 /// read as under a round ([`watch`]), and where it is lost the chamfer is made once more with every
 /// feature in its fill kept: it covers the boss, and the hole goes on up through it. That is refused
 /// ([`Error::ChamferFeatureLost`]) where it fails, loses the hole or the boss too, or leaves the
-/// space over another boss open that the chamfer covered. Whatever else a chamfer loses beside its
+/// space over another boss open that the chamfer covered; and at once where the hole goes on into the
+/// other face beside the edge ([`BandIsland::goes_on`]). Whatever else a chamfer loses beside its
 /// edge is as before (solidcraft#36808), and so is one that keeps the hole. `body` holds the result,
 /// installed only if nothing changed it meanwhile ([`Error::ChangedMeanwhile`]).
 ///
@@ -468,7 +482,8 @@ pub(super) fn chamfer_over<T>(
     let mut gone = None;
     let made = noting_narrow_rims(|| {
         let made = normal(&plain, &plain_order).map_err(Some)?;
-        gone = lost(&plain, &watch).map_err(Some)?.first().copied();
+        let all = lost(&plain, &watch).map_err(Some)?;
+        gone = running(&all).or_else(|| all.first()).copied();
         if gone.is_some() {
             Err(None)
         } else {
@@ -481,6 +496,16 @@ pub(super) fn chamfer_over<T>(
         (Err(None), Some(gone)) => gone,
         (Err(None), None) => return Ok(None),
     };
+    let refused = || {
+        crate::session::failure_back((None, None));
+        Error::ChamferFeatureLost {
+            kind: gone.kind,
+            at: point(&gone.at),
+        }
+    };
+    if gone.goes_on {
+        return Err(refused());
+    }
     // the bosses with no hole that it covered whole must stay so
     let tops: Vec<[f64; 3]> = others.iter().map(|i| point(&i.past)).collect();
     let covered = sides(&plain, &tops)?;
@@ -502,13 +527,7 @@ pub(super) fn chamfer_over<T>(
             Err(e)
         }
         // the loss is the refusal, not why the hole could not be kept, nor the code of that failure
-        Err(_) => {
-            crate::session::failure_back((None, None));
-            Err(Error::ChamferFeatureLost {
-                kind: gone.kind,
-                at: point(&gone.at),
-            })
-        }
+        Err(_) => Err(refused()),
     }
 }
 
@@ -603,6 +622,13 @@ pub(super) fn round_over(
     };
     let mut plain = plain;
     let mut gone = lost(&plain, &watch)?;
+    if let Some(w) = running(&gone).filter(|_| !bores_unread()) {
+        crate::session::failure_back((None, None));
+        return Err(Error::BandHoleLost {
+            kind: w.kind,
+            at: point(&w.at),
+        });
+    }
     if let Some(w) = gone.iter().find(|w| w.part == Part::Whole && !w.bored) {
         return Err(refused(w));
     }

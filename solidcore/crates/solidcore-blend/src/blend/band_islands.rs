@@ -255,6 +255,10 @@ pub struct BandIsland {
     pub brim: Vec<[Point3; 2]>,
     /// Whether the band is a concave edge's, whose round adds material.
     pub fills: bool,
+    /// For a boss that runs into the other face beside the edge ([`bored_bosses_on_two_faces`]): whether
+    /// a hole in that face opens over the boss inside the band, as one drilled up through both does. It
+    /// meets that face at an angle, and a blend carried on there is kept square to it.
+    pub goes_on: bool,
     /// Its far face, which the probe was stepped off.
     far: FaceId,
     /// The step from the far face to the probe.
@@ -543,6 +547,7 @@ fn probe(
         bores,
         brim,
         fills: false,
+        goes_on: false,
         far: f,
         off,
     }))

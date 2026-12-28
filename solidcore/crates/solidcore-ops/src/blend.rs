@@ -5610,7 +5610,7 @@ fn note_carried_past(size: Option<(f64, Option<Vec3>)>) {
 /// `run`; where it fails without naming a size, though a session of it built a blend with a
 /// round carried on behind a notch (its result was then found unusable, or a hole lost), the
 /// refusal for its size that round would have had without that: too large, with the kernel's
-/// estimate. A chamfer refused for the hole it would fill keeps that refusal: a smaller one may
+/// estimate. A blend refused for the hole it would fill keeps that refusal: a smaller one may
 /// fill it too.
 fn or_size_carried_past(run: impl FnOnce() -> Result<Blended>) -> Result<Blended> {
     let was = CARRIED_PAST.with(|c| c.replace(None));
@@ -5625,6 +5625,7 @@ fn or_size_carried_past(run: impl FnOnce() -> Result<Blended>) -> Result<Blended
                     Error::Cancelled
                         | Error::OutOfFuel { .. }
                         | Error::ChangedMeanwhile
+                        | Error::BandHoleLost { .. }
                         | Error::ChamferFeatureLost { .. }
                 ) =>
         {
@@ -11968,57 +11969,6 @@ fn carried_faces_impl(
     measure_body("carried_faces", body, |k, b| {
         carried_face_indices(k, b, None, edge, radius)
     })?
-}
-
-/// Whether the blend `rounded` of `carried`, which is `body` with its face `c` carried on, covers an
-/// opening of that face whose hole runs through it at an angle: somewhere square over one of the kernel's
-/// points there ([`solidcore::blend::carried_face::slanted_openings`]) is material of `rounded` and clear
-/// of `carried`. `added`: the least and the greatest corner of the box of what the blend adds, past which
-/// nothing is read. `picked`: the edge the blend is of; it and `c` are indexed by `order`. `feet`: whether
-/// the feet of what stands on the face are read as well.
-///
-/// # Errors
-/// [`Error::Argument`] for an index past the faces or the edges; the kernel's refusals; those of
-/// [`Body::copy_with_order`] and of the classifications.
-pub fn covers_a_slanted_opening(
-    (body, order): (&Body, &crate::Order),
-    (c, picked): (&CarriedFace, usize),
-    feet: bool,
-    [carried, rounded]: [&Body; 2],
-    added: [[f64; 3]; 2],
-) -> Result<bool> {
-    let (copy, mapped) = body.copy_with_order(order)?;
-    let points = with_body("slanted_openings", &copy, |k, b| {
-        let (Some(&face), Some(&e)) = (mapped.faces.get(c.face), mapped.edges.get(picked)) else {
-            return Ok(Err(Error::Argument));
-        };
-        let face = kernel_carried_face(c, face);
-        let openings = solidcore::blend::carried_face::slanted_openings(k, b, &face, e, feet)?;
-        let over = openings
-            .into_iter()
-            .flat_map(|from| face.points_over(from, added));
-        Ok(Ok(over.map(|p| [p.x, p.y, p.z]).collect::<Vec<_>>()))
-    })??;
-    if points.is_empty() {
-        return Ok(false);
-    }
-    let on_side = |of: &Body, points: &[[f64; 3]], side| -> Result<Vec<[f64; 3]>> {
-        let mut found = Vec::new();
-        for (&p, read) in points.iter().zip(of.classify_points(points)?) {
-            match read {
-                Ok(read) if read == side => found.push(p),
-                Err(e @ (Error::Cancelled | Error::OutOfFuel { .. })) => return Err(e),
-                _ => {}
-            }
-        }
-        Ok(found)
-    };
-    let blended = on_side(rounded, &points, crate::PointClass::Inside)?;
-    if blended.is_empty() {
-        return Ok(false);
-    }
-    // (one on the side of what stands there tells nothing)
-    Ok(!on_side(carried, &blended, crate::PointClass::Outside)?.is_empty())
 }
 
 fn carried_face_indices(
