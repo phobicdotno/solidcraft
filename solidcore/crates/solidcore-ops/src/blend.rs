@@ -7581,13 +7581,16 @@ fn blend_routes(
         // an opening's wall and that the kernel fails to build: the round on the part before the
         // opening was cut, as where the end overflows its side edge above. A round just as high as
         // a cross hole's top touches the hole's rim in one point, and the executive finds no
-        // surface for it. On the filled part there is no such touch. Not where the opening's column
-        // comes out behind its floor: that round would lose a piece on the part's far side
+        // surface for it, or, a hair above the top, makes one with an edge the stitched round
+        // has none for (class `NotFound`). On the filled part there is no such touch. Not where
+        // the opening's column comes out behind its floor: that round would lose a piece on the
+        // part's far side
         Err(refused)
             if matches!(
                 refused,
                 Error::BlendFailed {
-                    class: solidcore::error::ErrorKind::Failed,
+                    class: solidcore::error::ErrorKind::Failed
+                        | solidcore::error::ErrorKind::NotFound,
                     ..
                 }
             ) && kind == Blend::Round
