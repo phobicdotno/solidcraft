@@ -1230,6 +1230,10 @@ impl ManifoldIntersector for ManifoldKernelAdapter<'_> {
         })?
     }
 
+    fn coincident_strip_normals(&self) -> &[[Vec3; 2]] {
+        self.intersector.coincident_strip_normals()
+    }
+
     fn copy_component_faces(
         &mut self,
         kernels: &mut BooleanKernels<'_>,

@@ -20693,3 +20693,541 @@ fn stacked_bspline_extrusions_with_short_end_leg_merge_without_spurious_continua
         assert!(report.is_valid(), "leg={leg}: {}", report.text);
     }
 }
+
+// TEMP-35743 sweep
+mod sweep_35743 {
+    use super::*;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> f64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+        }
+        fn within(&mut self, a: f64, b: f64) -> f64 {
+            a + (b - a) * self.next()
+        }
+        /// 0 to 2e-5 past or short, now and then exactly on
+        fn hair(&mut self) -> f64 {
+            if self.next() < 0.06 {
+                0.0
+            } else {
+                self.within(-2e-5, 2e-5)
+            }
+        }
+    }
+
+    fn prism(plane: &Plane, s: &[[f64; 2]], from: f64, to: f64) -> solidcore_ops::Result<Body> {
+        let v = |p: [f64; 2]| Vec2 { x: p[0], y: p[1] };
+        let segs = (0..s.len())
+            .map(|i| Seg2::Line {
+                a: v(s[i]),
+                b: v(s[(i + 1) % s.len()]),
+            })
+            .collect();
+        let region = Region2 {
+            outer: Loop2 { segs },
+            holes: Vec::new(),
+        };
+        extrude_planar_regions(plane, &[region], from, to)
+    }
+
+    /// `p` turned about the origin by a random rotation and moved by up to 20
+    fn turned(p: &Plane, r: &mut Rng) -> Plane {
+        let q = [0; 4].map(|_| r.within(-1.0, 1.0));
+        let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let [a, b, c, d] = q.map(|x| x / n);
+        let m = [
+            [
+                1.0 - 2.0 * (c * c + d * d),
+                2.0 * (b * c - a * d),
+                2.0 * (b * d + a * c),
+            ],
+            [
+                2.0 * (b * c + a * d),
+                1.0 - 2.0 * (b * b + d * d),
+                2.0 * (c * d - a * b),
+            ],
+            [
+                2.0 * (b * d - a * c),
+                2.0 * (c * d + a * b),
+                1.0 - 2.0 * (b * b + c * c),
+            ],
+        ];
+        let at = [0; 3].map(|_| r.within(-20.0, 20.0));
+        let mut out = *p;
+        for (to, from) in [(&mut out.x, p.x), (&mut out.y, p.y)] {
+            let [x, y, z] = m.map(|row| row[0] * from.x + row[1] * from.y + row[2] * from.z);
+            (to.x, to.y, to.z) = (x, y, z);
+        }
+        (out.origin.x, out.origin.y, out.origin.z) = (at[0], at[1], at[2]);
+        out
+    }
+
+    fn area(p: &[[f64; 2]]) -> f64 {
+        (0..p.len())
+            .map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                (a[0] * b[1] - b[0] * a[1]) / 2.0
+            })
+            .sum::<f64>()
+            .abs()
+    }
+
+    /// `p` clipped to [0, u] x [v0, v1]
+    fn clipped(p: &[[f64; 2]], u: f64, v0: f64, v1: f64) -> Vec<[f64; 2]> {
+        let mut p = p.to_vec();
+        for (axis, at, sign) in [(0, 0.0, 1.0), (0, u, -1.0), (1, v0, 1.0), (1, v1, -1.0)] {
+            let mut out = Vec::new();
+            for i in 0..p.len() {
+                let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                let (da, db) = (sign * (a[axis] - at), sign * (b[axis] - at));
+                if da >= 0.0 {
+                    out.push(a);
+                }
+                if da * db < 0.0 {
+                    let t = da / (da - db);
+                    out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+                }
+            }
+            p = out;
+        }
+        p
+    }
+
+    struct Case {
+        size: [f64; 3],
+        yz: bool,
+        section: Vec<[f64; 2]>,
+        from: f64,
+        to: f64,
+    }
+
+    fn case(r: &mut Rng, kind: usize) -> Case {
+        let (l, w, h) = (r.within(6.0, 16.0), r.within(1.0, 8.0), r.within(1.0, 4.0));
+        let x0 = r.within(0.5, l - 2.0);
+        let x1 = x0 + r.within(0.3, 1.4);
+        let size = [l, w, h];
+        match kind {
+            // a bar across the block that ends beside its far side
+            0 => Case {
+                size,
+                yz: false,
+                section: vec![
+                    [x0, -1.0],
+                    [x1, -1.0],
+                    [x1, w + r.hair()],
+                    [x0, w + r.hair()],
+                ],
+                from: -1.0,
+                to: h + 1.0,
+            },
+            // the same bar ending beside the top as well
+            1 => Case {
+                size,
+                yz: false,
+                section: vec![
+                    [x0, -1.0],
+                    [x1, -1.0],
+                    [x1, w + r.hair()],
+                    [x0, w + r.hair()],
+                ],
+                from: -1.0,
+                to: h + r.hair(),
+            },
+            // a prism along x under two or three planes beside the top, through the sides
+            2 | 3 => {
+                let n = if r.next() < 0.5 { 1 } else { 2 };
+                let mut ys: Vec<f64> = (0..n).map(|_| r.within(0.05 * w, 0.95 * w)).collect();
+                ys.sort_by(f64::total_cmp);
+                let mut s = vec![[-0.6, -0.5], [w + 0.6, -0.5], [w + 0.6, h + 3.0 * r.hair()]];
+                for y in ys.into_iter().rev() {
+                    s.push([y, h + r.hair()]);
+                }
+                s.push([-0.6, h + 3.0 * r.hair()]);
+                Case {
+                    size,
+                    yz: true,
+                    section: s,
+                    from: -1.0,
+                    to: if kind == 2 {
+                        r.within(0.5, l - 0.5)
+                    } else {
+                        l + 1.0
+                    },
+                }
+            }
+            // a bar inside the block from side to side: both ends beside a side
+            4 => Case {
+                size,
+                yz: false,
+                section: vec![
+                    [x0, r.hair()],
+                    [x1, r.hair()],
+                    [x1, w + r.hair()],
+                    [x0, w + r.hair()],
+                ],
+                from: -1.0,
+                to: h + 1.0,
+            },
+            // a slab standing on the far side
+            _ => Case {
+                size,
+                yz: false,
+                section: vec![
+                    [x0, w + r.hair()],
+                    [x1, w + r.hair()],
+                    [x1, w + 2.0],
+                    [x0, w + 2.0],
+                ],
+                from: -r.hair().abs(),
+                to: h + r.hair(),
+            },
+        }
+    }
+
+    #[test]
+    fn sweep() {
+        all_fixes();
+        let n: usize = std::env::var("SC35743N").map_or(400, |v| v.parse().unwrap());
+        let path = std::env::var("SC35743OUT").unwrap();
+        let threads = 12;
+        let rows: Vec<(usize, String)> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..threads)
+                .map(|t| {
+                    sc.spawn(move || {
+                        all_fixes();
+                        let mut rows = Vec::new();
+                        for i in (t..n).step_by(threads) {
+                            let kind = i % 6;
+                            let mut r = Rng(0x35743 + 7919 * i as u64);
+                            let c = case(&mut r, kind);
+                            let [l, w, h] = c.size;
+                            let (plane, along) = if c.yz { (Plane::YZ, l) } else { (Plane::XY, h) };
+                            let clip = if c.yz {
+                                clipped(&c.section, w, 0.0, h)
+                            } else {
+                                clipped(&c.section, l, 0.0, w)
+                            };
+                            let run = c.to.min(along) - c.from.max(0.0);
+                            let common = area(&clip) * run.max(0.0);
+                            let (a, b) = (l * w * h, area(&c.section) * (c.to - c.from));
+                            for (op, name, want) in [
+                                (BooleanOp::Subtract, "cut", a - common),
+                                (BooleanOp::Union, "join", a + b - common),
+                                (BooleanOp::Intersect, "meet", common),
+                            ] {
+                                if std::env::var("SC35743ONLY").is_ok_and(|o| {
+                                    !o.split(',').any(|x| x == format!("{i}.{name}"))
+                                }) {
+                                    continue;
+                                }
+                                if std::env::var_os("SC35743DIAG").is_some() {
+                                    eprintln!("S35743 case {i}.{name}");
+                                }
+                                let (block, tool) = if std::env::var_os("SC35743TURN").is_some() {
+                                    let mut t = Rng(0x7e57 + i as u64);
+                                    let plane = turned(&plane, &mut t);
+                                    let (u, v, deep) = if c.yz { (w, h, l) } else { (l, w, h) };
+                                    let base = [[0.0, 0.0], [u, 0.0], [u, v], [0.0, v]];
+                                    (
+                                        prism(&plane, &base, 0.0, deep).unwrap(),
+                                        prism(&plane, &c.section, c.from, c.to).unwrap(),
+                                    )
+                                } else {
+                                    (
+                                        make_box([0.0; 3], c.size).unwrap(),
+                                        prism(&plane, &c.section, c.from, c.to).unwrap(),
+                                    )
+                                };
+                                // the operands as the app hands them to the kernel: rebuilt from their records
+                                let (block, tool) = if std::env::var_os("SC35743APP").is_some() {
+                                    let again = |b: &Body| {
+                                        Body::from_record(&b.to_record().unwrap().0, true)
+                                            .unwrap()
+                                            .0
+                                    };
+                                    (again(&block), again(&tool))
+                                } else {
+                                    (block, tool)
+                                };
+                                if std::env::var_os("SC35743DIAG").is_some() {
+                                    eprintln!(
+                                        "S35743 tolerances {:?} {:?}",
+                                        block.tolerance(),
+                                        tool.tolerance()
+                                    );
+                                }
+                                let got = match std::panic::catch_unwind(
+                                    std::panic::AssertUnwindSafe(|| boolean(block, tool, op)),
+                                ) {
+                                    Err(_) => "panic".to_string(),
+                                    Ok(Err(e)) => format!(
+                                        "refused {}",
+                                        format!("{e:?}")
+                                            .replace(['\n', ' '], "")
+                                            .chars()
+                                            .take(150)
+                                            .collect::<String>()
+                                    ),
+                                    Ok(Ok(None)) => "empty".to_string(),
+                                    Ok(Ok(Some(b))) => {
+                                        let v = b.volume(1e-10).map_or(f64::NAN, |v| v);
+                                        let ok =
+                                            b.check(CheckLevel::All).is_ok_and(|r| r.is_valid());
+                                        format!(
+                                            "built {v:.9} {} {} {ok}",
+                                            b.solid_count().map_or(99, |n| n),
+                                            b.is_manifold_solid().unwrap_or(false)
+                                        )
+                                    }
+                                };
+                                rows.push((i, format!("{i}.{name} k{kind} want {want:.9} {got}")));
+                            }
+                        }
+                        rows
+                    })
+                })
+                .collect();
+            hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        });
+        let mut rows = rows;
+        rows.sort();
+        std::fs::write(
+            path,
+            rows.into_iter().map(|(_, r)| r + "\n").collect::<String>(),
+        )
+        .unwrap();
+    }
+
+    /// the maintainer's example
+    #[test]
+    fn example() {
+        all_fixes();
+        let block = make_box([0.0; 3], [14.0, 6.0, 3.0]).unwrap();
+        let tool = prism(
+            &Plane::XY,
+            &[
+                [11.0, -1.0],
+                [12.0, -1.0],
+                [12.0, 6.000_004],
+                [11.0, 5.999_994],
+            ],
+            -1.0,
+            4.0,
+        )
+        .unwrap();
+        match boolean(block, tool, BooleanOp::Subtract) {
+            Ok(Some(b)) => println!(
+                "EXAMPLE built {} {} {:?}",
+                volume(&b),
+                b.solid_count().unwrap(),
+                b.is_manifold_solid()
+            ),
+            other => println!("EXAMPLE {:?}", other.map(|_| ())),
+        }
+    }
+
+    /// a corner of the block of case 199, 4.48 mm from the tool, classed against the tool
+    #[test]
+    fn corner_199() {
+        all_fixes();
+        let w = 6.760_166_513_707_232;
+        let (x0, x1) = (4.480_086_373_082_354, 4.899_016_993_238_597);
+        let tool = prism(
+            &Plane::XY,
+            &[
+                [x0, -1.0],
+                [x1, -1.0],
+                [x1, w - 3.058e-6],
+                [x0, w - 1.0891e-5],
+            ],
+            -1.0,
+            3.479_947,
+        )
+        .unwrap();
+        println!(
+            "CORNER199 {:?} turned y {:?}",
+            tool.classify_point([0.0, w, 0.0]),
+            tool.classify_point([0.0, w + 1e-3, 0.0])
+        );
+    }
+
+    /// candidate variants of a cut that loses a piece
+    #[test]
+    fn variants() {
+        all_fixes();
+        for (name, l, w, h, x, near, far, top) in [
+            (
+                "example",
+                14.0,
+                6.0,
+                3.0,
+                11.0,
+                [-1.0, -1.0],
+                [4e-6, -6e-6],
+                4.0,
+            ),
+            (
+                "bar",
+                11.0,
+                6.0,
+                3.0,
+                8.0,
+                [6e-6, -18e-6],
+                [16e-6, 11e-6],
+                4.0,
+            ),
+            (
+                "bar2",
+                9.0,
+                3.0,
+                3.0,
+                1.0,
+                [5e-6, -18e-6],
+                [2e-6, 7e-6],
+                4.0,
+            ),
+            (
+                "bar3",
+                9.0,
+                6.0,
+                2.0,
+                2.0,
+                [7e-6, 1e-6],
+                [3e-6, -10e-6],
+                4.0,
+            ),
+            (
+                "blind",
+                14.0,
+                6.0,
+                3.0,
+                1.0,
+                [-1.0, -1.0],
+                [-14e-6, 14e-6],
+                3.000_003,
+            ),
+            (
+                "blind2",
+                14.0,
+                6.0,
+                3.0,
+                8.0,
+                [-1.0, -1.0],
+                [-1e-6, -9e-6],
+                3.000_006,
+            ),
+        ] {
+            let block = make_box([0.0; 3], [l, w, h]).unwrap();
+            let tool = prism(
+                &Plane::XY,
+                &[
+                    [x, near[0]],
+                    [x + 1.0, near[1]],
+                    [x + 1.0, w + far[0]],
+                    [x, w + far[1]],
+                ],
+                -1.0,
+                top,
+            )
+            .unwrap();
+            let want = l * w * h - w * h;
+            match boolean(block, tool, BooleanOp::Subtract) {
+                Ok(Some(b)) => println!(
+                    "OVARIANT {name} want {want} got {} {}",
+                    volume(&b),
+                    b.solid_count().unwrap()
+                ),
+                Ok(None) => println!("OVARIANT {name} want {want} empty"),
+                Err(e) => println!("OVARIANT {name} want {want} refused {e:?}"),
+            }
+        }
+    }
+
+    /// cases from the file SC39048CASES, a line each: id;op;want;H;z0;z1;x,y x,y ..;x,y x,y ..
+    #[test]
+    fn from_file() {
+        let Ok(path) = std::env::var("SC39048CASES") else {
+            return;
+        };
+        let text = std::fs::read_to_string(path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let run = |line: &str| {
+            let a: Vec<&str> = line.split(';').collect();
+            let num = |i: usize| a[i].parse::<f64>().unwrap();
+            let poly = |i: usize| -> Vec<[f64; 2]> {
+                a[i].split(' ')
+                    .map(|p| {
+                        let (x, y) = p.split_once(',').unwrap();
+                        [x.parse().unwrap(), y.parse().unwrap()]
+                    })
+                    .collect()
+            };
+            let op = match a[1] {
+                "cut" => BooleanOp::Subtract,
+                "join" => BooleanOp::Union,
+                _ => BooleanOp::Intersect,
+            };
+            // as the app draws them: each on its own plane, extruded from 0
+            let drawn = |p: &[[f64; 2]], z0: f64, z1: f64| {
+                let mut plane = Plane::XY;
+                plane.origin.z = z0;
+                let b = prism(&plane, p, 0.0, z1 - z0).unwrap();
+                if std::env::var_os("SC35743APP").is_some() {
+                    Body::from_record(&b.to_record().unwrap().0, true)
+                        .unwrap()
+                        .0
+                } else {
+                    b
+                }
+            };
+            let (block, bar) = (
+                drawn(&poly(6), 0.0, num(3)),
+                drawn(&poly(7), num(4), num(5)),
+            );
+            let got = match boolean(block, bar, op) {
+                Err(e) => format!(
+                    "refused {}",
+                    format!("{e:?}")
+                        .replace(['\n', ' '], "")
+                        .chars()
+                        .take(150)
+                        .collect::<String>()
+                ),
+                Ok(None) => "empty".to_string(),
+                Ok(Some(b)) => format!(
+                    "built {:.9} {} {} {}",
+                    b.volume(1e-10).unwrap_or(f64::NAN),
+                    b.solid_count().unwrap_or(99),
+                    b.is_manifold_solid().unwrap_or(false),
+                    b.check(CheckLevel::All).is_ok_and(|r| r.is_valid())
+                ),
+            };
+            format!("{} {} want {} {got}", a[0], a[1], a[2])
+        };
+        let n = 12;
+        let mut rows: Vec<(usize, String)> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..n)
+                .map(|t| {
+                    let (lines, run) = (&lines, &run);
+                    sc.spawn(move || {
+                        all_fixes();
+                        (t..lines.len())
+                            .step_by(n)
+                            .map(|i| (i, run(lines[i])))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        });
+        rows.sort();
+        for (_, r) in rows {
+            println!("ROW {r}");
+        }
+    }
+}
