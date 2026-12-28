@@ -1,1 +1,1 @@
-exchange: a spline face closed at two poles gets the same seam from whichever direction the file writes it, and one far from the origin is no longer reported as needing repair (#39713, #39714, #39697)
+exchange: a spline face closed at two poles whose end weights are in one ratio only nearly comes in from whichever direction the file writes it, and one far from the origin is no longer reported as needing repair (#39714, #39697)
