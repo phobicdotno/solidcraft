@@ -360,7 +360,7 @@ pub(super) fn geo_on_body(s: &Session, v: Option<&Value>, cmd: &str, what: &str,
 }
 
 /// [`geo`], with its picked faces and edges named in `st`: the state the reference is found in.
-fn geo_in(s: &Session, v: Option<&Value>, cmd: &str, what: &str, st: &solidcraft_doc::ModelState) -> Result<GeoRef> {
+pub(super) fn geo_in(s: &Session, v: Option<&Value>, cmd: &str, what: &str, st: &solidcraft_doc::ModelState) -> Result<GeoRef> {
     read_geo(s, v, cmd, what, st, false)
 }
 
