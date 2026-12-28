@@ -3062,6 +3062,7 @@ mod curvature_radius;
 mod curved_seam_round;
 mod cut_a_hair_off_two_ways;
 mod cut_round_press_pull_saved;
+mod cuts_beside_a_short_edge;
 mod cylinder_join_lost_saved;
 mod delete_face_cone_saved;
 mod dogbone_corner_off_square_saved;
