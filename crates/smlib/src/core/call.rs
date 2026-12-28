@@ -110,9 +110,15 @@ pub(crate) fn error(call: &'static str, e: solidcore_ops::Error, detail: Option<
         Ops::Internal(what) => Error::Internal(what),
         // said without the routine that asked for the memory, so not the kernel's statement
         Ops::Refused { operation, reason } if reason == solidcore_ops::error::OUT_OF_MEMORY => Error::Rejected { operation, reason },
-        e => Error::Solidcore(match detail {
-            Some(kernel) => format!("{call}: {kernel}"),
-            None => format!("{call}: {e}"),
-        }),
+        e => {
+            let words = match detail {
+                Some(kernel) => format!("{call}: {kernel}"),
+                None => format!("{call}: {e}"),
+            };
+            match e {
+                Ops::SolidLeaks { by_rule } => Error::SolidLeaks { by_rule, words },
+                _ => Error::Solidcore(words),
+            }
+        }
     }
 }
