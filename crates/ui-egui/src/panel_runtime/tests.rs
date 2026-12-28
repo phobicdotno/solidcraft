@@ -15033,6 +15033,126 @@ fn plugin_panels_docked_beside_a_sized_side_section_get_a_usable_height() {
 }
 
 #[test]
+fn plugin_panels_replace_an_untouched_opening_height_when_the_manifest_changes() {
+    use solidcraft_engine::plugin::ui::DockZone;
+
+    let mut h = plugin_panel_harness();
+    h.call("ui.resize", serde_json::json!({"width":1280,"height":720}));
+    h.frames(2);
+    let mut panel = plugin_table_snapshot();
+    panel.panel.zones = vec![DockZone::Right];
+    panel.panel.default_height = None;
+    let instance = InstanceId(super::plugin::registration(&panel).unwrap().kind.0);
+    install_plugin_panel(&mut h.app, panel);
+    h.frames(3);
+
+    let layout = h.app.panel_runtime().unwrap().layout().layout();
+    let section = layout.containing(&instance).unwrap();
+    assert_eq!(section.preferred_extent, Some(320.0));
+    assert_eq!(layout.instance(&instance).unwrap().default_extent, Some(320.0));
+
+    let package = h.app.session.plugin_state.panels.get_mut("machining").unwrap();
+    package.declarations.panels[0].default_height = Some(640.0);
+    h.frames(3);
+
+    let layout = h.app.panel_runtime().unwrap().layout().layout();
+    let section = layout.containing(&instance).unwrap();
+    assert_eq!(section.preferred_extent, Some(640.0));
+    assert_eq!(layout.instance(&instance).unwrap().default_extent, Some(640.0));
+}
+
+#[test]
+fn plugin_panels_keep_a_user_resized_height_after_restart_and_reopen() {
+    use solidcraft_engine::plugin::ui::DockZone;
+
+    let mut h = plugin_panel_harness();
+    h.call("ui.resize", serde_json::json!({"width":1280,"height":720}));
+    h.frames(2);
+    let mut panel = plugin_table_snapshot();
+    panel.panel.zones = vec![DockZone::Right];
+    panel.panel.default_height = Some(640.0);
+    let instance = InstanceId(super::plugin::registration(&panel).unwrap().kind.0);
+    install_plugin_panel(&mut h.app, panel.clone());
+    h.frames(3);
+
+    let section = h.app.panel_runtime().unwrap().layout().layout().containing(&instance).unwrap().clone();
+    h.app
+        .dispatch_panel_layout(transaction(vec![Mutation::SetSize {
+            section: section.id.clone(),
+            size: Size { width: section.size.width, height: 460.0 },
+        }]))
+        .unwrap();
+    assert_eq!(h.app.panel_runtime().unwrap().layout().layout().instance(&instance).unwrap().default_extent, None);
+
+    let runtime = h.app.panel_runtime().unwrap();
+    let saved = encode(&LayoutEnvelope::new(runtime.layout().layout().clone()), runtime.layout().registry()).unwrap();
+    let mut restarted = plugin_panel_harness();
+    restarted.call("ui.resize", serde_json::json!({"width":1280,"height":720}));
+    restarted.frames(2);
+    install_plugin_panel(&mut restarted.app, panel);
+    restarted.frames(2);
+    let registry = restarted.app.panel_runtime().unwrap().layout().registry().clone();
+    let restored = decode_retained_record(&saved, &registry).unwrap().layout;
+    restarted.app.dispatch_panel_layout(LayoutAction::Replace { expected_revision: None, layout: restored }).unwrap();
+    restarted.frames(4);
+    let section = restarted.app.panel_runtime().unwrap().layout().layout().containing(&instance).unwrap();
+    assert_eq!(section.preferred_extent, Some(460.0), "the saved user height wins over the manifest");
+    assert_eq!(restarted.app.panel_runtime().unwrap().layout().layout().instance(&instance).unwrap().default_extent, None);
+
+    let package = restarted.app.session.plugin_state.panels.get_mut("machining").unwrap();
+    package.visible.insert("tools".into(), false);
+    package.visibility_revision.insert("tools".into(), 1);
+    restarted.frames(2);
+    assert!(!restarted.app.panel_runtime().unwrap().layout().layout().instance(&instance).unwrap().requested_open);
+    let package = restarted.app.session.plugin_state.panels.get_mut("machining").unwrap();
+    package.visible.insert("tools".into(), true);
+    package.visibility_revision.insert("tools".into(), 2);
+    restarted.frames(3);
+
+    let layout = restarted.app.panel_runtime().unwrap().layout().layout();
+    assert_eq!(layout.containing(&instance).unwrap().preferred_extent, Some(460.0), "reopening keeps the height the user chose");
+    assert_eq!(layout.instance(&instance).unwrap().default_extent, None);
+}
+
+#[test]
+fn plugin_panels_treat_a_saved_height_without_a_default_marker_as_user_chosen() {
+    use solidcraft_engine::plugin::ui::DockZone;
+
+    let mut h = plugin_panel_harness();
+    h.call("ui.resize", serde_json::json!({"width":1280,"height":720}));
+    h.frames(2);
+    let mut panel = plugin_table_snapshot();
+    panel.panel.zones = vec![DockZone::Right];
+    panel.panel.default_height = None;
+    let instance = InstanceId(super::plugin::registration(&panel).unwrap().kind.0);
+    install_plugin_panel(&mut h.app, panel.clone());
+    h.frames(3);
+    assert_eq!(h.app.panel_runtime().unwrap().layout().layout().containing(&instance).unwrap().preferred_extent, Some(320.0));
+
+    let runtime = h.app.panel_runtime().unwrap();
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&encode(&LayoutEnvelope::new(runtime.layout().layout().clone()), runtime.layout().registry()).unwrap()).unwrap();
+    let instances = saved["layout"]["instances"].as_array_mut().unwrap();
+    assert!(instances.iter_mut().any(|instance| instance.as_object_mut().unwrap().remove("default_extent").is_some()));
+    let saved = serde_json::to_vec(&saved).unwrap();
+
+    let mut restarted = plugin_panel_harness();
+    restarted.call("ui.resize", serde_json::json!({"width":1280,"height":720}));
+    restarted.frames(2);
+    panel.panel.default_height = Some(640.0);
+    install_plugin_panel(&mut restarted.app, panel);
+    restarted.frames(2);
+    let registry = restarted.app.panel_runtime().unwrap().layout().registry().clone();
+    let restored = decode_retained_record(&saved, &registry).unwrap().layout;
+    restarted.app.dispatch_panel_layout(LayoutAction::Replace { expected_revision: None, layout: restored }).unwrap();
+    restarted.frames(4);
+
+    let layout = restarted.app.panel_runtime().unwrap().layout().layout();
+    assert_eq!(layout.containing(&instance).unwrap().preferred_extent, Some(320.0));
+    assert_eq!(layout.instance(&instance).unwrap().default_extent, None);
+}
+
+#[test]
 fn plugin_panels_open_in_the_bottom_dock_at_their_declared_height_until_the_user_resizes() {
     // #27008: a bottom panel with a button row over a one-row table opened 320 points tall.
     let min = solidcraft_theme::Tokens::get().control_height;
@@ -17708,6 +17828,102 @@ fn a_float_a_resize_leaves_over_the_navigators_place_moves_below_it_but_one_let_
         } else {
             assert!(intersect_rect(card, keep).is_none(), "{card:?} moved below {keep:?}");
         }
+    }
+}
+
+/// Collapsing a panel that covers the navigator's place leaves its header at the top it had open:
+/// as a column with a height the user gave it, and as a float. One open below the navigator stays below.
+#[test]
+fn a_collapsed_panel_keeps_the_top_it_had_open_beside_the_axis_navigator() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let (mut service, open, keep) = keep_clear_fixture(direction, Zone::Right);
+        let (under, policy) = (if direction == Direction::Ltr { "moving" } else { "other" }, open.geometry_policy.clone());
+        let top = |service: &LayoutService| {
+            let host = allocate_fixture(service, Size { width: 1400.0, height: 900.0 }, direction, &policy);
+            host.sections.iter().find(|card| card.instance == id(under)).unwrap().outer.origin.y
+        };
+        let below = bottom(keep) + open.metrics.gap;
+        assert_eq!(top(&service), below, "{direction:?}");
+        apply_fixture(&mut service, vec![Mutation::Collapse { section: section(under), collapsed: true }]);
+        assert_eq!(top(&service), below, "{direction:?}: collapsed, it stays below the navigator");
+
+        apply_fixture(
+            &mut service,
+            vec![
+                Mutation::Collapse { section: section(under), collapsed: false },
+                Mutation::SetSize { section: section(under), size: Size { width: 280.0, height: 880.0 } },
+            ],
+        );
+        assert_eq!(top(&service), open.capacity.origin.y, "{direction:?}: sized taller than the room below, it covers the navigator");
+        apply_fixture(&mut service, vec![Mutation::Collapse { section: section(under), collapsed: true }]);
+        assert_eq!(top(&service), open.capacity.origin.y, "{direction:?}: collapsed, its header stays at the top");
+    }
+
+    let keep = LogicalRect { origin: Point { x: 1280.0, y: 30.0 }, size: Size { width: 120.0, height: 120.0 } };
+    // On the navigator, and beside it with the overlap that moves a float below.
+    for (origin, covers) in [(Point { x: 1120.0, y: 34.0 }, true), (Point { x: 1040.0, y: 34.0 }, false)] {
+        let mut service = fixture_service(false).unwrap();
+        apply_fixture(
+            &mut service,
+            vec![Mutation::Open {
+                kind: PanelKind::new("fixture.log").unwrap(),
+                instance: id("floater"),
+                destination: Some(Destination::NewSection {
+                    section: section("floater"),
+                    index: 0,
+                    location: SectionLocation::Floating { origin },
+                    size: Size { width: 280.0, height: 240.0 },
+                }),
+            }],
+        );
+        let mut policy = fixture_metric_policy(&service);
+        policy.keep_clear = Some(keep);
+        policy.navigator = Some(keep);
+        let card = |service: &LayoutService| {
+            let host = allocate_fixture(service, Size { width: 1400.0, height: 900.0 }, Direction::Ltr, &policy);
+            host.sections.iter().find(|card| card.instance == id("floater")).unwrap().outer
+        };
+        let open = card(&service);
+        assert_eq!(open.origin.y == origin.y, covers, "{open:?}");
+        apply_fixture(&mut service, vec![Mutation::Collapse { section: section("floater"), collapsed: true }]);
+        assert_eq!(card(&service).origin, open.origin, "covers {covers}: the header does not move");
+    }
+}
+
+/// Collapsing the Assistant in the top right corner leaves its header there and the navigator on
+/// its left, where both are while it is open.
+#[test]
+fn collapsing_the_assistant_in_the_corner_moves_neither_its_header_nor_the_axis_navigator() {
+    for scale in [1.0, 1.5] {
+        let mut h = production_content_harness(false, true);
+        h.app.preferences.ui_scale = scale;
+        h.frames(4);
+        let assistant = h.app.panel_runtime().unwrap().layout().layout().containing(&id("assistant")).unwrap().id.clone();
+        let cap = h.app.universal_panel_frame().unwrap().layout.capacity;
+        let width = app_card(&h, "assistant").outer.size.width;
+        let size = Size { width, height: cap.size.height };
+        let destination = Destination::NewSection {
+            section: section("assistant-corner"),
+            index: 0,
+            location: SectionLocation::Floating { origin: Point { x: right(cap) - width, y: cap.origin.y } },
+            size,
+        };
+        h.app.dispatch_panel_layout(transaction(vec![Mutation::Move { instance: id("assistant"), destination }])).unwrap();
+        settle_panels(&mut h);
+        h.frames(30);
+        let (open, beside) = (egui_rect(app_card(&h, "assistant").outer), app_axis(&h));
+        assert!((open.top() - cap.origin.y).abs() < 1.0, "{scale}: {open:?} is at the top of {cap:?} (it was {assistant:?})");
+        assert!(beside.is_positive() && beside.right() <= open.left(), "{scale}: the navigator {beside:?} is left of {open:?}");
+
+        let collapse = Mutation::Collapse { section: section("assistant-corner"), collapsed: true };
+        h.app.dispatch_panel_layout(transaction(vec![collapse])).unwrap();
+        settle_panels(&mut h);
+        h.frames(30);
+        let shut = egui_rect(app_card(&h, "assistant").outer);
+        assert!(app_card(&h, "assistant").collapsed && shut.height() < open.height(), "{scale}: {shut:?}");
+        assert_eq!(shut.min, open.min, "{scale}: the header stays where it was");
+        let navigator = app_axis(&h);
+        assert!((navigator.min - beside.min).length() < 1.0, "{scale}: the navigator stays left of it: {navigator:?}, was {beside:?}");
     }
 }
 
