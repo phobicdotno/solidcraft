@@ -2827,26 +2827,7 @@ fn document_units(s: &mut Session, p: &Value) -> Result<Value> {
     for (id, kind) in rewritten {
         s.doc_mut().feature_mut(id).ok_or_else(|| bad(cmd, "missing feature"))?.kind = kind;
     }
-    let scale = match solidcraft_doc::expr::unit_info(&old) {
-        Some((solidcraft_doc::expr::Kind::Length, scale)) => Some(scale),
-        _ => None,
-    };
-    let with_unit = |cell: &str, values: &std::collections::BTreeMap<String, solidcraft_doc::expr::Value>| {
-        use solidcraft_doc::expr;
-        let look = |name: &str| values.get(name).copied().ok_or_else(|| solidcraft_doc::DocError::Expr(format!("unknown parameter {name}")));
-        // `w / (n + 1)` with `n` a length: a unit after the whole would leave the 1 to the design's.
-        // `w * (n + 1)` with `n` a count: right in every unit, also when `n` is 0 now and 1 later.
-        let stays = if expr::eval_with(cell, &look).ok()?.unitless() {
-            expr::differs_between_design_units(cell, &look)
-        } else {
-            expr::eval_with_units_given(cell, &look).is_some()
-        };
-        if stays {
-            return None;
-        }
-        super::clipboard_foreign::length_with_unit(cell, &old, scale?, values)
-    };
-    s.doc_mut().preserve_configuration_units(&old, &kept, &with_unit);
+    s.doc_mut().preserve_configuration_units(&old, &kept, &|cell, values| super::clipboard_foreign::cell_with_unit(cell, &old, values));
     if let Some(row) = matched_configuration {
         s.doc_mut().apply_configuration(row.as_str())?;
     }
@@ -10446,8 +10427,9 @@ mod tests {
     /// feature does not look for: `loft-comb-to-circle-0.72.0.sc`, a 20-edge comb outline (kernel
     /// case sweeps/2570) lofted to a circle by 0.72.0, which folded its side faces through each
     /// other on the +x side, from about z 22.6 to 28.2, where a mesh of the body shows its triangles
-    /// crossing and the mirror side shows none. Opened, the body is kept as saved, and the check on
-    /// request names it and a point of the fold. Built now, to a circle (#34009) or an ellipse
+    /// crossing and the mirror side shows none. Opened, the body is kept as saved, and the checks on
+    /// request (`diagnostics.validation` with `prove`, `inspect.check_body`) name it and a point of the
+    /// fold. Built now, to a circle (#34009) or an ellipse
     /// (#39992), the walls stay apart. The volume to the circle is 40 mm times the mean of the areas
     /// of the sections between, 15080 mm³ by adding them up apart from the kernel (13441 when the
     /// walls crossed; how a wide arc's points are spaced moves it by less than 1 %).
@@ -10463,6 +10445,17 @@ mod tests {
         let at: Vec<f64> = crossings[0]["at"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         // which edge is met first depends on the body's edge order
         assert!((10.0..12.0).contains(&at[0]) && (4.5..6.0).contains(&at[1]) && (22.0..29.0).contains(&at[2]), "{checked}");
+
+        // Check Body gives the same edge, face and point, as an error (#39289).
+        let r = run(&mut s, "inspect.check_body", json!({}));
+        assert_eq!((&r["verdict"], &r["complete"]), (&json!("errors"), &json!(true)), "{r}");
+        let body = &r["bodies"][0];
+        assert_eq!((&body["body"], &body["errors"]), (&crossings[0]["body"], &json!(1)), "{r}");
+        let f = &body["findings"][0];
+        assert_eq!((&f["kind"], &f["severity"]), (&json!("crossing"), &json!("error")), "{r}");
+        for key in ["edge", "face", "at"] {
+            assert_eq!(f[key], crossings[0][key], "{key}: {r}");
+        }
 
         let (mut s, checked) = comb_loft("sketch.circle.center", json!({"center": [0, 8], "radius": 10}));
         assert_eq!(checked["crossings"], json!([]), "{checked}");
