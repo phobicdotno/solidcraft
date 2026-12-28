@@ -11,9 +11,10 @@
 //!
 //! A corner goes to where the two new surfaces beside the face there meet its own: two planes'
 //! line, or one plane (the radical plane of two quadrics) at the height the corner has on the
-//! axis. Of two such points it is the one nearer the corner, as the mitre takes the nearer
-//! crossing. The runs only say how far to extend: they decide nothing about the result, and a
-//! meeting not found here leaves the extension's own share.
+//! axis. Of two such points it is the one nearer the corner. The mitre takes the crossing that has
+//! the sense of the old one (solidcraft#39008), after a long move at times the farther: no run is
+//! asked for that one. The runs only say how far to extend: they decide nothing about the result,
+//! and a meeting not found here leaves the extension's own share.
 //!
 //! No recursion.
 
