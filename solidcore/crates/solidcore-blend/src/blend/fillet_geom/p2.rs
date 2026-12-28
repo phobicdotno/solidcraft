@@ -1986,6 +1986,11 @@ fn corner_contact(
 /// it that only the solve across the seam found is taken only where it lies nearer the vertex than
 /// the side edge's far end ([`at_this_end`]). Otherwise the end is looked for as without a section.
 ///
+/// Only on a side edge that ends at the vertex. Where a cylinder's seam lies past the end of the
+/// edge, it parts the rim there in two, and the end is looked for on the piece past the seam too.
+/// The section across the seam lies on that piece, but the rail does not end there: taken, a round
+/// that builds without it came out as no closed solid (solidcraft#39942).
+///
 /// A chamfer that keeps one offset along its edge ([`keeps_one_offset`]) takes no section across the
 /// seam: where the wedge varies its setback is not the size asked but where the wedge was measured,
 /// and it is made so only where it always was, not where the seam alone had it refused. One 5 wide
@@ -2013,6 +2018,8 @@ fn corner_section_on_side_edge(
     // (a section shown to be of this edge was solved across the seam already)
     let contact = if bounded.is_some_and(|c| c.in_plane || c.other.is_some())
         || keeps_one_offset(ops.solver())
+        || !(edge::start_vertex(target, side_edge)? == vertex
+            || edge::end_vertex(target, side_edge)? == vertex)
     {
         bounded
     } else {

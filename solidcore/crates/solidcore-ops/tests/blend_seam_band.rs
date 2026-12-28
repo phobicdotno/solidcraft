@@ -1851,6 +1851,58 @@ fn a_chamfer_on_a_bored_ball_does_not_take_the_far_rims_section() {
     }
 }
 
+/// solidcraft#39942: a round along the edge between a cylinder of radius 45, 40 high, and a leaning
+/// flat, the cylinder's seam just past the edge's upper end, at that end and just before it. Past the
+/// end, the seam parts the top rim under the round. The section across the seam was taken on the
+/// rim's piece past it too, and the round, which builds without it, came out as no closed solid.
+///
+/// The flat is y = `foot` + `lean` z, and the part lies on its +y side. The volumes are integrated
+/// apart from the kernel: at each height the ball of the round's radius that touches the wall and the
+/// flat from inside, and the corner outside its arc (24 Gauss points each way; 40 give the same
+/// digits). Where the seam lies changes none of them.
+#[test]
+fn a_round_beside_a_leaning_flat_builds_with_the_seam_past_its_end() {
+    all_fixes();
+    let (radius, height) = (45.0, 40.0);
+    let parts: [([f64; 2], &[(f64, f64)]); 2] = [
+        (
+            [16.5, 0.17],
+            &[(4.5, 57_444.493_725), (5.3, 57_146.253_317)],
+        ),
+        // as it was found, among random ones
+        (
+            [16.466_867_827_446_944, 0.168_243_029_198_079_04],
+            &[
+                (4.264, 57_739.713_956),
+                (5.33, 57_356.618_859),
+                (5.597, 57_238.722_108),
+            ],
+        ),
+    ];
+    for ([foot, lean], sizes) in parts {
+        let end = ((foot + lean * height) / radius).asin().to_degrees();
+        for past in [3.65, 1.0, 0.0, -1.0] {
+            let shaft = seam_at(make_cylinder([0.0; 3], radius, height).unwrap(), end + past);
+            let tool = make_box([-400.0, -800.0, -400.0], [800.0; 3]).unwrap();
+            let turn = rotation([0.0; 3], [1.0, 0.0, 0.0], -lean.atan()).unwrap();
+            let map = then(&turn, &translation([0.0, foot, 0.0]).unwrap()).unwrap();
+            tool.transform(&map).unwrap();
+            let whole = boolean(shaft, tool, BooleanOp::Subtract).unwrap().unwrap();
+            let (z, y) = (15.0, foot + lean * 15.0);
+            let e = edge_within(&whole, [(radius * radius - y * y).sqrt(), y, z], 1e-4);
+            for &(size, want) in sizes {
+                let b = whole.copy().unwrap();
+                let (got, _) = blended_edge(&b, Blend::Round, size, e)
+                    .unwrap_or_else(|e| panic!("seam {past} past the end, round {size}: {e}"));
+                assert!(
+                    (got - want).abs() < 1e-3,
+                    "seam {past} past the end, round {size}: volume {got} against {want}"
+                );
+            }
+        }
+    }
+}
+
 /// The socket of solidcraft#21939: a 10 x 5 x 10 block at (-5, 0, 0), a channel r 0.9 cut 6 up
 /// from (0, -`d`, 5), its seam at `seam` degrees from +X, and a sphere r 1 about (0, 0, 5) cut.
 /// The channel leaves the face y = 0 at x = +-sqrt(0.81 - d^2) and runs over the socket's top.
