@@ -976,7 +976,9 @@ fn shrank_to_point(before: f64, after: f64) -> bool {
 /// that short. 1e-6 let a side squeezed to 1.2e-6 by one solve through, and the next solve
 /// took it the rest of the way. An arc is judged twice, by its radius and by its length, each
 /// against its own size before: an arc whose sweep closes up has both ends on one point, whatever
-/// its radius, and an arc that was a hair long still loses its radius to nothing.
+/// its radius, and an arc that was a hair long still loses its radius to nothing. A line a
+/// little longer than 1e-5 after counts as well when the solve lost its direction
+/// ([`off_its_axis`]).
 fn shrunk(before: &Sketch, after: &Sketch) -> Option<String> {
     let sizes = |sk: &Sketch, i: usize| -> [Option<f64>; 2] {
         match sk.curves.get(i).map(|c| &c.kind) {
@@ -989,9 +991,25 @@ fn shrunk(before: &Sketch, after: &Sketch) -> Option<String> {
     (0..before.curves.len().min(after.curves.len()))
         .find(|&i| {
             let (b, a) = (sizes(before, i), sizes(after, i));
-            b.iter().zip(&a).any(|pair| matches!(pair, (Some(b), Some(a)) if shrank_to_point(*b, *a)))
+            b.iter()
+                .zip(&a)
+                .any(|pair| matches!(pair, (Some(b), Some(a)) if shrank_to_point(*b, *a) || (*b > 1e-3 && *a < 1e-3 && off_its_axis(after, i))))
         })
         .and_then(|i| after.curves.get(i).map(|c| c.id.clone()))
+}
+
+/// Whether line `l`, shorter than 1e-3, visibly leaves the direction its Horizontal or Vertical
+/// constraint asks for. The solver accepts a line's ends 1e-6 out of level, which on a line this
+/// short can be any direction: squeezed that far the line only seems to hold the constraint, and
+/// what is tangent to it leans over with it (#39656). A line that is meant to be this short is
+/// solved to far less than the 1e-4 (its slope) allowed here.
+fn off_its_axis(sk: &Sketch, l: usize) -> bool {
+    let Some(along) = line_pts(sk, l).and_then(|(a, b)| cad_geom::sketch::line_direction(a, b)) else { return false };
+    sk.constraints.iter().filter(|c| !c.driven).any(|c| match c.kind {
+        ConstraintKind::Horizontal { l: held } => held == l && cad_geom::sketch::along(Vec2::Y, along).abs() > 1e-4,
+        ConstraintKind::Vertical { l: held } => held == l && cad_geom::sketch::along(Vec2::X, along).abs() > 1e-4,
+        _ => false,
+    })
 }
 
 /// Why a solve that shrank `curve` to a point is refused; a group's curve or axis names the group,
@@ -1947,18 +1965,19 @@ pub(super) fn flip_param(s: &Session, p: &Value, plane: &PlaneRef, cmd: &str) ->
 }
 
 /// Used only by face Extrude/Revolve/Sweep/PressPull, preserving pre-certificate linked profiles.
-pub(super) fn create_face_profile(s: &mut Session, p: &Value, body: &str, index: usize) -> Result<Value> {
+/// `clicked` is where the user picked the face, in its body's own coordinates.
+pub(super) fn create_face_profile(s: &mut Session, p: &Value, body: &str, index: usize, clicked: Vec3) -> Result<Value> {
     let value = p.get("plane").ok_or_else(|| bad("face profile", "missing picked face plane"))?;
-    let plane = face::capture_internal(s, value, "face profile")?;
-    create_sketch_with_plane(s, p, plane, Some((body, index)))
+    let plane = face::capture_internal(s, value, "face profile", Some(clicked))?;
+    create_sketch_with_plane(s, p, plane, Some((body, index, clicked)))
 }
 
-pub(super) fn create_sketch_with_plane(s: &mut Session, p: &Value, plane: PlaneRef, internal_body: Option<(&str, usize)>) -> Result<Value> {
+pub(super) fn create_sketch_with_plane(s: &mut Session, p: &Value, plane: PlaneRef, internal_body: Option<(&str, usize, Vec3)>) -> Result<Value> {
     reply("sketch.create", sketch_on_plane(s, p, plane, internal_body)?)
 }
 
 /// A new sketch on `plane`, as `sketch.create` replies.
-pub(super) fn sketch_on_plane(s: &mut Session, p: &Value, plane: PlaneRef, internal_body: Option<(&str, usize)>) -> Result<CreateResult> {
+pub(super) fn sketch_on_plane(s: &mut Session, p: &Value, plane: PlaneRef, internal_body: Option<(&str, usize, Vec3)>) -> Result<CreateResult> {
     sketch_on_plane_with_translation(s, p, plane, internal_body, None)
 }
 
@@ -1966,7 +1985,7 @@ pub(super) fn sketch_on_plane_with_translation(
     s: &mut Session,
     p: &Value,
     mut plane: PlaneRef,
-    internal_body: Option<(&str, usize)>,
+    internal_body: Option<(&str, usize, Vec3)>,
     translation: Option<Vec3>,
 ) -> Result<CreateResult> {
     let sketching_view = s.requested_sketch_view(p, "sketch.create")?;
@@ -2014,9 +2033,9 @@ pub(super) fn sketch_on_plane_with_translation(
     {
         link = super::sketch_project::auto_project_face(s, id, at)?;
         if link.is_none()
-            && let Some((body, index)) = internal_body
+            && let Some((body, index, clicked)) = internal_body
         {
-            link = Some(super::sketch_project::project_internal_face(s, id, body, index)?);
+            link = Some(super::sketch_project::project_internal_face(s, id, body, (index, clicked))?);
         }
         if s.project_construction
             && let Some(link) = &link
