@@ -748,14 +748,17 @@ impl<'t> Assembly<'t> {
         let tol = self.tol;
         // Equal rational boundary curves can have weights differing by a common factor.
         let compatible = |a: &[[f64; 4]], b: &[[f64; 4]]| {
-            let (Some(p), Some(q)) = (a.first(), b.first()) else { return false };
-            let ratio = q[3] / p[3];
-            ratio.is_finite()
-                && ratio > 0.0
-                && a.iter().zip(b).all(|(x, y)| {
-                    let r = y[3] / x[3];
-                    r > 0.0 && (r - ratio).abs() <= 1e-9 * ratio && point(x).zip(point(y)).is_some_and(|(p, q)| p.dist(q) <= tol)
-                })
+            let within = |ratio: f64| {
+                ratio.is_finite()
+                    && ratio > 0.0
+                    && a.iter().zip(b).all(|(x, y)| {
+                        let r = y[3] / x[3];
+                        r > 0.0 && (r - ratio).abs() <= 1e-9 * ratio && point(x).zip(point(y)).is_some_and(|(p, q)| p.dist(q) <= tol)
+                    })
+            };
+            // From either end of the lines, so that the answer is the same whichever way the
+            // file writes them (#39714).
+            [(a.first(), b.first()), (a.last(), b.last())].into_iter().any(|(p, q)| p.zip(q).is_some_and(|(p, q)| within(q[3] / p[3])))
         };
         let pole = |line: &[[f64; 4]]| {
             let p = point(line.first()?)?;
