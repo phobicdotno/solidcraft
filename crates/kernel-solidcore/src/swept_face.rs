@@ -343,7 +343,8 @@ fn faces_from(origins: &[FaceOrigin]) -> impl Iterator<Item = usize> + '_ {
 /// The two give different bodies, or the other's is not known, or a stop.
 pub(crate) fn one_meant(op: &str, body: &Body, faces: &[usize], at: &[Vec3], along: [f64; 2], made: &Body) -> Result<()> {
     let (&[face], &[at]) = (faces, at) else { return Ok(()) };
-    if body.material_region_count() < 2 {
+    // (named by the caller: the point is not all there is)
+    if body.material_region_count() < 2 || crate::body::is_meant(at) {
         return Ok(());
     }
     let Some(plane) = body.planar_face(face) else { return Ok(()) };

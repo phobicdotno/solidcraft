@@ -221,8 +221,13 @@ pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, 
             for p in faces {
                 // (by the faces before this one)
                 let changed = !b.body.same(&mb.body);
-                let n = planar_normal_at(&b.body, p.0)
-                    .ok_or_else(|| DocError::Invalid("not supported yet: replacing a face that is not planar".into()))?;
+                // (of two faces that lie on each other, the one named, and only if that one is flat: a
+                // plane beside it is not the pick, #41255)
+                let n = match b.body.face_meant_at(p.0) {
+                    Some(face) => b.body.planar_face(face).and_then(|_| b.body.face_normal_at(face, p.0).ok().flatten()),
+                    None => planar_normal_at(&b.body, p.0),
+                };
+                let n = n.ok_or_else(|| DocError::Invalid("not supported yet: replacing a face that is not planar".into()))?;
                 // A parallel target moves the face along its normal (Offset Face); a target at an
                 // angle turns it, then moves it, onto the plane (Transform Face's kernel call).
                 match cad_geom::plane_geom::face_onto_plane(p.0, n, &tp) {

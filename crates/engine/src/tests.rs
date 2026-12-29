@@ -3357,6 +3357,7 @@ mod elliptic_shell_far_out_saved;
 mod extend_beside;
 mod extend_up_to_longer_saved;
 mod extended_split_thicken_saved;
+mod faces_of_touching_solids;
 mod fillet_cone_run_out_saved;
 mod fillet_ends_on_round_saved;
 mod fillet_half_pocket_saved;
