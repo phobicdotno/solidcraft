@@ -2557,7 +2557,7 @@ fn offset_face_names_no_limit_for_a_spline_top() {
 
 /// #36371: a cylinder and a ring's tube, both of radius 5, moved to their axis and centre circle or past
 /// them say how far they can go: the kernel said "collapse onto a spine", or had no room, without a
-/// number.
+/// number. So does a hole of radius 6.1263707, whose limit is not rounded up past it.
 #[test]
 fn offset_face_says_how_far_a_cylinder_and_a_torus_can_move() {
     let shaft = turned_profile(json!([[0, 0], [5, 0], [5, 20], [0, 20], [0, 0]]), ("", json!({})));
@@ -2567,6 +2567,15 @@ fn offset_face_says_how_far_a_cylinder_and_a_torus_can_move() {
         ("sketch.arc.three_point", json!({"start": [10, 15], "through": [5, 10], "end": [10, 5]})),
     );
     names_the_bound("neck", &neck, [5.0, 0.0, -10.0], 4.9, &[5.0, 5.01, 9.0], "5", "5");
+    // a hole builds to a ten-thousandth under the distance named, and at it is refused
+    let mut drilled = Session::default();
+    run(
+        &mut drilled,
+        "solid.box",
+        json!({"corner": [-50, -50, 0], "length": 100, "width": 100, "height": 20, "operation": "new", "body_name": "Body1"}),
+    );
+    run(&mut drilled, "solid.hole", json!({"body": "Body1", "position": [0, 0, 20], "direction": [0, 0, -1], "diameter": 12.252_741_4}));
+    names_the_bound("hole", &drilled, [6.1263707, 0.0, 10.0], 6.1263, &[6.126_37, 6.126_371, 6.127, 9.0], "6.126371", "6.12637");
 }
 
 /// #36371: a move that builds past the radius a face curves at is never told to stay under it. A round

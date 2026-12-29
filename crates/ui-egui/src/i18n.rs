@@ -2331,7 +2331,7 @@ mod tests {
         for language in ["ar", "de", "he", "ja", "ko", "vi", "zh"] {
             let said = Locale::for_language(language).diagnostic(&message);
             assert!(!said.contains("fold over itself"), "{language}: {said}");
-            assert!(["18, 0, 23.5", "6.126371", "6.13"].iter().all(|n| said.contains(n)), "{language}: {said}");
+            assert!(["18, 0, 23.5", "6.126371 mm", "6.12637 mm"].iter().all(|n| said.contains(n)), "{language}: {said}");
         }
     }
 
