@@ -244,8 +244,17 @@ pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, 
             }
             Ok(())
         }
-        FeatureKind::Align { bodies, body_features, .. } => {
-            let resolved_bodies = resolve_body_inputs(doc, st, f, bodies, body_features, warning)?;
+        FeatureKind::Align { bodies, body_features, from_plane, to_plane, from_frame, to_frame, .. } => {
+            let WorkedOn { bodies: resolved_bodies, left_out, nothing } = bodies_worked_on(doc, st, f, bodies, body_features, warning)?;
+            if nothing {
+                return Ok(());
+            }
+            for plane in [from_plane, to_plane] {
+                placed_by_what_is_there(doc, f, plane, bodies, &left_out)?;
+            }
+            for frame in [from_frame, to_frame] {
+                placed_by_what_is_there(doc, f, frame, bodies, &left_out)?;
+            }
             let m = align_motion(doc, vals, &f.kind, f.component, st)?;
             if resolved_bodies.is_empty() {
                 return Err(DocError::Invalid("no bodies to align".into()));
