@@ -272,7 +272,10 @@ pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, 
                 if f.added_by_open.is_some() {
                     return Ok(());
                 }
-                return Err(DocError::Invalid("no bodies to remove".into()));
+                // None are left where the features that make them are all suppressed.
+                if bodies.is_empty() && body_features.is_empty() {
+                    return Err(DocError::Invalid("no bodies to remove".into()));
+                }
             }
             for n in &resolved_bodies {
                 if st.body(n).is_none() {
