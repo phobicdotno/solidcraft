@@ -77,6 +77,7 @@ pub mod junction;
 pub mod label_place;
 pub mod lay_against;
 pub mod lean_geom;
+pub mod leaning_chain;
 pub mod least_width;
 pub mod line_pair;
 pub mod loop_close;
