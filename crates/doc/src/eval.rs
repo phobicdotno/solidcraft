@@ -40,6 +40,7 @@ use crate::{
 };
 
 type JointFaces = (Body, kernel::Result<Arc<[kernel::FaceInfo]>>);
+type JointMeshCentres = (Body, Vec<Option<Vec3>>);
 
 /// A body's face measurements worked out so far ([`ModelBody::faces_at`]), the latest first:
 /// the chord tolerance (its bits), the body measured and what was found.
@@ -137,6 +138,8 @@ pub struct ModelBody {
     /// Joint face measurements use their own tolerance, independent of display quality.
     /// Shared by snapshots of this geometry; the body identity guards direct replacement.
     joint_faces: Arc<OnceLock<JointFaces>>,
+    /// [`ModelBody::joint_mesh_centre`] of every face, kept and guarded the same way.
+    joint_mesh_centres: Arc<OnceLock<JointMeshCentres>>,
     /// [`ModelBody::faces_at`] worked out so far. Shared by snapshots of this geometry; each
     /// measurement's body guards direct replacement.
     faces: Arc<std::sync::Mutex<MeasuredFaces>>,
@@ -631,6 +634,7 @@ impl ModelBody {
             mesh: Arc::new(OnceLock::new()),
             bounds: Arc::new(OnceLock::new()),
             joint_faces: Arc::new(OnceLock::new()),
+            joint_mesh_centres: Arc::new(OnceLock::new()),
             faces: Default::default(),
             edge_measures: Default::default(),
             mesh_placement: None,
@@ -778,14 +782,41 @@ impl ModelBody {
         }
     }
 
+    /// The chord tolerance joint origins measure a body's faces at.
+    fn joint_chord(&self) -> f64 {
+        (self.body.size() * 2e-3).max(1e-3)
+    }
+
+    /// Where builds before #34711 had the centre of face `face` for a joint origin: on the mesh at
+    /// [`ModelBody::joint_chord`]. Only for origins they saved (`Snap::FaceCenter`'s `mesh_centre`).
+    /// Worked out once for this geometry, as [`ModelBody::joint_faces`]. `None` where the body can't
+    /// be meshed.
+    pub(crate) fn joint_mesh_centre(&self, face: usize) -> Result<Option<Vec3>> {
+        let measure = || match self.body.saved_joint_face_centres(self.joint_chord()) {
+            Err(e) if !matches!(e, kernel::KernelError::Stopped(_)) => {
+                log::warn!("a joint saved by an older version takes its face's exact centre: {e}");
+                Ok(Vec::new())
+            }
+            centres => centres,
+        };
+        let at = |centres: &[Option<Vec3>]| centres.get(face).copied().flatten();
+        if let Some((_, centres)) = self.joint_mesh_centres.get().filter(|(body, _)| body.same(&self.body)) {
+            return Ok(at(centres));
+        }
+        let centres = measure()?;
+        let found = at(&centres);
+        // Kept by another holder of this cell for the body it had, if it is taken.
+        let _ = self.joint_mesh_centres.set((self.body.clone(), centres));
+        Ok(found)
+    }
+
     /// Face measurements for joint origins, at their original chord tolerance. Pose changes
     /// and scratch copies share them; a geometry edit makes a new body and cache.
     pub fn joint_faces(&self) -> Result<Arc<[kernel::FaceInfo]>> {
         let measure = || {
             #[cfg(test)]
             cost_tests::count(|c| c.joint_faces += 1);
-            let tol = (self.body.size() * 2e-3).max(1e-3);
-            self.body.faces(tol).map(Arc::from)
+            self.body.faces(self.joint_chord()).map(Arc::from)
         };
         if let Some((body, faces)) = self.joint_faces.get() {
             return if body.same(&self.body) { faces.clone() } else { measure() }.map_err(Into::into);
@@ -11880,6 +11911,13 @@ fn stored_placement_digest(doc: &Document, f: &Feature, st: Option<&ModelState>,
         // A combine moves tools placed differently from its target into the target's frame (#3383).
         FeatureKind::Combine { target, tools, tool_features, .. } => {
             frame = st.and_then(|st| st.body(target)).map(|b| body_world(doc, b));
+            // A tool used up in a part placed more than once is refused: placing that part again
+            // builds the Combine again at once, not at the next rebuild or opening.
+            for used in st.map(|st| combine_used_parts(doc, st, f)).unwrap_or_default() {
+                if used.placements > 1 {
+                    ("tool of a part placed more than once", used.tool.0.as_str()).hash(&mut h);
+                }
+            }
             reads.placed_body(st, target);
             // A tool from a further placement (`Bit (Drill:2)`) is read through its occurrence
             // path alone: reading every placement cut it again for each occurrence added anywhere.
@@ -12840,6 +12878,52 @@ fn copy_paths<'n>(doc: &Document, st: &ModelState, names: &'n [crate::BodyName])
         }
     }
     found
+}
+
+/// A tool a Combine uses up that is a body of another part than its target's
+/// ([`combine_used_parts`]).
+#[derive(Clone, Copy, Debug)]
+pub struct UsedPart<'f> {
+    /// The tool, as the Combine names it.
+    pub tool: &'f crate::BodyName,
+    /// Its part, by component id.
+    pub part: u64,
+    /// How many placements the part has where the Combine stands in the timeline.
+    pub placements: usize,
+}
+
+/// Each tool `combine` uses up, tools not kept, that is a body of another part than its target's,
+/// with its part and how many placements the part has where the Combine stands in the timeline:
+/// its occurrences, but not the copies that a pattern of components later in the timeline, or a
+/// suppressed one, places. That is what the Combine command counts when the Combine is made. Every
+/// placement shows the part's one body, so using up a tool of a part placed more than once would
+/// take it from all of them: the Combine refuses that. `st` is the model just before it.
+pub fn combine_used_parts<'f>(doc: &Document, st: &ModelState, combine: &'f Feature) -> Vec<UsedPart<'f>> {
+    let FeatureKind::Combine { target, tools, keep_tools: false, .. } = &combine.kind else { return Vec::new() };
+    let target_component = st.body(target).map(|b| b.component);
+    let mut later_copies: Option<std::collections::HashSet<u64>> = None;
+    let mut used = Vec::new();
+    for tool in tools {
+        let Some(part) = st.body(tool).map(|b| b.component).filter(|c| Some(*c) != target_component) else { continue };
+        let placed = || doc.occurrences.iter().filter(move |o| o.component == part);
+        // A part placed once has no copy to leave out.
+        let placements = if placed().nth(1).is_none() {
+            placed().count()
+        } else {
+            let later = later_copies.get_or_insert_with(|| {
+                let at = doc.feature_index(combine.id);
+                let later = |i: usize, f: &Feature| f.suppressed || at.is_some_and(|at| i > at);
+                let patterns = doc.features.iter().enumerate().filter(|(i, f)| later(*i, f)).filter_map(|(_, f)| match &f.kind {
+                    FeatureKind::Pattern { occurrences, .. } => Some(occurrences),
+                    _ => None,
+                });
+                patterns.flatten().copied().collect()
+            });
+            placed().filter(|o| !later.contains(&o.id)).count()
+        };
+        used.push(UsedPart { tool, part, placements });
+    }
+    used
 }
 
 /// Every occurrence's placement and every body offset (a feature read from a frame that cannot
@@ -16723,37 +16807,106 @@ fn drafted_tool(
 /// the kernel takes as the same point.
 const TAPER_SHORT_TOL: f64 = 1e-4;
 
-/// What a tapered side has to reach (mm from its start) ([`taper_short_note`]).
+/// What a tapered side has to reach ([`DraftedProfiles::short_notes`]).
 #[derive(Clone, Copy)]
-enum TaperReach {
-    /// The distance asked for, or measured to an object.
+enum TaperReach<'a> {
+    /// The distance (mm from its start) asked for, or measured to an object.
     Distance(f64),
-    /// The far side of the bodies, which Through All's tool runs past.
+    /// The far side of the bodies (mm from its start), which Through All's tool runs past.
     ThroughAll(f64),
+    /// A curved or slanted To face, moved by the To `offset` (mm): the tool is built `len` long, past
+    /// that face, and `trim` cuts it back to it.
+    Face { len: f64, offset: f64, trim: &'a dyn Fn(Vec<Traced>) -> Result<Vec<Traced>> },
 }
 
-/// What an extrude says when its `taper` closes a profile before what it was to `reach` (#36572):
-/// `tools` are its profiles' tools, drafted from `start` along `travel`. None when all run that
-/// far, as they do with a taper that grows them, and when the kernel can't measure one.
-fn taper_short_note<'a>(tools: impl IntoIterator<Item = &'a Body>, start: Vec3, travel: Vec3, taper: f64, reach: TaperReach) -> Option<String> {
-    let (TaperReach::Distance(asked) | TaperReach::ThroughAll(asked)) = reach;
-    if !(taper < 0.0) || !(asked > 0.0) {
-        return None;
+/// The profiles of a tapered extrude: `regions` of `ss`, their corners closed by `corner`. Those
+/// marked in `closed` are a closed curve's thin wall ([`drafted_closed_wall`]).
+struct DraftedProfiles<'a> {
+    ss: &'a SolvedSketch,
+    regions: &'a [Region2],
+    closed: &'a [bool],
+    corner: Option<kernel::DraftCorner>,
+}
+
+impl DraftedProfiles<'_> {
+    /// What an extrude says when its `taper` closes a profile (#36572), or a hole in one (#38870),
+    /// before what it was to `reach`: `tools` are the profiles' tools, drafted from `start` along
+    /// `sign` times its normal. Nothing for what runs that far, and nothing when the kernel can't
+    /// measure it.
+    fn short_notes<'t>(&self, tools: impl IntoIterator<Item = &'t Body>, start: &Plane, sign: f64, taper: f64, reach: TaperReach<'_>) -> Vec<String> {
+        let (TaperReach::Distance(asked) | TaperReach::ThroughAll(asked) | TaperReach::Face { len: asked, .. }) = reach;
+        if !(asked > 0.0) {
+            return Vec::new();
+        }
+        let travel = start.normal() * sign;
+        let profiles = (taper < 0.0).then(|| closed_short(("the profile", "profiles"), tools, start.origin, travel, asked, reach)).flatten();
+        let holes =
+            self.closing_holes(start, asked, sign, taper).and_then(|h| closed_short(("a hole", "holes"), &h, start.origin, travel, asked, reach));
+        profiles.into_iter().chain(holes).collect()
     }
-    let reached = tools.into_iter().map(|b| kernel::reach_past(b, start, travel)).collect::<std::result::Result<Vec<f64>, _>>().ok()?;
-    let short: Vec<f64> = reached.iter().copied().filter(|r| *r < asked - TAPER_SHORT_TOL).collect();
+
+    /// The holes a `taper` narrows, each drafted `len` long as the outline of a tool of its own,
+    /// which ends where the hole does. A hole leans the other way than its profile's outline, but a
+    /// closed curve's thin wall leans both its sides one way. None when the kernel refuses one.
+    fn closing_holes(&self, start: &Plane, len: f64, sign: f64, taper: f64) -> Option<Vec<Body>> {
+        let mut out = Vec::new();
+        for (k, r) in self.regions.iter().enumerate() {
+            let lean = if self.closed.get(k) == Some(&true) { taper } else { -taper };
+            if !(lean < 0.0) || r.holes.is_empty() {
+                continue;
+            }
+            let corner = match self.corner {
+                Some(c) => c,
+                None => draft_corner_for(self.ss, r, len, taper, &mut Vec::new()).ok()?,
+            };
+            for hole in &r.holes {
+                let hole = Region2 { outer: hole.clone(), holes: Vec::new() };
+                out.push(kernel::extrude_tapered_between(start, &hole, 0.0, len, 0.0, sign, lean, corner).ok()?);
+            }
+        }
+        Some(out)
+    }
+}
+
+/// The note that a taper closes some of `tools`, drafted from `start` along `travel` and built at
+/// least `asked` long, before what they were to `reach`; `one` and `many` are what a tool stands
+/// for. None when none is short, and when the kernel can't measure one.
+fn closed_short<'t>(
+    (one, many): (&str, &str),
+    tools: impl IntoIterator<Item = &'t Body>,
+    start: Vec3,
+    travel: Vec3,
+    asked: f64,
+    reach: TaperReach<'_>,
+) -> Option<String> {
+    let reached = tools.into_iter().map(|b| kernel::reach_past(b, start, travel).map(|r| (b, r))).collect::<kernel::Result<Vec<_>>>().ok()?;
+    // A tool that closes before its far end can still have met the To face, which then cut its tip
+    // off or left a face on it. One that comes back with the same faces and the same tip has not.
+    let misses = |b: &Body, r: f64| match reach {
+        TaperReach::Distance(_) | TaperReach::ThroughAll(_) => true,
+        TaperReach::Face { trim, .. } => trim(vec![Traced::unnamed(b.clone())]).is_ok_and(|parts| match parts.as_slice() {
+            [part] => {
+                part.body.face_count() == b.face_count()
+                    && kernel::reach_past(&part.body, start, travel).is_ok_and(|kept| kept >= r - TAPER_SHORT_TOL)
+            }
+            _ => false,
+        }),
+    };
+    let short: Vec<f64> = reached.iter().filter(|(b, r)| *r < asked - TAPER_SHORT_TOL && misses(b, *r)).map(|(_, r)| *r).collect();
     let (lo, hi) = short.iter().fold((f64::INFINITY, 0.0_f64), |(lo, hi), r| (lo.min(*r), hi.max(*r)));
     let mm = |v: f64| show_mm((v * 1e3).round() / 1e3);
     let (lo, hi, asked) = (mm(lo), mm(hi), mm(asked));
     let span = if lo == hi { format!("{lo} mm") } else { format!("{lo} to {hi} mm") };
     let which = match (short.len(), reached.len()) {
         (0, _) => return None,
-        (1, 1) => "the profile".to_string(),
-        (n, all) => format!("{n} of {all} profiles"),
+        (1, 1) => one.to_string(),
+        (n, all) => format!("{n} of {all} {many}"),
     };
     let wanted = match reach {
         TaperReach::Distance(_) => format!("the {asked} mm asked for"),
         TaperReach::ThroughAll(_) => format!("the {asked} mm to the far side of the bodies"),
+        TaperReach::Face { offset, .. } if offset.abs() > 1e-9 => format!("the To face with its offset of {} mm", mm(offset)),
+        TaperReach::Face { .. } => "the To face".to_string(),
     };
     Some(format!("the taper closes {which} {span} from the start, short of {wanted}"))
 }
@@ -26979,7 +27132,7 @@ fn feature_tools_with_constructor(
                     (names.get(k).cloned().flatten(), synonyms.get(k).cloned().unwrap_or_default())
                 };
                 // What each side has to reach, by where its end lies along the normal.
-                let side_reach = |end: f64, through_all: bool| -> Result<TaperReach> {
+                let side_reach = |end: f64, through_all: bool| -> Result<TaperReach<'static>> {
                     if !through_all {
                         return Ok(TaperReach::Distance(end.abs()));
                     }
@@ -26991,6 +27144,7 @@ fn feature_tools_with_constructor(
                 let (first_reach, second_reach) = (side_reach(b, first_through)?, side_reach(a, second_through)?);
                 let mut notes = Vec::new();
                 let start_plane = ss.plane.offset(base);
+                let drafted = DraftedProfiles { ss: &ss, regions: &regions, closed: &closed_walls, corner: extent.corner };
                 let growth = (b.abs() * taper.det_tan().abs()).max(a.abs() * taper2.det_tan().abs());
                 let mut tools = Vec::new();
                 // `taper2 == -taper` (to 1e-12 rad, so an expression that rounds differently still counts) drafts one plane through
@@ -27010,8 +27164,8 @@ fn feature_tools_with_constructor(
                         let tool = drafted_tool(&ss, r, &start_plane, (-a.abs(), b.abs()), b.signum(), taper, extent.corner, roles, &mut notes);
                         tools.push(tool.map_err(|e| refused_draft(e, None, k, &regions))?);
                     }
-                    notes.extend(taper_short_note(tools.iter().map(|t| &t.body), start_plane.origin, n * b.signum(), taper, first_reach));
-                    notes.extend(taper_short_note(tools.iter().map(|t| &t.body), start_plane.origin, n * a.signum(), taper2, second_reach));
+                    notes.extend(drafted.short_notes(tools.iter().map(|t| &t.body), &start_plane, b.signum(), taper, first_reach));
+                    notes.extend(drafted.short_notes(tools.iter().map(|t| &t.body), &start_plane, a.signum(), taper2, second_reach));
                 } else {
                     // Each side drafted on its own from the start plane, and the two joined per
                     // profile: one tool per profile, as on one side.
@@ -27055,28 +27209,33 @@ fn feature_tools_with_constructor(
                     if let Some(((tb, (_, fi)), p)) = target
                         && !first.is_empty()
                     {
-                        first = trim_to_curved_face(
-                            first,
-                            tb,
-                            fi,
-                            p.0,
-                            to_offset,
-                            &ss.plane,
-                            base,
-                            base + b,
-                            extent.extend_to_face,
-                            edge_end,
-                            trim_operand,
-                            &mut at_body,
-                        )?;
+                        let trim = |tools: Vec<Traced>, at_body: &mut bool| {
+                            trim_to_curved_face(
+                                tools,
+                                tb,
+                                fi,
+                                p.0,
+                                to_offset,
+                                &ss.plane,
+                                base,
+                                base + b,
+                                extent.extend_to_face,
+                                edge_end,
+                                trim_operand,
+                                at_body,
+                            )
+                        };
+                        let to_face = TaperReach::Face { len: b.abs(), offset: to_offset, trim: &|tools| trim(tools, &mut false) };
+                        notes.extend(drafted.short_notes(first.iter().map(|t| &t.body), &start_plane, b.signum(), taper, to_face));
+                        first = trim(first, &mut at_body)?;
                         cut_stops_short(*operation, at_body, &tb.name, warning);
                     }
                     let second = side(a, b, taper2, "the second side", &mut notes)?;
-                    // (To a curved face the first side was cut back to it: the face ends it.)
+                    // (To a curved face the first side was measured above, before it was cut back to it.)
                     if target.is_none() {
-                        notes.extend(taper_short_note(first.iter().map(|t| &t.body), start_plane.origin, n * b.signum(), taper, first_reach));
+                        notes.extend(drafted.short_notes(first.iter().map(|t| &t.body), &start_plane, b.signum(), taper, first_reach));
                     }
-                    notes.extend(taper_short_note(second.iter().map(|t| &t.body), start_plane.origin, n * a.signum(), taper2, second_reach));
+                    notes.extend(drafted.short_notes(second.iter().map(|t| &t.body), &start_plane, a.signum(), taper2, second_reach));
                     // Two caps named alike (both ends on one side of the sketch plane) are pieces
                     // of one face, numbered by where they lie as the straight extrude's are; the
                     // union numbers pieces from different operands in operand order, so the
@@ -27180,15 +27339,38 @@ fn feature_tools_with_constructor(
                             .map_err(|e| refused_draft(e, None, k, &regions))
                     })
                     .collect::<Result<_>>()?;
-                // (To a curved face the tools run past it and are cut back to it.)
-                if target.is_none() {
+                let drafted = DraftedProfiles { ss: &ss, regions: &regions, closed: &closed_walls, corner: extent.corner };
+                // To a curved face the tools run past it and are cut back to it.
+                let trim = target.map(|((tb, (_, fi)), p)| {
+                    let (ss, far) = (&ss, base + sign * len);
+                    move |tools: Vec<Traced>, at_body: &mut bool| {
+                        trim_to_curved_face(
+                            tools,
+                            tb,
+                            fi,
+                            p.0,
+                            to_offset,
+                            &ss.plane,
+                            base,
+                            far,
+                            extent.extend_to_face,
+                            edge_end,
+                            trim_operand,
+                            at_body,
+                        )
+                    }
+                });
+                if let Some(trim) = &trim {
+                    let to_face = TaperReach::Face { len, offset: to_offset, trim: &|tools| trim(tools, &mut false) };
+                    notes.extend(drafted.short_notes(tools.iter().map(|t| &t.body), &start_plane, sign, taper, to_face));
+                } else {
                     let reach = if extent.through_all && extent.to.is_none() {
                         let (neg, pos) = through_all_side_reaches(st, &ss.plane, base, &crate::plain(targets))?;
                         TaperReach::ThroughAll(if sign < 0.0 { neg } else { pos })
                     } else {
                         TaperReach::Distance(len)
                     };
-                    notes.extend(taper_short_note(tools.iter().map(|t| &t.body), start_plane.origin, start_plane.normal() * sign, taper, reach));
+                    notes.extend(drafted.short_notes(tools.iter().map(|t| &t.body), &start_plane, sign, taper, reach));
                 }
                 for note in notes {
                     append_warning(warning, note);
@@ -27206,21 +27388,8 @@ fn feature_tools_with_constructor(
                 if pack_disjoint && at_once && tools.len() > 1 && regions_apart(&regions, APART_GAP + 2.0 * growth) {
                     tools = join_apart_tools(tools)?;
                 }
-                if let Some(((tb, (_, fi)), p)) = target {
-                    tools = trim_to_curved_face(
-                        tools,
-                        tb,
-                        fi,
-                        p.0,
-                        to_offset,
-                        &ss.plane,
-                        base,
-                        base + sign * len,
-                        extent.extend_to_face,
-                        edge_end,
-                        trim_operand,
-                        &mut at_body,
-                    )?;
+                if let (Some(trim), Some(((tb, _), _))) = (&trim, target) {
+                    tools = trim(tools, &mut at_body)?;
                     cut_stops_short(*operation, at_body, &tb.name, warning);
                 }
                 return Ok(tools);
@@ -44442,16 +44611,11 @@ fn eval_feature_kind(
                 _ => ModelState::default(),
             };
             // Consuming a part's first placement deletes every other placement, silently.
-            if !keep_tools {
-                let target_component = st.body(target).map(|b| b.component);
-                for t in tools {
-                    let Some(b) = st.body(t) else { continue };
-                    if Some(b.component) != target_component && doc.occurrences.iter().filter(|o| o.component == b.component).count() > 1 {
-                        return Err(DocError::Invalid(format!(
-                            "`{t}` is placed more than once, and combining it would remove all of its placements: keep the tools"
-                        )));
-                    }
-                }
+            if let Some(used) = combine_used_parts(doc, st, f).into_iter().find(|used| used.placements > 1) {
+                return Err(DocError::Invalid(format!(
+                    "`{}` is placed more than once, and combining it would remove all of its placements: keep the tools",
+                    used.tool
+                )));
             }
             let mut tb = Vec::new();
             // Where each tool of the model goes in the target's frame, for its thread records.
@@ -46070,6 +46234,29 @@ impl Document {
 }
 
 impl ModelState {
+    /// Re-express a feature during an organisational move. An unscoped Draft or Offset Face
+    /// uses the same target lookup as evaluation, in the state before the feature. Bind that
+    /// target only while mapping its body-relative geometry; keep the saved scope unchanged.
+    pub fn reframe_feature_geometry(&self, kind: &mut FeatureKind, m: &Mat, moved: &dyn Fn(&str) -> Option<Mat>) {
+        let inferred = match kind {
+            FeatureKind::Draft { body: None, faces, .. } | FeatureKind::OffsetFace { body: None, faces, .. } => {
+                body_at(self, &None, &crate::plain(faces)).ok().and_then(|i| self.bodies.get(i)).map(|b| b.name.clone())
+            }
+            _ => None,
+        };
+        if let Some(name) = &inferred
+            && let FeatureKind::Draft { body, .. } | FeatureKind::OffsetFace { body, .. } = kind
+        {
+            *body = Some(name.clone().into());
+        }
+        kind.transform_geometry_with_bodies(m, moved);
+        if inferred.is_some()
+            && let FeatureKind::Draft { body, .. } | FeatureKind::OffsetFace { body, .. } = kind
+        {
+            *body = None;
+        }
+    }
+
     /// Of the two bodies a Surface Fillet or Chamfer picks its faces on, the one whose frame they
     /// are cut, sewn and rounded in: `a`'s, or `b`'s where `a`'s is a solid (`round_seam`). `None`
     /// where it is not there.
@@ -46747,6 +46934,7 @@ impl PlacedBodies {
             fresh.bounds = placed.bounds.clone();
             fresh.measured = placed.measured.clone();
             fresh.joint_faces = placed.joint_faces.clone();
+            fresh.joint_mesh_centres = placed.joint_mesh_centres.clone();
             fresh.faces = placed.faces.clone();
             fresh.edge_measures = placed.edge_measures.clone();
             fresh.mesh_placement = placed.mesh_placement.clone();
@@ -47773,7 +47961,7 @@ mod world_placement_cache_tests {
         state.bodies.push(ModelBody::new("Pin".into(), kernel::cylinder(Vec3::ZERO, Vec3::Z, 2.0, 10.0).unwrap(), 0));
         state.bodies[0].key = 77;
         assert!(state.bodies[0].geometry_key().is_some());
-        let origin = JointOrigin::new(0, Snap::FaceCenter { pick: Vec3::new(0.0, 0.0, 10.0), face: None, x: None });
+        let origin = JointOrigin::new(0, Snap::FaceCenter { pick: Vec3::new(0.0, 0.0, 10.0), face: None, x: None, mesh_centre: false });
         let first = crate::joints::resolve_origin(&doc, &state, &origin).unwrap();
         assert!((first[3][2] - 10.0).abs() < 1e-9);
         assert_eq!(state.origin_resolutions(), 1);
