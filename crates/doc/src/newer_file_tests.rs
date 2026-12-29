@@ -100,6 +100,19 @@ fn a_parameters_fields_beside_an_id_this_version_doesnt_know_are_kept() {
     assert_eq!(crate::newer_file::not_kept(&renamed), ["unread fields of element depth of `params`"]);
 }
 
+/// A file that names a change this build doesn't know, but not the one that made tangents exact,
+/// is marked as saved before that one (#39671); one that names both is not.
+#[test]
+fn a_file_with_an_unknown_change_still_says_its_tangents_were_estimated() {
+    let mut file = saved(&design());
+    for (named, estimated) in [(json!(["a-later-change"]), true), (json!(["a-later-change", crate::format::TANGENTS_EXACT]), false)] {
+        file["format_pending"] = named;
+        let opened = Document::from_json(&file.to_string()).unwrap();
+        assert!(opened.newer_file.is_some());
+        assert_eq!(opened.tangents_estimated, estimated, "{}", file["format_pending"]);
+    }
+}
+
 /// The file, with a feature of a kind this build doesn't have between the sketch and the pad.
 fn with_unknown_feature() -> Value {
     let mut file = saved(&design());
