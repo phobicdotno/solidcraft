@@ -1,0 +1,1 @@
+blend: a concave round that ends on an opening's wall and that the kernel fails to build is made on the part before the opening was cut, the opening then cut again, before the later tries at another split of its edges (#41243)
