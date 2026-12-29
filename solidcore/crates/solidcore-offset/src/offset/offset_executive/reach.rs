@@ -5014,6 +5014,17 @@ fn cylinder_section(
     Ok(along_line(radical.quadric(), &line).map(|along| (axis, line, along)))
 }
 
+/// How [`plane_net_piece`] proves the meeting of a plane and a net over a piece of their edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Meeting {
+    /// About the still root ([`net::line_meets`]) on an open net; a closed one is followed.
+    Still,
+    /// With the root's motion along the edge taken out ([`net::line_meets_piece`]).
+    Followed,
+    /// Followed, the distance along the trace taken for its unit direction.
+    Tightened,
+}
+
 /// The certified upper bound of the reach over a piece where a plane `(o, ν)` and a bare
 /// net meet in the edge's normal sections ([`local_extension_reach`]): the plane's trace
 /// `x0(s) + τ u(s)` there meets the net (or its extension) at a `τ` proved for every section
@@ -5026,6 +5037,13 @@ fn cylinder_section(
 /// [`MAX_INTERVALS`]. Not `followed` where the wall may not be built to the meeting found on its
 /// net ([`walls_not_followed`]). A round that stays (solidcraft#39536) is tried so either way, and
 /// about the still root where that proves nothing.
+///
+/// [`Meeting::Tightened`]: in every section `u` is a unit vector, but the box round those of a piece
+/// of a round edge holds longer ones, by as much as the edge turns over the piece. That excess falls
+/// only as fast as the pieces shorten, the followed root's own as their square: with it a plane
+/// across the axis of a part turn's wall, as far from the edge all round, ran past
+/// [`MAX_INTERVALS`] (#36371). So the length is taken as 1. Not for a moved net, whose bound stops
+/// within the move, nor for a closed one or a round that stays: their lengths stay what they were.
 fn plane_net_piece(
     over: (Dv, Dv),
     mid: (Dv, Dv),
@@ -5033,8 +5051,9 @@ fn plane_net_piece(
     plane: Tangent,
     net: &net::Net,
     guess: &std::cell::Cell<Option<[f64; 3]>>,
-    followed: bool,
+    meeting: Meeting,
 ) -> PieceBound {
+    let followed = meeting != Meeting::Still;
     let (Some(line), Some(mline)) = (
         plane_trace(over.0, over.1, plane.point, plane.raw),
         plane_trace(mid.0, mid.1, plane.point, plane.raw),
@@ -5050,9 +5069,14 @@ fn plane_net_piece(
     };
     let numbers = |a: Dv| Vec3::new(a.x.v.mid(), a.y.v.mid(), a.z.v.mid());
     let values = |a: Dv| [a.x.v, a.y.v, a.z.v];
-    // `|x0 + τ u − p|² = |x0 − p|² + τ² |u|²` (`u` across the foot), `|u|` enclosed about 1
+    // `|x0 + τ u − p|² = |x0 − p|² + τ² |u|²` (`u` across the foot), `|u|` enclosed about 1, or
+    // the 1 it is
     let reach = |foot2: Ivl, tau: Ivl, u: [Ivl; 3]| {
-        let along = round_up(tau.mag() * net::length_bound(u));
+        let length = match meeting {
+            Meeting::Tightened => 1.0,
+            Meeting::Still | Meeting::Followed => net::length_bound(u),
+        };
+        let along = round_up(tau.mag() * length);
         round_up(sqrt(round_up(foot2.hi.max(0.0) + round_up(along * along))))
     };
     let u_over = centred(line.u, mline.u);
@@ -7342,9 +7366,19 @@ pub fn local_extension_reach_across(
                         }
                     }
                     let guess = std::cell::Cell::new(None);
-                    let followed = n.is_closed() || !not_followed.contains(&e);
+                    // (a moved net's bound stops within the move, so it needs no tightening; a
+                    // closed net's and a kept round's are as they were)
+                    let meeting = if n.is_closed() {
+                        Meeting::Followed
+                    } else if not_followed.contains(&e) {
+                        Meeting::Still
+                    } else if net_moved || n.is_kept_round() {
+                        Meeting::Followed
+                    } else {
+                        Meeting::Tightened
+                    };
                     let piece = |over: (Dv, Dv), mid: (Dv, Dv), dt: Ivl| {
-                        Ok(plane_net_piece(over, mid, dt, plane, n, &guess, followed))
+                        Ok(plane_net_piece(over, mid, dt, plane, n, &guess, meeting))
                     };
                     let pair =
                         EdgeQuantity::Meeting(own_face.min(other_face), own_face.max(other_face));
@@ -8845,7 +8879,7 @@ mod tests {
         net: &net::Net,
         guess: &std::cell::Cell<Option<[f64; 3]>>,
     ) -> PieceBound {
-        super::plane_net_piece(over, mid, dt, plane, net, guess, true)
+        super::plane_net_piece(over, mid, dt, plane, net, guess, Meeting::Followed)
     }
 
     #[test]
@@ -12910,6 +12944,77 @@ mod tests {
             first_calls,
             "second plane-net lookup must hit EdgeBounds with 0 piece evaluations"
         );
+    }
+
+    /// #36371: the flat end of a quarter turn moved into its curved wall, which stays: a plane across
+    /// the axis meets the wall as far from the edge all round, so every piece is halved until the
+    /// bound is within the tolerance. With the length of the trace's direction enclosed over the
+    /// piece, 0.6 ran out of pieces (16,384) with the bound 1.8e-5 too long; with the 1 it is, the two
+    /// distances take 4,095 and 2,047.
+    #[test]
+    fn a_flat_end_moved_into_a_part_turns_wall_is_bounded_in_few_pieces() {
+        use crate::nurbs::b_spline_surface::BSplineSurface;
+        use crate::nurbs::srf_basic::Surface as Patch;
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let turn = [[1.0, 0.0, 1.0], [1.0, 1.0, half], [0.0, 1.0, 1.0]];
+        let round = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let k = Kernel::default();
+        let tolerance = 1e-5;
+        // the profile z = 3 u, r = 10 + 2 u - u^2, as its quadratic's control points
+        let rows = [[10.0, 0.0], [11.0, 1.5], [11.0, 3.0]]
+            .iter()
+            .map(|&[r, z]| {
+                turn.iter()
+                    .map(|&[x, y, t]| CPoint::new(r * x * t, r * y * t, z * t, t))
+                    .collect()
+            })
+            .collect();
+        let patch = Patch::new(rows, 2, 2, round.clone(), round.clone()).unwrap();
+        let wall = Surface::from(BSplineSurface::from_gw_nurb(&patch));
+        let Some(Exact::Net(net)) = exact_class(&k, &wall, tolerance).unwrap() else {
+            panic!("the wall is a net");
+        };
+        let edge = NurbsCurve {
+            p: 2,
+            n: 3,
+            u: round,
+            pw: turn
+                .iter()
+                .flat_map(|&[x, y, t]| [10.0 * x * t, 10.0 * y * t, 0.0, t])
+                .collect(),
+        };
+        for d in [0.6_f64, 0.09] {
+            let end = Tangent {
+                point: Vec3::new(0.0, 0.0, d),
+                normal: Vec3::Z,
+                raw: Vec3::Z,
+            };
+            let u = d / 3.0;
+            let across = u * (2.0 - u);
+            let want = (d * d + across * across).sqrt();
+            let pieces = std::cell::Cell::new(0_usize);
+            let guess = std::cell::Cell::new(None);
+            let piece = |over: (Dv, Dv), mid: (Dv, Dv), dt: Ivl| {
+                pieces.set(pieces.get() + 1);
+                let how = Meeting::Tightened;
+                Ok(super::plane_net_piece(
+                    over, mid, dt, end, &net, &guess, how,
+                ))
+            };
+            let whole = crate::geom::extent1d::Extent1d::from_raw(0.0, 1.0);
+            let found =
+                interval_maximum(&k, &edge, whole, &piece, tolerance, Slack::Tolerance).unwrap();
+            let pieces = pieces.get();
+            let Some((reach, apart, _)) = found else {
+                panic!("{d}: no certified bound after {pieces} pieces");
+            };
+            assert!(!apart, "{d}");
+            assert!(
+                reach >= want - 1e-12 && reach <= want + 1.1 * tolerance,
+                "{d}: {reach} for {want}"
+            );
+            assert!(pieces < MAX_INTERVALS / 2, "{d}: {pieces} pieces");
+        }
     }
 
     /// #36371: a revolved top moved `d`, beside the end plane of its part turn. The plane holds
