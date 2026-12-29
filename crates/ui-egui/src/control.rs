@@ -6192,9 +6192,9 @@ pub(crate) mod tests {
     /// picture as a fitted one of a design that shows nothing else. The window's view stays.
     #[test]
     fn a_fitted_model_render_frames_the_bodies_it_shows() {
-        if !crate::gpu::test_picture_renderer() {
+        let Some(_renderer) = crate::gpu::test_picture_renderer() else {
             return;
-        }
+        };
         let mut s = solidcraft_engine_app::session();
         s.execute("solid.box", &json!({"length": 20, "width": 20, "height": 20, "body_name": "Near"})).unwrap();
         let far = json!({"length": 10, "width": 10, "height": 10, "corner": [900, 0, 0], "operation": "new", "body_name": "Far"});
@@ -6227,9 +6227,9 @@ pub(crate) mod tests {
     /// or dark, and with the 3D view in the other theme's colours, the view's (#4146).
     #[test]
     fn model_render_is_in_the_windows_theme() {
-        if !crate::gpu::test_picture_renderer() {
+        let Some(_renderer) = crate::gpu::test_picture_renderer() else {
             return;
-        }
+        };
         let mut s = solidcraft_engine_app::session();
         s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20})).unwrap();
         let mut app = SolveApp::new(s, Services::default());
@@ -6262,9 +6262,9 @@ pub(crate) mod tests {
     /// preview too, not only a committed `inspect.section`.
     #[test]
     fn model_render_shows_the_section_dialog_preview() {
-        if !crate::gpu::test_picture_renderer() {
+        let Some(_renderer) = crate::gpu::test_picture_renderer() else {
             return;
-        }
+        };
         let mut s = solidcraft_engine_app::session();
         s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20})).unwrap();
         let mut app = SolveApp::new(s, Services::default());
@@ -6327,9 +6327,9 @@ pub(crate) mod tests {
     /// in the request say otherwise for that render.
     #[test]
     fn model_render_follows_the_grid_and_origin_switches_unless_asked() {
-        if !crate::gpu::test_picture_renderer() {
+        let Some(_renderer) = crate::gpu::test_picture_renderer() else {
             return;
-        }
+        };
         let mut s = solidcraft_engine_app::session();
         s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20, "corner": [10, -15, -10]})).unwrap();
         let mut app = SolveApp::new(s, Services::default());
@@ -6394,9 +6394,9 @@ pub(crate) mod tests {
     /// `threads: false` leaves them out of that render.
     #[test]
     fn model_render_draws_thread_marks_unless_asked_not_to() {
-        if !crate::gpu::test_picture_renderer() {
+        let Some(_renderer) = crate::gpu::test_picture_renderer() else {
             return;
-        }
+        };
         let mut s = solidcraft_engine_app::session();
         s.execute("solid.cylinder", &json!({"diameter": 6.35, "height": 20, "base": [0, 0, 0]})).unwrap();
         let mut app = SolveApp::new(s, Services::default());
@@ -7508,7 +7508,7 @@ pub(crate) mod tests {
         };
         let export = |p: String| json!({"command": "file.export", "params": {"path": p}});
         assert_eq!(call("engine.execute", export(at(&root, "a.step")), true)["ok"], true);
-        if crate::gpu::test_picture_renderer() {
+        if let Some(_renderer) = crate::gpu::test_picture_renderer() {
             assert_eq!(call("ui.render", json!({"path": at(&root, "a.png"), "width": 32, "height": 32}), true)["ok"], true);
         }
         assert_eq!(call("ui.screenshot", json!({"path": at(&root, "b.png")}), true)["ok"], true);
@@ -7568,9 +7568,9 @@ pub(crate) mod tests {
     /// no render, which shows the write goes through `vfs::write`, not a read check and std.
     #[test]
     fn model_renders_are_written_through_vfs() {
-        if !crate::gpu::test_picture_renderer() {
+        let Some(_renderer) = crate::gpu::test_picture_renderer() else {
             return;
-        }
+        };
         let base = vfs::temp_dir().join(format!("solidcraft-render-vfs-{}", std::process::id()));
         let (root, read_only) = (base.join("root"), base.join("read-only"));
         std::fs::create_dir_all(&root).unwrap();
