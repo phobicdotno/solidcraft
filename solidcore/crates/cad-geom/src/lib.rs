@@ -84,6 +84,7 @@ pub mod loop_corner;
 pub mod loop_flatten;
 pub mod loop_lines;
 pub mod loop_match;
+pub mod loop_sides;
 pub mod mass;
 pub mod mesh_facet;
 pub mod mesh_qualification;
