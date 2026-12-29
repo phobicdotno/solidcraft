@@ -159,6 +159,7 @@ use crate::nurbs::b_spline_surface::p1::SurfParamType;
 use crate::nurbs::b_spline_surface_n_lib::p2::OrientType;
 use crate::nurbs::knots::Side;
 use crate::query::brep::BrepFaceServices;
+use crate::surface::procedural_blend::chamfer::ChamferDefinition;
 use crate::surface::surface::p1::map_to_2d_dir;
 use crate::surface::surface::p2::B_SPLINE_SURFACE_TYPE;
 use crate::surface::surface::p4::NoObject;
@@ -3545,6 +3546,22 @@ impl FilletBrep {
                     // The original edge bounds the piece to remove in both cases. Use that
                     // witness only on the original support (or its splits), not on a face
                     // reached by rollover, whose section has its own other-rail chord.
+                    let towards_edge = || -> Result<Option<Vec3>> {
+                        let seed_use = fs.edgeuse(ii)?.ok_or_else(|| {
+                            invalid(OP_TRIM, "a chamfer rail has no selected edge use")
+                        })?;
+                        let seed = eu1::edge(target, seed_use)?.ok_or_else(|| {
+                            invalid(OP_TRIM, "the chamfer's selected edge use has no edge")
+                        })?;
+                        let nearest = crate::query::api_queries::edge_closest_point(
+                            k, target, seed, mid_pnt,
+                        )?;
+                        Ok(fillet_side_at_rail(
+                            mid_pnt,
+                            fillet_eval.tangent,
+                            nearest.closest.point,
+                        ))
+                    };
                     if let Some(chamfer) = fs.chamfer {
                         let [r0, r1] = chamfer.offsets()?;
                         let opposite = if ii == 0 { r1 } else { r0 };
@@ -3560,20 +3577,7 @@ impl FilletBrep {
                             false
                         };
                         if opposite <= 0.0 || remote_support {
-                            let seed_use = fs.edgeuse(ii)?.ok_or_else(|| {
-                                invalid(OP_TRIM, "a chamfer rail has no selected edge use")
-                            })?;
-                            let seed = eu1::edge(target, seed_use)?.ok_or_else(|| {
-                                invalid(OP_TRIM, "the chamfer's selected edge use has no edge")
-                            })?;
-                            let nearest = crate::query::api_queries::edge_closest_point(
-                                k, target, seed, mid_pnt,
-                            )?;
-                            return Ok(fillet_side_at_rail(
-                                mid_pnt,
-                                fillet_eval.tangent,
-                                nearest.closest.point,
-                            ));
+                            return towards_edge();
                         }
                     }
                     let other = if let Some(p) = self.same_station_other_rail_point(
@@ -3590,6 +3594,19 @@ impl FilletBrep {
                     } else {
                         self.other_rail_point(k, geom, ii, mid_pnt)?
                     };
+                    // Two setbacks held at every station: the opposite offset's sign follows the
+                    // wedge along the rail, so it is read at this station, not at the reference
+                    // wedge. With the setbacks `a` here and `b` across, the chord `c` has
+                    // `c^2 = a^2 + b^2 - 2 a b cos w`, and that offset, `(a - b cos w) / sin w`,
+                    // is negative where `c^2 < b^2 - a^2`.
+                    let held = fs.chamfer.and_then(ChamferDefinition::station_setbacks);
+                    if let (Some([d0, d1]), Some(o)) = (held, other) {
+                        let (here, across) = if ii == 0 { (d0, d1) } else { (d1, d0) };
+                        let chord = o - mid_pnt;
+                        if chord.dot(chord) < across * across - here * here {
+                            return towards_edge();
+                        }
+                    }
                     Ok(other.and_then(|o| fillet_side_at_rail(mid_pnt, fillet_eval.tangent, o)))
                 })?;
                 // (a loop, not a lookup, so the marking below keeps upstream's shape)
