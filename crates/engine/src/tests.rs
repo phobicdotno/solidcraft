@@ -2207,6 +2207,27 @@ fn a_piece_an_edit_splits_off_later_keeps_the_bodys_material_and_appearance() {
     check(&s, "reopened");
 }
 
+/// #42976: the same when the change is made in the open sketch of the cut, where the later features are rolled
+/// back until the sketch is finished.
+#[test]
+fn a_piece_split_off_by_an_edit_in_the_open_sketch_keeps_the_bodys_material() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"center": [0, 0, 0], "length": 40, "width": 20, "height": 10, "body_name": "blk"}));
+    run(&mut s, "material.assign", json!({"bodies": ["blk"], "material": "Steel"}));
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Hole"}));
+    run(&mut s, "sketch.circle.center", json!({"center": [100, 0], "radius": 12, "id": "c"}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"sketch": "Hole", "distance": 20, "direction": "symmetric", "operation": "new", "body_name": "gap"}));
+    run(&mut s, "solid.combine", json!({"target": "blk", "tools": ["gap"], "operation": "cut"}));
+    assert_eq!(s.model.state().bodies.len(), 1);
+    // Wider than the block, the hole cuts it in two.
+    run(&mut s, "sketch.edit", json!({"sketch": "Hole"}));
+    run(&mut s, "sketch.move_point", json!({"sketch": "Hole", "point": "c.center", "to": [0, 0]}));
+    run(&mut s, "sketch.finish", json!({}));
+    assert!(s.model.state().body("blk (1)").is_some());
+    assert_eq!(s.doc.materials.get("blk (1)").map(String::as_str), Some("Steel"));
+}
+
 /// In an active configuration whose row gives a piece the default material and no appearance, an
 /// edit that brings the piece back copies neither from the body over them.
 #[test]
@@ -3315,6 +3336,7 @@ mod bore_rim_box_side;
 mod boss_on_cut_corner_saved;
 mod boundary_crown_saved;
 mod boundary_crown_thicken;
+mod boundary_network_on_a_face_saved;
 mod chamfer_beside_a_seam_saved;
 mod chamfer_beside_round_faces;
 mod chamfer_foot_v_top_saved;
@@ -3366,6 +3388,7 @@ mod fillet_leaves_narrow_round_sharp_saved;
 mod fillet_of_a_taken_edge_saved;
 mod fillet_reduce_failed;
 mod fillet_rim_touching_a_foot_saved;
+mod fillet_slit_past_a_stepped_wall_saved;
 mod fillet_thin_round_end_saved;
 mod flush_join_loft;
 mod flush_side_that_dips;
@@ -3411,6 +3434,7 @@ mod loft_rail_shell_saved;
 mod loft_ring;
 mod loft_round_rims_import_saved;
 mod loft_shell_inside_out_saved;
+mod loft_shell_refused_saved;
 mod loft_spacing;
 mod loft_spiral_shell_saved;
 mod loose_hole_rim_join_refused_saved;
@@ -3454,12 +3478,14 @@ mod patch_half_discs_saved;
 mod patch_plate_plug_saved;
 mod patch_round_holes;
 mod path_scope;
+mod patterned_chamfer_split_rims_saved;
 mod patterned_cut_saved;
 mod pin_tilted_past_side_join_refused_saved;
 mod pleat_join;
 mod pocket_corners_saved;
 mod pocket_mitre_seam_copy_saved;
 mod pointed_pin_saved;
+mod post_foot_round_saved;
 mod primitive_points;
 mod reduced_rim_round_saved;
 mod renamed_join_pieces;
@@ -3477,6 +3503,7 @@ mod round_end_at_square_crease_saved;
 mod round_just_past_a_wall;
 mod round_names_settled;
 mod round_over_two_holes_saved;
+mod round_past_slanted_wall_saved;
 mod round_under_taller_wall_saved;
 mod rounded_boxes_join;
 mod rounded_loft_face;
