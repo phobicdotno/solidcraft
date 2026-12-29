@@ -367,6 +367,13 @@ impl Brep {
         core::boolean::refuting_point(self.core(), other.core(), op, result.map(Brep::core), points, reach)
     }
 
+    /// The first of `points` that shows `result` is not the union of `breps`, as
+    /// [`solidcore_ops::boolean::refuting_point_of_union`] finds it.
+    pub fn refuting_point_of_union(breps: &[&Brep], result: &Brep, points: &[[f64; 3]]) -> Result<Option<[f64; 3]>> {
+        let bodies: Vec<&core::Body> = breps.iter().map(|b| b.core()).collect();
+        core::boolean::refuting_point_of_union(&bodies, result.core(), points)
+    }
+
     /// Whether every one of `points` shows that `result` is `self` and `other` combined by `op` there,
     /// as [`solidcore_ops::boolean::right_at_every_point`] tells it.
     pub fn right_at_every_point(&self, other: &Brep, op: BooleanOp, result: Option<&Brep>, points: &[[f64; 3]]) -> Result<bool> {

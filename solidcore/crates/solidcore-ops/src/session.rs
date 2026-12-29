@@ -437,7 +437,10 @@ const HELD_BEFORE: f64 = 30.0;
 ///
 /// Where a crossing was added to where a wall and a plane meet ([`AddedCrossings::of_a_wall`]), the
 /// answer without comes first: the one with it is taken only where the other does not stand, or is
-/// wrong at one of those points.
+/// wrong at one of those points. Only the walls' crossings are left out of that answer. It is the
+/// one there was before walls had any, settled with a curve's crossings as above
+/// (tangency-labs/solidcraft#39346). Not in a second try: there the answer with it is taken where it
+/// is right, as an answer without may lack a thin strip.
 ///
 /// Where a crossing was left out because the curve stays close to the plane on both sides of it, or a
 /// curve that only touches a plane at places was taken for on it all along
@@ -544,7 +547,7 @@ fn settled_crossed<T>(
     let dips = crossings.dips();
     let deeper = |than: f64| deeper_than(than, &dips, second);
     let right = stood.unwrap_or_else(|| stands(&first)) && refuted(&first, &deeper(HELD)).is_none();
-    if right && !(held && crossings.of_a_wall()) {
+    if right && !(held && !second && crossings.of_a_wall()) {
         return first;
     }
     if !crossings.any() {
@@ -553,13 +556,42 @@ fn settled_crossed<T>(
     }
     // (its failure's words and code are not the next answer's)
     let _ = (take_failure_detail(), take_failure_code());
-    let without = settled(&AddedCrossings::left_out(), attempt, stands).0;
+    let without = if crossings.of_a_wall() {
+        without_walls(crossings, attempt, stands, refuted)
+    } else {
+        settled(&AddedCrossings::left_out(), attempt, stands).0
+    };
     if right && !(stands(&without) && refuted(&without, &deeper(HELD_BEFORE)).is_none()) {
         let _ = (take_failure_detail(), take_failure_code());
         return first;
     }
     let than = if second { HELD } else { HELD_WITHOUT };
     refuted(&without, &deeper(than)).unwrap_or(without)
+}
+
+/// The answer without the crossings of a wall and a plane, where `crossings` added some: with a
+/// curve's crossings, and where it is wrong with those too, without any. In a second try it is held
+/// against the dips of every curve too.
+fn without_walls<T>(
+    crossings: &AddedCrossings,
+    attempt: &mut impl FnMut() -> T,
+    stands: &impl Fn(&T) -> bool,
+    refuted: &impl Fn(&T, &[[f64; 3]]) -> Option<T>,
+) -> T {
+    let second = second_try();
+    let curves = crossings.watched_without_walls();
+    let (answer, stood) = settled(&curves, attempt, stands);
+    if !curves.any() {
+        return answer;
+    }
+    let deeper = |than: f64| deeper_than(than, &curves.dips(), second);
+    if stood.unwrap_or_else(|| stands(&answer)) && refuted(&answer, &deeper(HELD)).is_none() {
+        return answer;
+    }
+    // (its failure's words and code are not the next answer's)
+    let _ = (take_failure_detail(), take_failure_code());
+    let bare = settled(&AddedCrossings::left_out(), attempt, stands).0;
+    refuted(&bare, &deeper(HELD_WITHOUT)).unwrap_or(bare)
 }
 
 /// [`settling_contacts`] with the crossings a curve's solve left out taken as `crossings` says: the
@@ -752,6 +784,20 @@ pub fn settling_crossings<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T
     }
     // (its failure's words and code are not the next answer's)
     let _ = (take_failure_detail(), take_failure_code());
+    if crossings.of_a_wall() {
+        // a curve's crossings may still be needed (tangency-labs/solidcraft#39346)
+        let curves = own
+            .clone()
+            .with_crossings(&crossings.watched_without_walls());
+        let answer = reading_contacts(curves, &mut attempt);
+        if matches!(
+            answer,
+            Ok(_) | Err(Error::Cancelled | Error::OutOfFuel { .. })
+        ) {
+            return answer;
+        }
+        let _ = (take_failure_detail(), take_failure_code());
+    }
     let without = own.with_crossings(&AddedCrossings::left_out());
     reading_contacts(without, &mut attempt)
 }
