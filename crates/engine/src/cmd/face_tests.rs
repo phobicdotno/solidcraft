@@ -2431,6 +2431,191 @@ fn a_face_with_a_hole_extrudes_as_a_ring_picked_beside_the_hole() {
     }
 }
 
+/// The area under the circle of radius `r` about (25, 0) from 10 to 40: by Pappus the part of
+/// [`turned_under_an_arc`] is 25 times its angle times this, as what is odd about 25 cancels.
+fn under_the_arc(r: f64) -> f64 {
+    15.0 * (r * r - 225.0).sqrt() + r * r * (15.0 / r).det_asin()
+}
+
+/// #36371's part: an arc of radius 25 through (40, 20), (25, 25) and (10, 20), closed by three lines
+/// and turned `degrees` about Z. It hangs below the XY plane.
+fn turned_under_an_arc(degrees: f64) -> Session {
+    let mut s = Session::default();
+    run(&mut s, "sketch.create", json!({"plane": "XZ"}));
+    run(&mut s, "sketch.line", json!({"points": [[10, 20], [10, 0], [40, 0], [40, 20]]}));
+    run(&mut s, "sketch.arc.three_point", json!({"start": [40, 20], "through": [25, 25], "end": [10, 20]}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.revolve", json!({"axis": "Z", "angle": format!("{degrees} deg")}));
+    s
+}
+
+/// Moves the top of [`turned_under_an_arc`] at `pick` by `d` and checks the part: its six faces, and
+/// the volume under the arc of radius `25 + d`, which carries on round its circle to both walls. The
+/// moved face is held to 1e-5 mm over an area under 50 · 33 times the angle.
+#[track_caller]
+fn moves_the_arc_top(degrees: f64, pick: [f64; 3], d: f64) {
+    let mut s = turned_under_an_arc(degrees);
+    run(&mut s, "solid.offset_face", json!({"body": "Body1", "faces": [pick], "distance": d}));
+    s.refresh();
+    assert!(s.model.results.iter().all(|r| r.error.is_none()), "{degrees}, {d}: {:?}", s.model.results);
+    let state = s.model.state();
+    assert_eq!(state.bodies.len(), 1, "{degrees}, {d}");
+    let body = &state.body("Body1").unwrap().body;
+    assert_eq!(body.face_count(), 6, "{degrees}, {d}");
+    let angle = degrees.to_radians();
+    let (v, want) = (solidcraft_kernel::measure(body).unwrap().volume, 25.0 * angle * under_the_arc(25.0 + d));
+    assert!((v - want).abs() < 0.02 * angle, "{degrees}, {d}: {v} vs {want}");
+}
+
+/// #36371: the torus-like top of a quarter turn, moved by itself, was refused at every distance,
+/// while the full turn built. The issue's part and pick, out 1 and in 1: 28834.40 and 26306.94 mm³.
+#[test]
+fn offset_face_moves_the_torus_like_top_of_a_quarter_turn() {
+    for d in [1.0, -1.0] {
+        moves_the_arc_top(90.0, [27.522139848351216, 23.31402341013513, -22.41573637096966], d);
+    }
+}
+
+/// #36371: the same top at other angles, out 1, in 1 and out 0.01, picked 35.5 from the axis in the
+/// middle of the turn.
+#[test]
+fn offset_face_moves_the_torus_like_top_of_every_part_turn() {
+    for d in [1.0, -1.0, 0.01] {
+        for degrees in [30.0_f64, 155.0, 180.0, 270.0] {
+            let (at, high) = (degrees.to_radians() / 2.0, (625.0_f64 - 110.25).sqrt());
+            moves_the_arc_top(degrees, [35.5 * at.det_cos(), 35.5 * at.det_sin(), -high], d);
+        }
+    }
+}
+
+/// A profile of #36371's kind in the XZ plane, closed by `top`, turned full about Z. It hangs below
+/// the XY plane.
+fn turned_profile(lines: Value, top: (&str, Value)) -> Session {
+    let mut s = Session::default();
+    run(&mut s, "sketch.create", json!({"plane": "XZ"}));
+    run(&mut s, "sketch.line", json!({"points": lines}));
+    if !top.0.is_empty() {
+        run(&mut s, top.0, top.1);
+    }
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.revolve", json!({"axis": "Z", "angle": "360 deg"}));
+    s
+}
+
+/// [`turned_profile`] under a spline through `points`.
+fn turned_under_a_spline(points: Value) -> Session {
+    turned_profile(json!([[10, 20], [10, 0], [40, 0], [40, 20]]), ("sketch.spline.fit_point", json!({"points": points})))
+}
+
+/// What Offset Face says of a move of the face at `pick` by `d`: `None` where it builds.
+fn offset_face_says(s: &Session, pick: [f64; 3], d: f64) -> Option<String> {
+    let mut s = Session::opened((*s.doc).clone(), None);
+    s.execute("solid.offset_face", &json!({"body": "Body1", "faces": [pick], "distance": d})).err().map(|e| e.to_string())
+}
+
+/// The move of the face at `pick` builds at `under`, and past the radius it is refused with the bound.
+#[track_caller]
+fn names_the_bound(what: &str, s: &Session, pick: [f64; 3], under: f64, past: &[f64], radius: &str, bound: &str) {
+    assert_eq!(offset_face_says(s, pick, under), None, "{what} by {under}");
+    for &d in past {
+        let said = offset_face_says(s, pick, d).unwrap_or_else(|| panic!("{what} by {d} built"));
+        let fold = solidcraft_kernel::api::error::moved_fold_parts(&said).unwrap_or_else(|| panic!("{what} by {d}: {said}"));
+        assert!(fold.radius.starts_with(radius) && fold.bound == bound, "{what} by {d}: {said}");
+    }
+}
+
+/// #36371: a spline top is given no limit, as a neighbour can cut off the place where it curves tightest.
+/// Two tops curve down to the outer wall with a least radius of 1.24 and 3.73, at the wall: moved in 4
+/// and 6 they build, as the wall takes that place away. A wavy one, whose tightest place is in its middle, stops
+/// at 6.986 and says no distance either.
+#[test]
+fn offset_face_names_no_limit_for_a_spline_top() {
+    let silent = |what: &str, s: &Session, pick: [f64; 3], d: f64| {
+        let said = offset_face_says(s, pick, d).unwrap_or_else(|| panic!("{what} by {d} built"));
+        assert!(!said.contains("fold") && !said.contains("must be less than"), "{what} by {d}: {said}");
+    };
+    for (points, middle, builds, refused) in [
+        ([[40.0, -32.0], [38.0, -31.0], [37.5, -24.0], [10.0, -20.0]], [34.5625, -27.125], -4.0, -6.0),
+        ([[40.0, -36.0], [36.0, -34.0], [34.0, -24.0], [10.0, -20.0]], [32.5, -28.75], -6.0, -8.0),
+    ] {
+        let mut s = Session::default();
+        run(&mut s, "sketch.create", json!({"plane": "XZ"}));
+        run(&mut s, "sketch.line", json!({"points": [points[3], [10, 0], [40, 0], points[0]]}));
+        run(&mut s, "sketch.spline.control_point", json!({"points": points}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.revolve", json!({"axis": "Z", "angle": "360 deg"}));
+        let at = [middle[0], 0.0, -middle[1]];
+        assert_eq!(offset_face_says(&s, at, builds), None, "{points:?} by {builds}");
+        silent("curved down", &s, at, refused);
+    }
+    let wavy = turned_under_a_spline(json!([[40, 20], [32, 23], [25, 22], [18, 23.5], [10, 20]]));
+    let at = [0.0, 25.0, -22.0];
+    assert_eq!(offset_face_says(&wavy, at, 6.98), None);
+    silent("wavy", &wavy, at, 6.99);
+}
+
+/// #36371: a cylinder and a ring's tube, both of radius 5, moved to their axis and centre circle or past
+/// them say how far they can go: the kernel said "collapse onto a spine", or had no room, without a
+/// number.
+#[test]
+fn offset_face_says_how_far_a_cylinder_and_a_torus_can_move() {
+    let shaft = turned_profile(json!([[0, 0], [5, 0], [5, 20], [0, 20], [0, 0]]), ("", json!({})));
+    names_the_bound("shaft", &shaft, [5.0, 0.0, -10.0], -4.99, &[-5.0, -5.01, -9.0], "5", "5");
+    let neck = turned_profile(
+        json!([[10, 15], [10, 20], [0, 20], [0, 0], [10, 0], [10, 5]]),
+        ("sketch.arc.three_point", json!({"start": [10, 15], "through": [5, 10], "end": [10, 5]})),
+    );
+    names_the_bound("neck", &neck, [5.0, 0.0, -10.0], 4.9, &[5.0, 5.01, 9.0], "5", "5");
+}
+
+/// #36371: a move that builds past the radius a face curves at is never told to stay under it. A round
+/// of 2 inside a step, moved out, grows to 2 + d: 7.9 builds, and what stops 12 is the step. A whole
+/// ring grown by exactly its hole, 7, is refused, and by 7.01 it builds.
+#[test]
+fn offset_face_names_no_radius_a_move_can_pass() {
+    let mut step = Session::default();
+    run(&mut step, "solid.box", json!({"corner": [0, 0, 0], "length": 30, "width": 20, "height": 10, "operation": "new", "body_name": "Body1"}));
+    run(&mut step, "solid.box", json!({"corner": [10, 0, 10], "length": 20, "width": 20, "height": 10, "operation": "join"}));
+    run(&mut step, "solid.fillet", json!({"edges": [[10, 10, 10]], "radius": 2}));
+    // the boxes are one body, and the round is in the step's corner
+    let m = run(&mut step, "inspect.measure", json!({}));
+    let (v, want) = (m["total"]["volume_mm3"].as_f64().unwrap(), 10_000.0 + 80.0 * (1.0 - std::f64::consts::FRAC_PI_4));
+    assert!(m["body_count"] == 1 && m["bodies"][0]["faces"] == 9 && (v - want).abs() < 1e-6 * want, "{m}, not {want}");
+    let mut ring = Session::default();
+    run(&mut ring, "solid.torus", json!({"center": [0, 0, 0], "major": 10, "minor": 3, "operation": "new", "body_name": "Body1"}));
+    let r = 2.0 * std::f64::consts::FRAC_1_SQRT_2;
+    for (what, s, at, builds, refused) in [("round", &step, [8.0 + r, 10.0, 12.0 - r], 7.9, 12.0), ("ring", &ring, [10.0, 0.0, 3.0], 7.01, 7.0)] {
+        assert_eq!(offset_face_says(s, at, builds), None, "{what} by {builds}");
+        let said = offset_face_says(s, at, refused).unwrap_or_else(|| panic!("{what} by {refused} built"));
+        assert!(!said.contains("fold") && !said.contains("must be less than"), "{what} by {refused}: {said}");
+    }
+}
+
+/// #36371: a cone from radius 20 to 5 over 15 curves with a radius of `5 sqrt 2` = 7.07 at its narrow
+/// end. By itself it closes there when moved in by `5 / sqrt 2` = 3.54, and says no limit, before that
+/// radius or past it. Between a shaft of 5 and the disc, the shaft cuts that end off and it moves in 10.5,
+/// as the same countersunk into a block does; at `15 / sqrt 2` = 10.6066 it is gone, and the kernel's own
+/// limit stands.
+#[test]
+fn offset_face_names_no_limit_for_a_cone_but_where_it_closes() {
+    let cone = turned_profile(json!([[0, 0], [20, 0], [5, 15], [0, 15], [0, 0]]), ("", json!({})));
+    let at = [12.5, 0.0, -7.5];
+    assert_eq!(offset_face_says(&cone, at, -3.5), None);
+    for d in [-3.6, -5.0, -7.0, -7.1] {
+        let said = offset_face_says(&cone, at, d).unwrap_or_else(|| panic!("{d} built"));
+        assert!(!said.contains("fold") && !said.contains("must be less than"), "{d}: {said}");
+    }
+    let shoulder = turned_profile(json!([[0, 0], [20, 0], [5, 15], [5, 40], [0, 40], [0, 0]]), ("", json!({})));
+    let sunk = turned_profile(json!([[5, 0], [30, 0], [30, 30], [20, 30], [5, 15], [5, 0]]), ("", json!({})));
+    for (what, s, at, side) in [("shoulder", &shoulder, at, -1.0), ("countersink", &sunk, [12.5, 0.0, -22.5], 1.0)] {
+        for d in [7.1, 8.0, 10.0, 10.5] {
+            assert_eq!(offset_face_says(s, at, side * d), None, "{what} by {d}");
+        }
+        let said = offset_face_says(s, at, side * 10.7).unwrap_or_else(|| panic!("{what} built"));
+        assert!(said.contains("the face would close between its neighbours; keep the distance below 10.6066"), "{what}: {said}");
+    }
+}
+
 /// #35553: a sketch authored in an assembly component on a face of one of its own child or nested
 /// descendant parts keeps its live placement relative to that assembly, so an earlier
 /// `CapturePosition` move of the part or its intermediate subassembly moves the sketch plane and

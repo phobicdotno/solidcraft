@@ -237,6 +237,7 @@ const ANSWERING: &[&str] = &[
     "curved_wall_at_four_face_corner",
     "rounds_left_on_edges",
     "offset_faces_by_index",
+    "faces_fold_by_index",
     "offset_faces",
     "transform_face",
     "thicken",
@@ -459,6 +460,8 @@ fn every_entry_point_answers() {
     assert!(a.offset_faces_by_index(&[usize::MAX], 1.0).is_err());
     says("rounds_left_on_edges", a.rounds_left_on_edges(&[0, usize::MAX], None));
     says("rounds_left_on_edges", a.rounds_left_on_edges(&[0], Some(([1.0; 3], [0.0; 3], [f64::NAN; 3], 0.5))));
+    says("faces_fold_by_index", a.faces_fold_by_index(&[0], 1.0));
+    assert!(a.faces_fold_by_index(&[usize::MAX], 1.0).is_err());
     let lost_face = crate::PickedFace { index: usize::MAX, at: top[0], tolerance: 0.1 };
     assert!(a.transform_face(lost_face, p(0.0, 0.0, 1.0), top[0], p(0.0, 0.0, 1.0), 0.0).is_err());
     says("thicken", a.thicken(1.0, false));
