@@ -3195,8 +3195,8 @@ impl Assembly<'_> {
     /// side right through a ball. That rim then turns by half a turn within a few hundredths of a
     /// millimetre, which no (u, v) curve fitted to it follows, and the face was lost (#39482). So a
     /// seat with a rim that close to a pole ([`Self::beside_a_pole`]) is passed over for the next
-    /// loop's, then for one off a loop's middle, halfway to its rim. It is taken only where there is
-    /// no other.
+    /// loop's, then for one off a loop's middle, halfway to its rim, and so is one where that cannot be
+    /// told. It is taken only where there is no other.
     #[allow(clippy::too_many_arguments)]
     fn seat_sphere_outside(
         &mut self,
@@ -3263,7 +3263,7 @@ impl Assembly<'_> {
             if close.is_none() && !proved(self) {
                 return Ok(false);
             }
-            if self.beside_a_pole(loops, &Perpendicular::new(&ax))? {
+            if self.beside_a_pole(loops, &Perpendicular::new(&ax))?.unwrap_or(true) {
                 close.get_or_insert((surface, li));
                 continue;
             }
