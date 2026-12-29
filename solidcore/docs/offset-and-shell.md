@@ -767,6 +767,16 @@ face's surface and intersects neighbouring offsets instead of filling convex edg
   are asked only until one lies in the hollow), and one so narrow beside the wall that some wall
   run on holds every point in it
   (`a_shell_never_comes_out_without_its_main_hollow`, `solidcore-ops/src/offset/tests.rs`).
+- **Walls round a region turned inside out** (`offset_executive/crossing_loops.rs`). A region of a
+  face that its loops wind round the other way, within a wall, is dropped, and the walls across it
+  are carried on past it by strips (`extend_walls_across`) unless they already pass through each
+  other from every crossing the region ends at (`walls_pass_round_region`). A wall across it may
+  have been rebuilt before, its edge cut in two at those crossings: the piece at each crossing
+  answers there (`wall_sides_at`). A slot across a corner of a block turns a region of both side
+  walls inside out at one corner; strips there lay on one another, and whether the merge got
+  through them hung on the last digit of a coordinate (tangency-labs/solidcraft#38859;
+  `a_block_with_a_slot_across_its_corner_shells_to_its_closed_form`,
+  `crates/engine/src/tests/offset_two_bosses_saved.rs`).
 - **The loop gaps** (`offset_executive/step_gaps.rs`, `close_loop_gaps`): where an input vertex's
   faces' offsets do not meet in one point, a face's loop has a gap between its two edges at the
   vertex. Where the gap's end lies on the other edge, that edge is trimmed to it and the vertex
