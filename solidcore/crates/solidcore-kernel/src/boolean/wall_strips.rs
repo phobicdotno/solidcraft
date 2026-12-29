@@ -726,7 +726,7 @@ pub(crate) fn plane_lies_along_wall(
 /// # Errors
 ///
 /// Those of reading the face and its face use.
-fn outward_plane(b: &Brep, f: FaceId) -> Result<Option<(Point3, Vec3)>> {
+pub(crate) fn outward_plane(b: &Brep, f: FaceId) -> Result<Option<(Point3, Vec3)>> {
     let Some((origin, normal)) = plane(b, f)? else {
         return Ok(None);
     };
