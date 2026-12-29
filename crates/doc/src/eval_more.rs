@@ -290,6 +290,7 @@ pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, 
                 && let Some(sk) = st.surface_sheets.get_mut(i)
             {
                 sk.altered_by = Some(base.name.clone());
+                sk.altered_thickness = false;
                 sk.kept_as_saved.clone_from(&sk.altered_by);
             }
             Ok(())
