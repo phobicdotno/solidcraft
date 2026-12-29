@@ -608,7 +608,11 @@ face's surface and intersects neighbouring offsets instead of filling convex edg
   beside it on both sides of the groove. A loop that runs round to the side the edge goes to, as a
   cone's on a slanted plane, is one (`lies_the_other_way`). Where only a curve on the other side is
   found, the move is refused
-  (`OffsetFailure::FacesApart`).
+  (`OffsetFailure::FacesApart`). Moved farther than the groove is deep, the wall has no such edge
+  left: at the groove's bottom, where the wall is level with the plane, the edge meets the one on
+  the far side and both run out. Where the crest past the groove stands past the plane, the move is
+  refused naming that depth (`edge_runs_out`, `reach.rs`, `OffsetFailure::PastSide`), or without a
+  distance (`OffsetFailure::FacesApart`) where shorter moves are refused too, as on a part turn.
 - **An edge ending where its two faces touch** (`run_through_contacts`,
   `offset_geometry_creation/contact_branches.rs`; only in a shell's second try, "The rules for a
   touching wall" below): the faces cross along the edge but are tangent
