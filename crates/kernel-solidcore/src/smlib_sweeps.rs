@@ -137,8 +137,8 @@ mod imp {
     use std::collections::BTreeSet;
 
     use solidcore_ops::sweep::Curve as SkinCurve;
-    use solidcore_ops::sweep::LoftWalls;
     use solidcore_ops::sweep::railed::{RailFit as SkinFit, RailLoft, SpaceRailSection as SkinSection};
+    use solidcore_ops::sweep::{LoftSliver, LoftWalls};
     use solidcraft_smlib::Brep;
     use solidcraft_smlib::sweeps::{Affine, Curve, DraftCorner, Ends, SweepFrame};
 
@@ -3343,40 +3343,56 @@ mod imp {
         if options.homogeneous_spacing || !curves_spacing_matters(curves) {
             return Ok(build(options.homogeneous_spacing, LoftWalls::MadeAgain)?);
         }
+        // Of two lofts made here only the one kept says where its walls cross slightly.
+        let earlier = solidcore_ops::sweep::take_loft_sliver();
+        let build = |homogeneous, walls| build(homogeneous, walls).map(|b| (b, solidcore_ops::sweep::take_loft_sliver()));
         // The check does not see a solid that is inside out. Of every loft that is asked by a
         // ray first, which costs little; one taken instead always has its volume measured. Nor
         // does it see walls that pass through each other, so that one must also have its sections
         // and not cross itself.
-        let surely =
-            |b: &Body| Ok(passes_its_check(b)? && b.has_positive_volume() && has_its_sections(b, sections)? && !passes_through_itself(b, sections));
-        let sound = |b: &Body| Ok(passes_its_check(b)? && !b.is_inside_out());
+        let surely = |(b, _): &(Body, Option<LoftSliver>)| {
+            Ok(passes_its_check(b)? && b.has_positive_volume() && has_its_sections(b, sections)? && !passes_through_itself(b, sections))
+        };
+        let sound = |(b, _): &(Body, Option<LoftSliver>)| Ok(passes_its_check(b)? && !b.is_inside_out());
         let unless_wall_folds = |homogeneous| match build(homogeneous, LoftWalls::Refused) {
             Err(LoftFailed::Other(e @ KernelError::Stopped(_))) => Err(e),
             Err(LoftFailed::WallsCross(_)) => Ok(None),
             made => Ok(Some(made.map_err(KernelError::from))),
         };
-        let natural = match unless_wall_folds(false)? {
-            Some(Ok(b)) if unless_stopped(sound(&b))? => return Ok(b),
-            natural => natural,
+        let pick = || -> Result<(Body, Option<LoftSliver>)> {
+            let natural = match unless_wall_folds(false)? {
+                Some(Ok(b)) if unless_stopped(sound(&b))? => return Ok(b),
+                natural => natural,
+            };
+            // The older spacing's, unless the first was given with its wall through itself: that one is
+            // made again before the spacing is changed.
+            let given = || match build(false, LoftWalls::AsTheyAre) {
+                Err(LoftFailed::Other(e @ KernelError::Stopped(_))) => Err(e),
+                Ok(folded) => unless_stopped(sound(&folded)),
+                Err(_) => Ok(false),
+            };
+            let other = match unless_wall_folds(true)? {
+                Some(Ok(b)) if !(natural.is_none() && given()?) && unless_stopped(surely(&b))? => return Ok(b),
+                other => other,
+            };
+            // Neither will do as it is: a wall that runs through itself is made again.
+            let (natural_made, other_made) = (std::cell::Cell::new(natural), std::cell::Cell::new(other));
+            let again = |homogeneous| {
+                let made = if homogeneous { &other_made } else { &natural_made };
+                made.take().unwrap_or_else(|| build(homogeneous, LoftWalls::MadeAgain).map_err(KernelError::from))
+            };
+            first_sound(again, sound, surely)
         };
-        // The older spacing's, unless the first was given with its wall through itself: that one is
-        // made again before the spacing is changed.
-        let given = || match build(false, LoftWalls::AsTheyAre) {
-            Err(LoftFailed::Other(e @ KernelError::Stopped(_))) => Err(e),
-            Ok(folded) => unless_stopped(sound(&folded)),
-            Err(_) => Ok(false),
+        let made = pick();
+        let _ = solidcore_ops::sweep::take_loft_sliver();
+        let (body, sliver) = match made {
+            Ok((body, sliver)) => (Ok(body), sliver),
+            Err(e) => (Err(e), None),
         };
-        let other = match unless_wall_folds(true)? {
-            Some(Ok(b)) if !(natural.is_none() && given()?) && unless_stopped(surely(&b))? => return Ok(b),
-            other => other,
-        };
-        // Neither will do as it is: a wall that runs through itself is made again.
-        let (natural_made, other_made) = (std::cell::Cell::new(natural), std::cell::Cell::new(other));
-        let again = |homogeneous| {
-            let made = if homogeneous { &other_made } else { &natural_made };
-            made.take().unwrap_or_else(|| build(homogeneous, LoftWalls::MadeAgain).map_err(KernelError::from))
-        };
-        first_sound(again, sound, surely)
+        for sliver in [earlier, sliver].into_iter().flatten() {
+            solidcore_ops::sweep::note_loft_sliver(sliver);
+        }
+        body
     }
 
     /// `answer`, with an error as no; a stop is no answer.

@@ -97,7 +97,7 @@ use crate::error::{sweep::SweepFailure, Result, SolidError};
 use crate::math::{Point2, Vec2, Vec3, EFF_ZERO_SQRT};
 use crate::prism::profile::{casteljau, conic_segment, cross2, Seg2, H2};
 
-mod crossing;
+pub(super) mod crossing;
 mod ellipse;
 mod folds;
 pub mod handles;
