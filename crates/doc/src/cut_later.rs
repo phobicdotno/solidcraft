@@ -78,7 +78,7 @@ fn may_bring(doc: &Document, g: &Feature, face: &str) -> bool {
         }
         // (its copies are of the features it repeats, which may be older than the fillet)
         FeatureKind::Pattern { features, faces, join, .. } => *join || !faces.is_empty() || repeats_a_move(doc, features),
-        FeatureKind::Mirror { features, combine, .. } => *combine || repeats_a_move(doc, features),
+        FeatureKind::Mirror { features, faces, combine, .. } => *combine || !faces.is_empty() || repeats_a_move(doc, features),
         kind => !leaves_faces_be(kind),
     }
 }
