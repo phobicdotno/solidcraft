@@ -7991,7 +7991,7 @@ fn an_automatic_mark_nearer_than_a_dimension_is_picked_over_it() {
     let drawn = settled(&mut s, sheet);
     assert_eq!(drawn.auto_marks.len(), 1, "the hole's mark: {:?}", drawn.auto_marks);
     let under = |x: f64, y: f64| {
-        let (hit, mark) = hit_with_auto_marks(&drawn.scene, &drawn.objects, &drawn.auto_marks, Vec2::new(x, y), 3.0);
+        let (hit, mark) = hit_with_auto_marks(&drawn.scene, &drawn.objects, &drawn.cuts, &drawn.auto_marks, Vec2::new(x, y), 3.0);
         (hit.map(|hit| hit.object), mark)
     };
     // On an arm, or half a millimetre off it with the arrowhead 1.5 away: the mark, on its view.

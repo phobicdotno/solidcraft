@@ -1506,6 +1506,8 @@ mod clone_tests {
             bodies: Vec::new(),
             combine: false,
             placements: Vec::new(),
+            faces: Vec::new(),
+            faces_body: None,
         };
         let mirror = |id, copy_places| {
             let mut doc = crate::Document::new("Source");

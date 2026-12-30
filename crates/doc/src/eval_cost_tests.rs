@@ -15598,6 +15598,8 @@ fn a_saved_mirror_of_an_edge_flange_rebuilds_once_and_the_flange_keeps_its_resul
         bodies: Vec::new(),
         combine: false,
         placements: Vec::new(),
+        faces: Vec::new(),
+        faces_body: None,
     };
     let copy = doc.add_feature(mirror, None).unwrap();
     let model = built(&doc);
