@@ -1453,7 +1453,7 @@ fn say_undrawn(painter: &egui::Painter, at: &OnScreen, drawing: &solidcraft_engi
 }
 
 /// What is missing from a view, why it draws nothing, and whether it needs an update.
-fn words(status: &Status, left_out: Option<&drawing_scene::ViewOmission>, out_of_date: bool) -> Vec<String> {
+pub(crate) fn words(status: &Status, left_out: Option<&drawing_scene::ViewOmission>, out_of_date: bool) -> Vec<String> {
     let mut words = Vec::new();
     match status {
         Status::Drawn => match left_out {

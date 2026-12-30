@@ -1375,7 +1375,7 @@ mod tests {
                 assert_eq!(locale.diagnostic(english), translated, "{language}");
                 let _scope = scope(language);
                 assert_eq!(super::tr_engine_error(&format!("invalid parameters for `drawing.view.snapshot`: {english}")), translated);
-                let words = crate::drawing_sheet_page::words(&solidcraft_engine::drawing_scene::Status::Failed(english.into()), false);
+                let words = crate::drawing_sheet_page::words(&solidcraft_engine::drawing_scene::Status::Failed(english.into()), None, false);
                 assert_eq!(words, [tr!("ui.sheet_page.failed", reason = &translated)], "{language}");
             }
         }
