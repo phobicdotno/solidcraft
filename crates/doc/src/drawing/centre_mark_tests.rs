@@ -177,7 +177,7 @@ fn rejects_invalid_values_missing_views_and_duplicate_ids() {
 
 #[test]
 fn centre_line_records_round_trip_and_follow_sheet_lifecycle() {
-    use crate::drawing::centre_line::{CentreLine, CentrePoint};
+    use crate::drawing::centre_line::CentreLine;
     use crate::drawing::dimension::{BodyPoint, ModelPoint};
     let (mut d, _) = marked();
     let mut ids = IdSource::seeded(12345);
