@@ -6701,6 +6701,7 @@ mod tests {
                     drawn_polylines: false,
                     whole_curves: false,
                     swept_through: false,
+                    closed_loops: false,
                 },
                 None,
             )
@@ -6894,6 +6895,7 @@ mod tests {
                     drawn_polylines: false,
                     whole_curves: false,
                     swept_through: false,
+                    closed_loops: false,
                 },
                 None,
             )
