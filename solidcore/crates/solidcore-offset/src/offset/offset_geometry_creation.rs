@@ -2472,6 +2472,47 @@ fn b_spline_part_mut(c: &mut Curve) -> Result<Option<&mut BSplineCurve>> {
     })
 }
 
+/// DBG44991 (throwaway, never merged): whether the debug prints are on.
+fn dbg44991() -> bool {
+    std::env::var_os("SC_DBG44991").is_some()
+}
+
+/// DBG44991 (throwaway): each solution's value, first parameter and whether it is a range.
+fn dbg44991_sols<O: SolutionObject>(sols: &SolutionArray<O>) -> Vec<(f64, f64, bool)> {
+    sols.as_slice()
+        .iter()
+        .map(|s| {
+            (
+                s.start.solution_value,
+                s.start.parameters.first().copied().unwrap_or(f64::NAN),
+                s.solution_type == SolutionType::RangeOfValues,
+            )
+        })
+        .collect()
+}
+
+/// DBG44991 (throwaway): what identifies a curve.
+fn dbg44991_curve(k: &Kernel, c: &Curve, tol: f64) -> String {
+    let kind = match c.kind() {
+        CurveKind::BSpline(_) => "BSpline",
+        CurveKind::Ellipse(_) => "Ellipse",
+        CurveKind::Line(_) => "Line",
+        _ => "other",
+    };
+    let ivl = c.natural_interval();
+    let at = |f: f64| c.evaluate_point(k, ivl.evaluate(f)).ok();
+    format!(
+        "kind={} ivl={:?} arc(frame,radius,start,end)={:?} start={:?} quarter={:?} mid={:?} end={:?}",
+        kind,
+        ivl,
+        c.is_arc(k, 10, tol).ok().flatten(),
+        at(0.0),
+        at(0.25),
+        at(0.5),
+        at(1.0)
+    )
+}
+
 /// The curve behind `h` (a dereference upstream).
 fn curve_of<O: ClassObject>(geometry: &impl ClassGeometry<O>, h: O) -> Result<&Curve> {
     geometry
@@ -7445,9 +7486,24 @@ impl OffsetGeometryCreation {
         let mut trim_ivl = Extent1d::new();
         let tan_tol_deg = self.tangency_tol_degrees();
         let sine = self.tangency_sine();
+        let dbg44991_on = dbg44991();
         let base_edge = brep
             .edgeuse_edge(base_edgeuse)?
             .ok_or(dangling("edge use without edge"))?;
+        if dbg44991_on {
+            let v0 = brep.edgeuse_vertex(base_edgeuse).ok().flatten();
+            let v1 = v0.and_then(|v| brep.edge_other_vertex(base_edge, v).ok().flatten());
+            eprintln!(
+                "DBG44991 trim_ends enter v0={:?} v1={:?} own_span={:?} curved_side={:?} curve ivl={:?} this_approx_tol_3d={:?} brep_tolerance(base_edge)={:?}",
+                v0.and_then(|v| brep.vertex_point(v).ok()),
+                v1.and_then(|v| brep.vertex_point(v).ok()),
+                own_span,
+                curved_side,
+                curve_of(brep, curve_3d).ok().map(Curve::natural_interval),
+                self.this_approx_tol_3d,
+                brep.brep_tolerance(base_edge).ok()
+            );
+        }
 
         // (not upstream, #24625) an edge whose two ends are both vertices of a lens on an
         // open face's plane whose offset is empty (`empty_lens::open_lens`), not an edge of
@@ -7456,6 +7512,12 @@ impl OffsetGeometryCreation {
         if let Some(whole) =
             self.whole_across_open_lens(k, brep, executive, base_edgeuse, curve_3d)?
         {
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 trim_ends return Some(whole) whole_across_open_lens interval={:?}",
+                    whole
+                );
+            }
             return Ok(Some(TrimmedEdge {
                 interval: whole,
                 inverted: false,
@@ -7485,6 +7547,9 @@ impl OffsetGeometryCreation {
             ],
             curve_3d,
         )? {
+            if dbg44991_on {
+                eprintln!("DBG44991 trim_ends return Some(whole) whole_standalone_closed_edge interval={:?}", whole);
+            }
             return Ok(Some(TrimmedEdge {
                 interval: whole,
                 inverted: false,
@@ -7707,7 +7772,12 @@ impl OffsetGeometryCreation {
                         tolerance,
                     )? {
                         ThreadCornerEnd::Ordinary => None,
-                        ThreadCornerEnd::BranchMissesCorner => return Ok(None),
+                        ThreadCornerEnd::BranchMissesCorner => {
+                            if dbg44991_on {
+                                eprintln!("DBG44991 trim_ends i={} return None: thread corner BranchMissesCorner (main line 7710)", i);
+                            }
+                            return Ok(None);
+                        }
                         ThreadCornerEnd::Parameter(parameter) => Some(parameter),
                     };
                     // Even an unsplit round ends where the offset flank meets its
@@ -7736,7 +7806,12 @@ impl OffsetGeometryCreation {
                             tolerance,
                         )? {
                             ThreadCornerEnd::Ordinary => None,
-                            ThreadCornerEnd::BranchMissesCorner => return Ok(None),
+                            ThreadCornerEnd::BranchMissesCorner => {
+                                if dbg44991_on {
+                                    eprintln!("DBG44991 trim_ends i={} return None: thread corner BranchMissesCorner (main line 7739)", i);
+                                }
+                                return Ok(None);
+                            }
                             ThreadCornerEnd::Parameter(parameter) => Some(parameter),
                         }
                     }
@@ -7798,9 +7873,17 @@ impl OffsetGeometryCreation {
                     &tan_uvs,
                 )? {
                     PeriodicEnd::Ordinary => {}
-                    PeriodicEnd::Unresolved => return Ok(None),
+                    PeriodicEnd::Unresolved => {
+                        if dbg44991_on {
+                            eprintln!("DBG44991 trim_ends i={} return None: PeriodicEnd::Unresolved (main line 7801)", i);
+                        }
+                        return Ok(None);
+                    }
                     PeriodicEnd::Pending => {
                         executive.note_periodic_pending();
+                        if dbg44991_on {
+                            eprintln!("DBG44991 trim_ends i={} return None: PeriodicEnd::Pending (main line 7804)", i);
+                        }
                         return Ok(None);
                     }
                     PeriodicEnd::Root(parameter, events, corner) => {
@@ -7818,6 +7901,9 @@ impl OffsetGeometryCreation {
                 }
             }
             if let Some(refusal) = elsewhere.take() {
+                if dbg44991_on {
+                    eprintln!("DBG44991 trim_ends i={} return Err: elsewhere held from first end (main line 7821): {:?}", i, refusal);
+                }
                 return Err(refusal);
             }
 
@@ -7954,6 +8040,17 @@ impl OffsetGeometryCreation {
                         &tan_eus,
                     )?
                     || self.smooth_vertex(k, brep, executive, base_vertex, tan_tol_deg)?);
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 trim_ends i={} base_vertex={:?} tan_eus.len={} off_adj_eus.len={} vertex_image={} trim_ivl={:?}",
+                    i,
+                    brep.vertex_point(base_vertex).ok(),
+                    tan_eus.len(),
+                    off_adj_eus.len(),
+                    vertex_image,
+                    trim_ivl
+                );
+            }
             if vertex_image {
                 let tol_3d = brep.brep_tolerance(base_edge)?;
                 let image = self.offset_vertex_image(k, brep, base_edgeuse, base_vertex)?;
@@ -7967,6 +8064,16 @@ impl OffsetGeometryCreation {
                     None,
                     SolutionRequested::All,
                 )?;
+                if dbg44991_on {
+                    eprintln!(
+                        "DBG44991 trim_ends i={} vertex_image: image={:?} tol_3d={:?} on_curve.len={} (value,param,range)={:?}",
+                        i,
+                        image,
+                        tol_3d,
+                        on_curve.len(),
+                        dbg44991_sols(&on_curve)
+                    );
+                }
                 let same_tol = 10.0 * self.this_approx_tol_3d;
                 let middle = if on_curve.len() > 1 && !brep.edge_is_closed(base_edge)? {
                     if let Some(middle) = edge_middle {
@@ -8027,6 +8134,12 @@ impl OffsetGeometryCreation {
                 // offset starts at the base vertex, where it lies nearest the curve (both are
                 // the meeting of the same two offsets)
                 if between_faces(brep, tan_eu, curve_faces)? {
+                    if dbg44991_on {
+                        eprintln!(
+                            "DBG44991 trim_ends i={} itry={} between_faces branch taken",
+                            i, itry
+                        );
+                    }
                     let tan_edge = brep
                         .edgeuse_edge(tan_eu)?
                         .ok_or(dangling("edge use without edge"))?;
@@ -8051,6 +8164,16 @@ impl OffsetGeometryCreation {
                             None,
                             SolutionRequested::All,
                         )?;
+                        if dbg44991_on {
+                            eprintln!(
+                                "DBG44991 trim_ends i={} itry={} between_faces: offset start point={:?} sols2.len={} (value,param,range)={:?}",
+                                i,
+                                itry,
+                                point,
+                                sols2.len(),
+                                dbg44991_sols(&sols2)
+                            );
+                        }
                         // the curve's point nearest the vertex, not another local nearest
                         if let Some(nearest) = sols2.as_slice().iter().min_by(|a, b| {
                             a.start.solution_value.total_cmp(&b.start.solution_value)
@@ -8071,6 +8194,9 @@ impl OffsetGeometryCreation {
                         .edgeuse_edge(tan_eu)?
                         .ok_or(dangling("edge use without edge"))?;
                     crossing = executive.crosses_at(tan_eu);
+                    if dbg44991_on {
+                        eprintln!("DBG44991 trim_ends i={} itry={} mated-neighbour branch taken (tan_eu and mate marked), crossing={}", i, itry, crossing);
+                    }
                     if crossing && crossing_ends.is_none() {
                         crossing_ends = Some(SolutionArray::with_capacity(2));
                     }
@@ -8097,6 +8223,17 @@ impl OffsetGeometryCreation {
                             Some(tol_3d),
                             SolutionRequested::All,
                         )?;
+                        if dbg44991_on {
+                            eprintln!(
+                                "DBG44991 trim_ends i={} itry={} mated neighbour offset start vertex={:?} tol_3d={:?} sols2.len={} (value,param,range)={:?}",
+                                i,
+                                itry,
+                                point,
+                                tol_3d,
+                                sols2.len(),
+                                dbg44991_sols(&sols2)
+                            );
+                        }
 
                         // save solutions
                         if !sols2.is_empty() {
@@ -8126,6 +8263,17 @@ impl OffsetGeometryCreation {
                             Some(tol_3d),
                             SolutionRequested::All,
                         )?;
+                        if dbg44991_on {
+                            eprintln!(
+                                "DBG44991 trim_ends i={} itry={} mated neighbour offset other vertex={:?} tol_3d={:?} sols2.len={} (value,param,range)={:?}",
+                                i,
+                                itry,
+                                point,
+                                tol_3d,
+                                sols2.len(),
+                                dbg44991_sols(&sols2)
+                            );
+                        }
 
                         // save solutions
                         if !sols2.is_empty() {
@@ -8137,6 +8285,17 @@ impl OffsetGeometryCreation {
                         }
                     }
                 } // end pTanEu and its mate are marked checks
+                if dbg44991_on {
+                    eprintln!(
+                        "DBG44991 trim_ends i={} itry={} found_3d_vertex={} crossing={} tan_uv.is_some={} solutions.len={}",
+                        i,
+                        itry,
+                        found_3d_vertex,
+                        crossing,
+                        tan_uv.is_some(),
+                        solutions.len()
+                    );
+                }
 
                 // If we didn't find a 3D vertex from the offset close enough then we need to do
                 // UV curve extension and intersections to solve for this tangency case.
@@ -8593,6 +8752,9 @@ impl OffsetGeometryCreation {
                     face_solutions = vec![(0, solutions.len())];
                     crossing_surfaces.clear();
                 } else if off_curve {
+                    if dbg44991_on {
+                        eprintln!("DBG44991 trim_ends i={} return Err TangentEndOffCurve (main line 8596)", i);
+                    }
                     return Err(
                         Failure::new(OP_TRIM, OffsetFailure::TangentEndOffCurve).into_error()
                     );
@@ -8627,7 +8789,13 @@ impl OffsetGeometryCreation {
             if solutions.is_empty() && other_corner {
                 let refusal = meets_elsewhere(brep, base_edgeuse, OP_TRIM)?;
                 if i == 1 {
+                    if dbg44991_on {
+                        eprintln!("DBG44991 trim_ends i={} return Err: only other corners at second end (main line 8630): {:?}", i, refusal);
+                    }
                     return Err(refusal);
+                }
+                if dbg44991_on {
+                    eprintln!("DBG44991 trim_ends i={} only other corners at first end: refusal held, continue", i);
                 }
                 elsewhere = Some(refusal);
                 continue;
@@ -8691,6 +8859,16 @@ impl OffsetGeometryCreation {
             // Where the neighbours cut the curve there and nowhere else, their cuts stand (a cut
             // along a stretch of the curve is there with both its ends).
             let mut known_end = executive.known_end(base_vertex);
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 trim_ends i={} before known_end: solutions.len={} (value,param,range)={:?} known_end={:?} touch={:?}",
+                    i,
+                    solutions.len(),
+                    dbg44991_sols(&solutions),
+                    known_end,
+                    touch
+                );
+            }
             if let (Some(point), false) = (known_end, solutions.is_empty()) {
                 let tol_3d = self.this_approx_tol_3d * 10.0;
                 let mut cut_there = true;
@@ -8727,6 +8905,15 @@ impl OffsetGeometryCreation {
 
             // If we have no candidate TrimPoints found by intersecting the 3DCurve with other
             // geometry, get a candidate TrimPoint by dropping the Vertex->Point onto the 3DCurve
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 trim_ends i={} before drop: solutions.len={} known_end={:?} face_solutions={:?}",
+                    i,
+                    solutions.len(),
+                    known_end,
+                    face_solutions
+                );
+            }
             if solutions.is_empty() {
                 let tol_3d = brep.brep_tolerance(base_edge)?;
                 let point = if let Some(touch) = touch {
@@ -8766,6 +8953,15 @@ impl OffsetGeometryCreation {
                 }
             }
 
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 trim_ends i={} dropped[i]={:?} solutions.len={} (value,param,range)={:?}",
+                    i,
+                    dropped.get(i),
+                    solutions.len(),
+                    dbg44991_sols(&solutions)
+                );
+            }
             // search every solution for the one closest to the BaseVertex to use as the trimPoint
             let base_point = brep.vertex_point(base_vertex)?;
             // Not upstream (WR-673, #2174; the fork's
@@ -8878,6 +9074,22 @@ impl OffsetGeometryCreation {
                     }
                 }
             }
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 trim_ends i={} after search: found={} found_param={:?} found_dist={:?} found_twin={} found_at={:?} again_dist={:?} open_second={} closed_second={} base_point={:?} trim_ivl={:?}",
+                    i,
+                    found,
+                    found_param,
+                    found_dist,
+                    found_twin,
+                    found_at,
+                    again_dist,
+                    open_second,
+                    closed_second,
+                    base_point,
+                    trim_ivl
+                );
+            }
             let mut cut = found_at
                 .is_some_and(|ix| face_solutions.iter().any(|&(lo, hi)| lo <= ix && ix < hi));
 
@@ -8966,10 +9178,19 @@ impl OffsetGeometryCreation {
             {
                 let point = curve_of(brep, curve_3d)?.evaluate_point(k, trim_ivl.min())?;
                 executive.note_closed_edgeuse(base_edgeuse, point);
+                if dbg44991_on {
+                    eprintln!("DBG44991 trim_ends i={} return None: local operation closes the edge to its first trim point (main line 8969) again_dist={:?} found_dist={:?}", i, again_dist, found_dist);
+                }
                 return Ok(None);
             }
             // BadEdge when no trim point was found for this iteration
             if !found {
+                if dbg44991_on {
+                    eprintln!(
+                        "DBG44991 trim_ends i={} return None: no trim point found (main line 8973)",
+                        i
+                    );
+                }
                 return Ok(None);
             }
 
@@ -9023,6 +9244,12 @@ impl OffsetGeometryCreation {
             }
 
             // else set Interval
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 trim_ends i={} end taken: found_param={:?} cut={} found_twin={}",
+                    i, found_param, cut, found_twin
+                );
+            }
             trim_ivl.add_value(found_param);
             if let Some(end) = ends.get_mut(i) {
                 *end = found_param;
@@ -9038,6 +9265,9 @@ impl OffsetGeometryCreation {
             }
         } // end iter twice
         if let Some(refusal) = elsewhere {
+            if dbg44991_on {
+                eprintln!("DBG44991 trim_ends return Err: elsewhere after both ends (main line 9041): {:?}", refusal);
+            }
             return Err(refusal);
         }
 
@@ -9169,6 +9399,12 @@ impl OffsetGeometryCreation {
             }
         }
 
+        if dbg44991_on {
+            eprintln!(
+                "DBG44991 trim_ends result: trim_ivl={:?} ends={:?} dropped={:?} cuts={:?} inverted={} across_seam={}",
+                trim_ivl, ends, dropped, cuts, inverted, across_seam
+            );
+        }
         // cull zero length curves
         let scaled_zero = EFF_ZERO * (1.0 + trim_ivl.max_dimension());
         if trim_ivl.length() > scaled_zero {
@@ -9189,6 +9425,11 @@ impl OffsetGeometryCreation {
                 ends,
             }))
         } else {
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 trim_ends return None: zero-length trim interval (main line 9192)"
+                );
+            }
             Ok(None)
         }
     }
@@ -11856,6 +12097,7 @@ impl OffsetGeometryCreation {
         other_offset_edgeuse: Option<O>,
         mark: MarkType,
     ) -> Result<()> {
+        let dbg44991_on = dbg44991();
         // These can't be Null (the caller's arguments: `edgeuse_offset` mates no edge without
         // them, and the executive passes all four):
         let missing = || failed(OP_MATE, OffsetFailure::EdgeuseNotGiven);
@@ -12200,13 +12442,44 @@ impl OffsetGeometryCreation {
         // (#22792) the branches that reach a material boundary through a seam that disappears
         let mut periodic_claims: Vec<PeriodicClaim<O>> = Vec::new();
 
+        if dbg44991_on {
+            let v0 = brep.edgeuse_vertex(edgeuse).ok().flatten();
+            let v1 = v0.and_then(|v| brep.edge_other_vertex(edge, v).ok().flatten());
+            eprintln!(
+                "DBG44991 mate_edges call base_edge v0={:?} v1={:?} curves_3d.len={} this_approx_tol_3d={:?} brep_tolerance(edge)={:?} curved_side={:?} straight_side={:?}",
+                v0.and_then(|v| brep.vertex_point(v).ok()),
+                v1.and_then(|v| brep.vertex_point(v).ok()),
+                curves_3d.len(),
+                self.this_approx_tol_3d,
+                brep.brep_tolerance(edge).ok(),
+                curved_side,
+                straight_side
+            );
+        }
         // for every intersection solution
         for ii in 0..curves_3d.len() {
             let c3 = *curves_3d.get(ii).ok_or(dangling("curve index"))?;
 
             // skip degenerate curve solutions
             if curve_of(brep, c3)?.is_degenerate(k, EFF_ZERO, None)? {
+                if dbg44991_on {
+                    eprintln!(
+                        "DBG44991 mate_edges ii={} of {} degenerate curve, skipped",
+                        ii,
+                        curves_3d.len()
+                    );
+                }
                 continue;
+            }
+            if dbg44991_on {
+                if let Ok(c) = curve_of(brep, c3) {
+                    eprintln!(
+                        "DBG44991 mate_edges ii={} of {} curve {}",
+                        ii,
+                        curves_3d.len(),
+                        dbg44991_curve(k, c, self.this_approx_tol_3d)
+                    );
+                }
             }
 
             // get iith XSect 3D and UVTrim Curves (null UVTrimCurves are an error; not
@@ -12249,11 +12522,29 @@ impl OffsetGeometryCreation {
                 mark,
             ) {
                 Err(e) if is_tangent_end_off_curve(&e) || is_faces_apart(&e) => {
+                    if dbg44991_on {
+                        eprintln!("DBG44991 mate_edges ii={} trim_extended_edge_ends refused (no candidate): {:?}", ii, e);
+                    }
                     off_curve = Some(e);
                     None
                 }
-                r => r?,
+                r => {
+                    if dbg44991_on {
+                        if let Err(e) = &r {
+                            eprintln!("DBG44991 mate_edges ii={} trim_extended_edge_ends error passed on: {:?}", ii, e);
+                        }
+                    }
+                    r?
+                }
             };
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 mate_edges ii={} after trim_extended_edge_ends: my_trim.is_some={} (interval,dropped,ends,across_seam,inverted,unreached,periodic_ends.len)={:?}",
+                    ii,
+                    my_trim.is_some(),
+                    my_trim.as_ref().map(|t| (t.interval, t.dropped, t.ends, t.across_seam, t.inverted, t.unreached, t.periodic_ends.len()))
+                );
+            }
             // (not upstream) a closed section that runs across a surface's seam is found cut
             // there: its longest piece is open and can hold both trim points with the arc
             // the edge does not run on between them, while the edge's own arc crosses the
@@ -12267,6 +12558,14 @@ impl OffsetGeometryCreation {
                 }
                 t => t,
             };
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 mate_edges ii={} after other arc (goes_on_at_both_ends && runs_the_other_arc): my_trim.is_some={} (interval,dropped,ends,across_seam,inverted,unreached,periodic_ends.len)={:?}",
+                    ii,
+                    my_trim.is_some(),
+                    my_trim.as_ref().map(|t| (t.interval, t.dropped, t.ends, t.across_seam, t.inverted, t.unreached, t.periodic_ends.len()))
+                );
+            }
 
             // (not upstream) a cut on the curved surface's continuation is no candidate
             // (#29694) an arc across the seam of the closed curve: the three curves started
@@ -12289,6 +12588,14 @@ impl OffsetGeometryCreation {
                 }
                 t => (t, (c3, uv1, uv2)),
             };
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 mate_edges ii={} after seam restart: my_trim.is_some={} (interval,dropped,ends,across_seam,inverted,unreached,periodic_ends.len)={:?}",
+                    ii,
+                    my_trim.is_some(),
+                    my_trim.as_ref().map(|t| (t.interval, t.dropped, t.ends, t.across_seam, t.inverted, t.unreached, t.periodic_ends.len()))
+                );
+            }
             let my_trim = match (my_trim, curved_side) {
                 (Some(my_trim), Some((orig_mid, into_curved))) => {
                     let curve = curve_of(brep, c3)?;
@@ -12314,6 +12621,14 @@ impl OffsetGeometryCreation {
                 }
                 (my_trim, _) => my_trim,
             };
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 mate_edges ii={} after curved side: my_trim.is_some={} (interval,dropped,ends,across_seam,inverted,unreached,periodic_ends.len)={:?}",
+                    ii,
+                    my_trim.is_some(),
+                    my_trim.as_ref().map(|t| (t.interval, t.dropped, t.ends, t.across_seam, t.inverted, t.unreached, t.periodic_ends.len()))
+                );
+            }
             // (#36869) Where the ends at nodes are drawn so that branches crossing there can be
             // joined, nor is a piece that was not joined there and leaves an end of the edge
             // unreached (what closes the gap knows no branch), nor a curve that bends the other
@@ -12344,6 +12659,15 @@ impl OffsetGeometryCreation {
                 }
                 t => t,
             };
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 mate_edges ii={} after other branch (#36869): my_trim.is_some={} (interval,dropped,ends,across_seam,inverted,unreached,periodic_ends.len)={:?} other_branch={}",
+                    ii,
+                    my_trim.is_some(),
+                    my_trim.as_ref().map(|t| (t.interval, t.dropped, t.ends, t.across_seam, t.inverted, t.unreached, t.periodic_ends.len())),
+                    other_branch
+                );
+            }
 
             // (#39008) nor is a curve along which the new surfaces cross the other way than the
             // edge's faces do
@@ -12365,6 +12689,15 @@ impl OffsetGeometryCreation {
                 }
                 t => t,
             };
+            if dbg44991_on {
+                eprintln!(
+                    "DBG44991 mate_edges ii={} after crosses_the_other_way: my_trim.is_some={} (interval,dropped,ends,across_seam,inverted,unreached,periodic_ends.len)={:?} other_way={}",
+                    ii,
+                    my_trim.is_some(),
+                    my_trim.as_ref().map(|t| (t.interval, t.dropped, t.ends, t.across_seam, t.inverted, t.unreached, t.periodic_ends.len())),
+                    other_way
+                );
+            }
 
             // when intersection was successfully trimmed
             if let Some(TrimmedEdge {
@@ -12390,10 +12723,22 @@ impl OffsetGeometryCreation {
                         ends: my_periodic_ends,
                         corner: my_periodic_corner,
                     });
+                    if dbg44991_on {
+                        eprintln!(
+                            "DBG44991 mate_edges ii={} periodic claim pushed, not ranked",
+                            ii
+                        );
+                    }
                     periodic_curve = Some(ii);
                     continue;
                 }
                 if periodic_curve.is_some() {
+                    if dbg44991_on {
+                        eprintln!(
+                            "DBG44991 mate_edges ii={} skipped: periodic_curve={:?}",
+                            ii, periodic_curve
+                        );
+                    }
                     continue;
                 }
                 // when there is more than 1 intersection curve to check
@@ -12432,6 +12777,21 @@ impl OffsetGeometryCreation {
                     // by a periodic chart's seam, past the neighbours' offsets), so it is not
                     // the edge's offset, however near its middle lies. The midpoint decides
                     // between curves bounded alike, as upstream.
+                    if dbg44991_on {
+                        eprintln!(
+                            "DBG44991 mate_edges ii={} ranking: my_dropped={} dist={:?} min_dropped={} min_dist={:?} wins={} my_trim={:?} sample_pnt={:?} orig_mid={:?} standalone_closed={}",
+                            ii,
+                            my_dropped,
+                            dist,
+                            min_dropped,
+                            min_dist,
+                            (my_dropped, dist) < (min_dropped, min_dist),
+                            my_trim,
+                            sample_pnt,
+                            orig_mid,
+                            standalone_closed
+                        );
+                    }
                     if (my_dropped, dist) < (min_dropped, min_dist) {
                         min_curve = Some((c3, uv1, uv2));
                         min_dropped = my_dropped;
@@ -12445,6 +12805,9 @@ impl OffsetGeometryCreation {
                     }
                 } else {
                     // only 1 curve to check branch - use this curve
+                    if dbg44991_on {
+                        eprintln!("DBG44991 mate_edges ii={} only one curve: taken, my_trim={:?} my_dropped={}", ii, my_trim, my_dropped);
+                    }
                     trim_ivl = my_trim;
                     inverted = my_inverted;
                     unreached = my_unreached;
@@ -12455,6 +12818,21 @@ impl OffsetGeometryCreation {
                 }
             }
         } // end iter every extended Surf/Surf intersection
+        if dbg44991_on {
+            eprintln!(
+                "DBG44991 mate_edges loop done: min_curve.is_some={} trim_ivl={:?} min_dropped={} min_dist={:?} inverted={} unreached={} other_branch={} other_way={} off_curve.is_some={} periodic_claims.len={}",
+                min_curve.is_some(),
+                trim_ivl,
+                min_dropped,
+                min_dist,
+                inverted,
+                unreached,
+                other_branch,
+                other_way,
+                off_curve.is_some(),
+                periodic_claims.len()
+            );
+        }
 
         // (not upstream, solidcraft#39735) where the insets of an inside edge's faces only touch
         // along the curve chosen, a shell refused with it is tried with the edge round
