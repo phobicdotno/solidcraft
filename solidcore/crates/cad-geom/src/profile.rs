@@ -1162,6 +1162,25 @@ impl Loop2Geom for Loop2 {
     }
 }
 
+/// The innermost of `loops` round the point `at`: the index of the one with the least area among
+/// those `holds` finds `at` inside, none where it lies inside none. Loops that don't cross and go
+/// round one point lie inside each other, so the one with the least area is the innermost. The
+/// area is taken without its sign: a loop counts the same run either way round. `holds` is the
+/// caller's test of a point in a loop ([`Loop2Geom::contains`], or an exact one), so that the
+/// answer is by the same reading of a point on or near a loop as the caller's other tests.
+#[must_use]
+pub fn innermost_loop(
+    loops: &[Loop2],
+    at: Vec2,
+    holds: impl Fn(&Loop2, Vec2) -> bool,
+) -> Option<usize> {
+    let round = loops.iter().enumerate().filter(|(_, l)| holds(l, at));
+    round
+        .map(|(k, l)| (k, l.signed_area().abs()))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(k, _)| k)
+}
+
 /// The geometry of a profile region ([`Region2`]): area, containment, inradius and triangles.
 pub trait Region2Geom {
     /// The area inside the outer loop less the holes'.
@@ -3691,5 +3710,73 @@ mod tests {
                 "{far}: plate centre off by {centre:?}"
             );
         }
+    }
+
+    /// A plate's outline, a frame cut in it, the frame's hole and a slot inside that hole, in no
+    /// order of size: a point is in the smallest loop round it, not the first.
+    #[test]
+    fn the_innermost_of_nested_loops_is_the_smallest_round_the_point() {
+        let (outline, frame, hole, slot) = (
+            square(0.0, 0.0, 100.0),
+            square(20.0, 20.0, 60.0),
+            square(30.0, 30.0, 40.0),
+            square(45.0, 45.0, 10.0),
+        );
+        let loops = [hole, outline, slot, frame];
+        let at =
+            |x: f64| innermost_loop(&loops, Vec2::new(x, 50.5), <Loop2 as Loop2Geom>::contains);
+        assert_eq!(at(50.0), Some(2), "in the slot");
+        assert_eq!(at(35.0), Some(0), "in the frame's hole, beside the slot");
+        assert_eq!(at(25.0), Some(3), "in the frame");
+        assert_eq!(at(10.0), Some(1), "in the plate, outside the frame");
+    }
+
+    /// A point outside every loop has no innermost one, nor has a point among no loops.
+    #[test]
+    fn a_point_in_no_loop_has_no_innermost_loop() {
+        let loops = [square(0.0, 0.0, 10.0), square(2.0, 2.0, 4.0)];
+        let contains = <Loop2 as Loop2Geom>::contains;
+        assert_eq!(innermost_loop(&loops, Vec2::new(20.0, 5.5), contains), None);
+        assert_eq!(innermost_loop(&[], Vec2::new(5.0, 5.5), contains), None);
+    }
+
+    /// Of two loops side by side only the one round the point is chosen, though the other is
+    /// smaller.
+    #[test]
+    fn a_smaller_loop_that_is_not_round_the_point_is_not_the_innermost() {
+        let loops = [square(20.0, 0.0, 2.0), square(0.0, 0.0, 10.0)];
+        let contains = <Loop2 as Loop2Geom>::contains;
+        assert_eq!(
+            innermost_loop(&loops, Vec2::new(5.0, 5.5), contains),
+            Some(1)
+        );
+        assert_eq!(
+            innermost_loop(&loops, Vec2::new(21.0, 1.5), contains),
+            Some(0)
+        );
+    }
+
+    /// A loop run clockwise has a negative area: by the signed area a large clockwise loop would
+    /// be less than a small one inside it. The area counts without its sign, whichever of the two
+    /// runs clockwise.
+    #[test]
+    fn the_innermost_loop_is_chosen_by_area_without_its_sign() {
+        let (large, small) = (square(0.0, 0.0, 100.0), square(40.0, 40.0, 20.0));
+        let contains = <Loop2 as Loop2Geom>::contains;
+        let p = Vec2::new(50.0, 50.5);
+        assert!(large.reversed().signed_area() < 0.0);
+        for loops in [
+            [large.reversed(), small.clone()],
+            [large.clone(), small.reversed()],
+            [large.reversed(), small.reversed()],
+        ] {
+            assert_eq!(innermost_loop(&loops, p, contains), Some(1), "{loops:?}");
+        }
+        // Outside the small loop the large one is the innermost, clockwise too.
+        let loops = [large.reversed(), small];
+        assert_eq!(
+            innermost_loop(&loops, Vec2::new(10.0, 50.5), contains),
+            Some(0)
+        );
     }
 }

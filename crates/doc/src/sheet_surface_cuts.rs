@@ -1323,14 +1323,6 @@ fn inside_by_loops(a: &[Region2], b: &[Region2], tol: f64) -> bool {
     a.iter().all(|x| b.iter().any(|y| holds(x, y)) || x.outer.segs.first().is_some_and(|s| new_hole_at(s.start())))
 }
 
-/// The innermost of `loops` round `at`, none where no loop goes round it. The loops of what a cut
-/// took and left don't cross, so those round one point lie inside each other, and the innermost
-/// is the one with the least area.
-fn innermost(loops: &[Loop2], at: Vec2) -> Option<usize> {
-    let round = loops.iter().enumerate().filter(|(_, l)| holds(l, at));
-    round.map(|(k, l)| (k, l.signed_area().abs())).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, _)| k)
-}
-
 /// What `footprint` loses to `near` (`footprint` − `near`), read off their loops where `near` is
 /// `footprint` with holes cut in it and pieces left inside them: each new hole is a region gone,
 /// less the pieces inside it, and so is each hole of such a piece (a slot inside a cut frame,
@@ -1359,7 +1351,7 @@ fn gone_by_loops(footprint: &[Region2], near: &[Region2], tol: f64) -> Option<Ve
     let mut left: Vec<Vec<Loop2>> = vec![Vec::new(); gone.len()];
     for island in islands {
         let at = island.outer.segs.first()?.start();
-        left.get_mut(innermost(&gone, at)?)?.push(island.outer.ccw().reversed());
+        left.get_mut(cad_geom::profile::innermost_loop(&gone, at, holds)?)?.push(island.outer.ccw().reversed());
     }
     Some(gone.into_iter().zip(left).map(|(outer, holes)| Region2 { outer, holes }).collect())
 }
@@ -2633,7 +2625,7 @@ fn left(
         let mut own = Vec::with_capacity(through.len());
         for t in through {
             let hole = t.outer.ccw().reversed();
-            let round = t.outer.segs.first().and_then(|g| innermost(&counters, g.start()));
+            let round = t.outer.segs.first().and_then(|g| cad_geom::profile::innermost_loop(&counters, g.start(), holds));
             if let Some(piece) = round.and_then(|k| parted.get_mut(k)) {
                 piece.holes.push(hole);
             } else {
