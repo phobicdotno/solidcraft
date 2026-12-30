@@ -6412,7 +6412,7 @@ M30
         // The toolbar's STEP export with options goes through `file.export_step`.
         let step = h.dir.join("named.step").to_string_lossy().into_owned();
         h.app.session.provisional = true;
-        export_command(&mut h.app, &step, "file.export_step", json!({}), true);
+        export_command(&mut h.app, &step, "file.export_step", json!({}), true, ExportReport::File);
         assert!(h.app.status.clone().unwrap_or_default().0.contains("rebuilding"));
         assert!(!std::path::Path::new(&step).exists());
         h.app.session.provisional = false;
