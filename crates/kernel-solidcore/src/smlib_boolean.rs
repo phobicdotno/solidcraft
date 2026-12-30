@@ -25,7 +25,6 @@ mod smlib {
     use crate::ops::BoolOp;
     use crate::validation::Step;
     use crate::{KernelError, Result, record};
-    use solidcore_record::Vec3;
 
     #[cfg(test)]
     thread_local! {
