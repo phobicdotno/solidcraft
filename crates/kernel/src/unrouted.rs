@@ -337,6 +337,7 @@ pub fn extrude_sheet_tapered_with_open(
     taper: f64,
 ) -> Result<Body> {
     let _ = which(OpKind::Extrude);
+    crate::held_kernel::only_solidcore(&[], OpKind::Extrude.name())?;
     solidcraft_kernel_solidcore::extrude_sheet_tapered_with_open(plane, regions, corners, open, corner, start, end, taper)
 }
 
