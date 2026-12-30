@@ -80,16 +80,6 @@ pub(super) fn cut_at(app: &SolveApp, point: Vec2, on: OnScreen) -> Option<u64> {
     drawing_scene::cut_at(&app.drawing_workspace.page.auto_marks.cuts, point, HOVER_BAND / on.scale)
 }
 
-/// The automatic mark whose stroke is under paper point `point`, within the page's hover band: none
-/// where a section's cutting line is, which a click there picks, as [`drawing_scene::hit_sheet`] does.
-pub(super) fn at(app: &SolveApp, point: Vec2, on: OnScreen) -> Option<AutoMarkState> {
-    if cut_at(app, point, on).is_some() {
-        return None;
-    }
-    let drawn = &app.drawing_workspace.page.auto_marks.drawn;
-    drawing_scene::auto_mark_hit(drawn, point, HOVER_BAND / on.scale).and_then(|index| drawn.get(index)).cloned()
-}
-
 /// What is under paper point `point` within the page's hover band: the object, and the automatic mark
 /// picked there ([`drawing_scene::hit_with_auto_marks`]). The hover and the click both ask this, so
 /// what lights is what a click takes.
@@ -106,7 +96,7 @@ pub(super) fn under(
     (hit, mark.and_then(|index| drawn.get(index)).cloned())
 }
 
-/// Every automatic mark under paper point `point`, the one [`at`] finds first.
+/// Every automatic mark under paper point `point`, the one [`drawing_scene::auto_mark_hit`] finds first.
 pub(super) fn all_at(app: &SolveApp, point: Vec2, on: OnScreen) -> Vec<AutoMarkState> {
     let mut left = app.drawing_workspace.page.auto_marks.drawn.to_vec();
     let mut found = Vec::new();

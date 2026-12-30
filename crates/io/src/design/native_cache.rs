@@ -943,7 +943,7 @@ impl Encoded {
             } else {
                 evaluation()
             },
-            format: &model_format(records, true),
+            format: model_format(records, true),
             kernel: &kernel,
             model: records,
             payload: digest(&payload),
