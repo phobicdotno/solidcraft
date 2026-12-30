@@ -1106,11 +1106,14 @@ fn sections(
             )?
         };
         let Some(section) = solved else {
+            eprintln!("DBG44976 SECTIONS none: no section solved at index={} t={t:e} walk={walk} had_previous={} rolled_edges={:?}", out.len(), !out.is_empty(), solver.base().rolled_edges.map(|r| r.map(|r| (r.edge, r.fan))));
             return Ok(None);
         };
         if !is_ball_at(k, target, solver, offsets, past_domain, curve, t, &section)? {
+            eprintln!("DBG44976 SECTIONS none: not the ball at index={} t={t:e} uv0={:?} uv1={:?} past_domain={past_domain:?}", out.len(), section.uv_pos(side_of(0)), section.uv_pos(side_of(1)));
             return Ok(None);
         }
+        eprintln!("DBG44976 SECTIONS ok index={} t={t:e} uv0={:?} uv1={:?}", out.len(), section.uv_pos(side_of(0)), section.uv_pos(side_of(1)));
         out.push(section);
         previous_t = Some(t);
     }
@@ -1274,11 +1277,13 @@ pub(super) fn is_ball_at(
         *centre = crate::blend::fillet_solver::p2::eval_offset(k, solver.base_mut(), rail, uv)?;
         let radius = offsets.get(rail).map_or(f64::NAN, |o| o.abs());
         let miss = ((*centre - contact).length() - radius).abs();
+        eprintln!("DBG44976 SECTIONS is_ball rail={rail} t={t:e} uv={uv:?} contact={contact:?} centre={:?} radius={radius:e} miss={miss:e} tol={tol:e}", *centre);
         if miss.is_nan() || miss > tol {
             return Ok(false);
         }
     }
     let [c0, c1] = centres;
+    eprintln!("DBG44976 SECTIONS is_ball t={t:e} centres_apart={:e} off_plane={:e} tol={tol:e} point={point:?}", (c0 - c1).length(), (c0 - point).dot(normal).abs());
     Ok((c0 - c1).length() <= tol && (c0 - point).dot(normal).abs() <= tol)
 }
 

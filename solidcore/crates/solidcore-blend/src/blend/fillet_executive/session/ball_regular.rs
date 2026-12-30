@@ -1147,6 +1147,7 @@ fn seed_guesses(
     // a ball on two edges at once is seeded towards where it stood on both faces, not at the
     // middle of each fan ([`unrolled_centres`]); one edge and a face as before
     let centres = unrolled_centres(k, target, ops.solver(), bases, point)?;
+    eprintln!("DBG44976 SECTIONS seed-centres rolled_edges={:?} centres={centres:?}", ops.solver().rolled_edges.map(|r| r.map(|r| (r.edge, r.fan))));
     for (rail, (((base, domain), g), seed)) in bases
         .iter()
         .zip(domains)
@@ -1171,6 +1172,7 @@ fn seed_guesses(
         } else {
             crate::blend::fillet_standard_solver::p2::edge_support_guess(k, base, fan, seed.point)?
         };
+        eprintln!("DBG44976 SECTIONS seed rail={rail} fan={fan:?} seed_point={:?} rolled={} which={} guess={guess:?} edge_point={point:?}", seed.point, seed.rolled, if fan.is_none() { "face-drop" } else if centres.is_some() { "towards-unrolled-centre" } else { "mid-fan" });
         if let Some(guess) = guess {
             *g = guess;
             continue;
@@ -1270,8 +1272,12 @@ fn solve_section(
             g1,
             &mut section,
         )?;
+        eprintln!("DBG44976 SECTIONS solve from=seeds found={found} g0={g0:?} g1={g1:?} uv0={:?} uv1={:?} point={point:?} d0={d0:?} d1={d1:?}", section.uv_pos(SrfIndex::First), section.uv_pos(SrfIndex::Second));
+    } else {
+        eprintln!("DBG44976 SECTIONS solve no seeds (a drop failed or unseeded)");
     }
     if !found {
+        eprintln!("DBG44976 SECTIONS solve fallback previous_section={}", guess.is_some());
         if let Some(g) = guess {
             section = TsectPnt::new();
             found = ops.point_on_plane_solve(
@@ -1287,6 +1293,7 @@ fn solve_section(
             )?;
         }
     }
+    eprintln!("DBG44976 SECTIONS solve end found={found}");
     Ok(found.then_some(section))
 }
 

@@ -745,6 +745,7 @@ pub(crate) fn edge_support_guess_towards(
         &domain,
         &crate::surface::surface::p5::DropPointOptions::default(),
     )?;
+    eprintln!("DBG44976 SECTIONS seed-towards fan={fan:?} centres={centres:?} chosen={centre:?} middle={middle:?} mid_guess={g:?} drop_ok={} drop_uv={:?} domain={domain:?}", towards.success, towards.result_uv);
     if !towards.success {
         return Ok(Some(g));
     }
