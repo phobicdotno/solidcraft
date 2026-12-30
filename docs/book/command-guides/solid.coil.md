@@ -12,9 +12,9 @@ Make a coil: a compression spring, an extension spring body, a helical wire form
 | Choice in the dialog | Meaning | Example or reason to choose it |
 | --- | --- | --- |
 | Profile | A closed sketch profile to use as the section instead of a circle or square. With a profile picked, Diameter and Section size are hidden; the sketch's place sets them. | A special wire shape. Leave it empty for round or square wire. |
-| Diameter | The coil diameter. What it measures depends on Section position. It starts at 40 mm. | 0.750 in OD, with Section position on Inside. |
+| Diameter | The coil diameter. What it measures depends on Section position. It starts at 40 mm. Type it, or pull the arrow on the coil's side in the model. | 0.750 in OD, with Section position on Inside. |
 | Revolutions | How many turns. It starts at 4. | 8 coils. |
-| Pitch | How far the coil rises in one turn, center to center of the wire. It starts at 8 mm. | 0.250 in. |
+| Pitch | How far the coil rises in one turn, center to center of the wire. It starts at 8 mm. Type it, or, with Size by on Revolutions and pitch, pull the arrow at the coil's end in the model: all turns share the way it goes. Sized by a height, that arrow changes the Height. | 0.250 in. |
 | Section size | The wire size: its diameter for Circular, its width for Square, the triangle's side for Triangle. It starts at 3 mm. | 0.062 in wire. |
 | Section | Circular for round wire, Square for square wire, Triangle for an equilateral triangle. | Circular for most springs. |
 | Triangle tip | Shown with Section on Triangle. Toward axis points the triangle at the axis. Outward points it away from the axis, with its flat side toward the axis. It starts at Toward axis. | Outward, with Section position on Outside and Operation on Join, for a ridge on a rod: Diameter is then the rod's diameter. |
