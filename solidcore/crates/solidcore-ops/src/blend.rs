@@ -18428,11 +18428,13 @@ fn fillet_variable_impl(
             Ok(chain)
         })
     };
-    or_with_differences(body, || {
-        first_run_on_that_builds(held_then(&others), |run_on| {
-            fillet_variable_run_on(
-                body, order, edge, start, degree, knots, radii, contract, section, run_on,
-            )
+    or_with_short_end_faces(body, || {
+        or_with_differences(body, || {
+            first_run_on_that_builds(held_then(&others), |run_on| {
+                fillet_variable_run_on(
+                    body, order, edge, start, degree, knots, radii, contract, section, run_on,
+                )
+            })
         })
     })
 }
@@ -18501,75 +18503,71 @@ fn fillet_variable_run_on(
             })
         })
     };
-    or_with_short_end_faces(body, || {
-        let edits = body.edits_now();
-        let noted = crate::session::note();
-        let as_it_closes = ClosingCorner::default();
-        // The corners after the trim, and the wider search for a crossing, are each one more try of the
-        // round as it closes, before the rim is turned: what builds so is not made another way. The turned
-        // round is not tried so again, and the refusal is judged by the first tries, so these keep their
-        // own `ClosingCorner`. Both make the round in strips.
-        let plain = || {
-            once(
-                &ClosingCorner::default(),
-                true,
-                &RoundingLetBy::default(),
-                &SmoothRound::as_it_comes(),
-            )
-        };
-        if crate::session::is_differenced_otherwise() {
-            // the way the last of these tries takes, and that alone: the rim turned, or the round as it
-            // closes where the rim has no turn
-            let turned = ClosingCorner {
-                turning: true,
-                ..ClosingCorner::default()
-            };
-            return once(
-                &turned,
-                false,
-                &RoundingLetBy::default(),
-                &SmoothRound::as_it_comes(),
-            );
-        }
-        let refused = match or_with_wider_crossings(
-            body,
-            || or_with_corners_after_the_trim(body, || attempt(&as_it_closes), plain),
-            plain,
-        ) {
-            Err(e @ (Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile)) => {
-                return Err(e)
-            }
-            Err(e) => e,
-            made => return made,
-        };
-        let Some(failed) = as_it_closes.failed.take() else {
-            return Err(refused);
-        };
-        let (note, failure) = (crate::session::note(), crate::session::failed_so_far());
-        crate::session::note_back(noted);
-        let turning = ClosingCorner {
+    let edits = body.edits_now();
+    let noted = crate::session::note();
+    let as_it_closes = ClosingCorner::default();
+    // The corners after the trim, and the wider search for a crossing, are each one more try of the
+    // round as it closes, before the rim is turned: what builds so is not made another way. The turned
+    // round is not tried so again, and the refusal is judged by the first tries, so these keep their
+    // own `ClosingCorner`. Both make the round in strips.
+    let plain = || {
+        once(
+            &ClosingCorner::default(),
+            true,
+            &RoundingLetBy::default(),
+            &SmoothRound::as_it_comes(),
+        )
+    };
+    if crate::session::is_differenced_otherwise() {
+        // the way the last of these tries takes, and that alone: the rim turned, or the round as it
+        // closes where the rim has no turn
+        let turned = ClosingCorner {
             turning: true,
-            failed: std::cell::RefCell::new(Some(failed)),
+            ..ClosingCorner::default()
         };
-        match crate::body::expecting_unchanged(body, edits, || attempt(&turning)) {
-            Err(e @ (Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile)) => {
-                Err(e)
-            }
-            Err(e) => {
-                crate::session::note_back(note);
-                crate::session::failure_back(failure);
-                // the corner's cause is the turned round's failure where the kernel states one
-                Err(match (&refused, e) {
-                    (
-                        Error::LawCornerWhereItCloses { .. },
-                        e @ Error::LawCornerWhereItCloses { .. },
-                    ) => e,
-                    _ => refused,
-                })
-            }
-            made => made,
+        return once(
+            &turned,
+            false,
+            &RoundingLetBy::default(),
+            &SmoothRound::as_it_comes(),
+        );
+    }
+    let refused = match or_with_wider_crossings(
+        body,
+        || or_with_corners_after_the_trim(body, || attempt(&as_it_closes), plain),
+        plain,
+    ) {
+        Err(e @ (Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile)) => {
+            return Err(e)
         }
-    })
+        Err(e) => e,
+        made => return made,
+    };
+    let Some(failed) = as_it_closes.failed.take() else {
+        return Err(refused);
+    };
+    let (note, failure) = (crate::session::note(), crate::session::failed_so_far());
+    crate::session::note_back(noted);
+    let turning = ClosingCorner {
+        turning: true,
+        failed: std::cell::RefCell::new(Some(failed)),
+    };
+    match crate::body::expecting_unchanged(body, edits, || attempt(&turning)) {
+        Err(e @ (Error::Cancelled | Error::OutOfFuel { .. } | Error::ChangedMeanwhile)) => Err(e),
+        Err(e) => {
+            crate::session::note_back(note);
+            crate::session::failure_back(failure);
+            // the corner's cause is the turned round's failure where the kernel states one
+            Err(match (&refused, e) {
+                (
+                    Error::LawCornerWhereItCloses { .. },
+                    e @ Error::LawCornerWhereItCloses { .. },
+                ) => e,
+                _ => refused,
+            })
+        }
+        made => made,
+    }
 }
 
 /// COMPROMISE: `run`, a variable round with all it tries, its law's peaks built only where a
