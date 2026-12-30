@@ -118,19 +118,18 @@
 //! off the chain too, but only for a blend refused with the seam left where it is
 //! ([`with_band_seams`]).
 //!
-//! **A seam at a corner of the chain.** A cylinder's seam can end just where the chain runs on
-//! smoothly from one edge into another, the face across changing there ([`seam_at_corner`],
-//! solidcraft#41015): the foot of a post beside a rounded rim runs on from the flat onto the
-//! round, and the post turned so that its seam stands on that point adds an edge to a corner
-//! that has three without it. The foot's round got one contact of its section from the corner
-//! and the other from the ball there, and no face closed. No piece is cut off, so none is
-//! joined: the seam is only moved away, as above, and only for a blend refused with it left
-//! ([`with_band_seams`]) whose chain has no seam inside its band.
-//!
 //! The Roll-over's second pass does the same for its cylinders
 //! ([`crate::blend::blend_corner::rollover::chain_off_seams`], #19505). The seam is not put back
 //! after the blend: put back, it would split the blend's rail on the face at the old seam's
 //! line, as close to the corner as the piece was.
+//!
+//! **A ball's poles.** A pole of a ball is its parameterisation too, and a blend whose contact
+//! line passes one is refused at any size past it: the rim of a bore that runs on a slant through
+//! a ball's centre has the pole on the ball's face beside it. For a blend
+//! refused every other way the ball is placed again about its centre ([`with_poles_off`]), its
+//! axis square to the rim, its poles in the middle of what the rim surrounds and opposite it
+//! ([`poles_off_rim`]). Its seam then meets the rim in the middle of an edge, as after any other
+//! turn of a ball here.
 //!
 //! **Which pieces.** A chain edge that ends at a seam's vertex where the chain runs on into its
 //! next piece across the seam ([`side_edgeuse_across_seam_vertex`]: the only other edge there
@@ -221,8 +220,8 @@ use crate::query::api_queries::{edge_plane_crossings, PlaneCrossing};
 use crate::surface::surface::{Surface, SurfaceKind};
 use crate::topology::brep::seam_turn::{
     angle_about, cone_seam_in_vertex_gap, join_across_seam, join_split_ends, seam_split,
-    sphere_seam_split, swept_ruling_split, turn_seam, turned_by, wrapping_cone_seam_split,
-    SeamSplit,
+    sphere_placed, sphere_seam_split, swept_ruling_split, turn_seam, turned_by,
+    wrapping_cone_seam_split, SeamSplit,
 };
 use crate::topology::edgeuse::p1 as eu1;
 use crate::topology::{edge, vertex, Brep, EdgeId, FaceId, VertexId};
@@ -284,8 +283,10 @@ pub fn chain_off_short_seam_pieces(
         through,
         joins,
         points,
+        poles,
     } = pieces(k, b, edges, reach, along, length)?;
     if faces.is_empty()
+        && poles.is_empty()
         && splits.is_empty()
         && through.is_empty()
         && joins.is_none()
@@ -386,6 +387,10 @@ pub fn chain_off_short_seam_pieces(
             continue;
         };
         turn_seam(k, b, f, turned)?;
+        moved = true;
+    }
+    for (f, placed) in poles {
+        turn_seam(k, b, joined_into(&joined, f), placed)?;
         moved = true;
     }
     // seams that end together at a vertex the chain runs on through, each turned through the
@@ -618,8 +623,10 @@ pub fn short_seam_piece_faces(
         through,
         joins,
         points,
+        poles,
         ..
     } = pieces(k, b, edges, reach, &[], length)?;
+    faces.extend(poles.into_iter().map(|(f, _)| f));
     for (v, _) in points {
         if let Some(&at) = vertex::edges(b, v, None)?.first() {
             faces.extend(edge::faces(b, at, None)?);
@@ -647,7 +654,7 @@ pub fn short_seam_piece_faces(
 #[derive(Default)]
 struct Pieces {
     /// Each face whose seam edge (both its sides on the face) cuts off a short piece, or whose
-    /// seam touches the chain ([`seam_touch`]) or stands on a corner of it ([`seam_at_corner`]).
+    /// seam touches the chain ([`seam_touch`]).
     faces: Vec<FaceId>,
     /// Each seam split ([`seam_split`]) whose edge cuts off a short piece.
     splits: Vec<SeamSplit>,
@@ -664,6 +671,9 @@ struct Pieces {
     /// how far the blend reaches there, or that the blend reaches on a side edge at the chain's
     /// end ([`splits_beside`]).
     points: Vec<(VertexId, Option<f64>)>,
+    /// Each ball beside the chain whose axis is not square to it, and the ball placed so
+    /// ([`poles_off_rim`]).
+    poles: Vec<(FaceId, Surface)>,
 }
 
 /// The seams that cut off a piece of the chain `edges` no longer than `reach`, or touch it, as
@@ -726,21 +736,29 @@ fn pieces(
     // at different sizes or along different sides, or a touch's next piece neither picked nor
     // run on into
     let mut apart: Vec<FaceId> = Vec::new();
-    // the faces whose seam stands on a corner of the chain ([`seam_at_corner`]), taken only where
-    // no seam inside the band is: a chain with both is built as with that one alone
-    let mut at_corners: Vec<FaceId> = Vec::new();
-    let mut band_taken = false;
     for (i, &e) in edges.iter().enumerate() {
         let Some(&eu) = edge::edgeuses(b, e, None, None)?.first() else {
             continue;
         };
+        // a ball that cannot be read is left; only a cancel is an error
+        let placed = match poles_off_rim(k, b, e) {
+            Err(c) if c.is_cancelled() => return Err(c),
+            placed => placed.unwrap_or_default(),
+        };
+        if !placed.is_empty() && poles_taken() {
+            for (f, placed) in placed {
+                if !out.poles.iter().any(|(g, _)| *g == f) {
+                    out.poles.push((f, placed));
+                }
+            }
+        }
         let (start, end) = edge::start_end_vertices(b, e)?;
         for at in [start, end].into_iter().flatten() {
             if let Some(r) = reach_of(i) {
                 if watching_seams() {
                     // one it can't read is not known to be none: the blend is run cleared
                     if seams_under_end(k, b, e, at, edges).map_or(true, |(seams, under)| {
-                        !(seams.is_empty() && under.is_empty())
+                        !seams.is_empty() || !under.is_empty()
                     }) {
                         note_seam_to_clear();
                     }
@@ -766,20 +784,6 @@ fn pieces(
                         && !out.splits.iter().any(|s| s.edge == split.edge)
                     {
                         out.splits.push(split);
-                    }
-                }
-            }
-            // a seam standing on a corner of the chain, for a blend refused with it left
-            if band_seams_asked() {
-                // a check that fails says no, as a band's does: this is asked of every blend, those
-                // that build too
-                let stands = match seam_at_corner(k, b, e, at, edges, tol_deg) {
-                    Err(c) if c.is_cancelled() => return Err(c),
-                    stands => stands.unwrap_or(None),
-                };
-                if let Some(f) = stands {
-                    if taken_where_refused() && !at_corners.contains(&f) {
-                        at_corners.push(f);
                     }
                 }
             }
@@ -935,8 +939,8 @@ fn pieces(
                     || (length == PieceLength::AnyConcave
                         && is_concave_edge(k, b, e)?
                         && is_concave_edge(k, b, n)?)
-                    || (along.is_empty() && {
-                        let taken = seam_in_band_taken(
+                    || (along.is_empty()
+                        && seam_in_band_taken(
                             k,
                             b,
                             [e, n],
@@ -944,10 +948,7 @@ fn pieces(
                             split.as_ref(),
                             &seam_faces,
                             reach,
-                        )?;
-                        band_taken |= taken;
-                        taken
-                    })
+                        )?)
             };
             if !short {
                 continue;
@@ -979,13 +980,6 @@ fn pieces(
             }
         }
     }
-    if !band_taken {
-        for f in at_corners {
-            if !out.faces.contains(&f) {
-                out.faces.push(f);
-            }
-        }
-    }
     // a face's seam is turned whole: [`turn_seam`] joins the pieces at every vertex it ended
     // at, and the joined edge takes one size and one side
     out.faces.retain(|f| !apart.contains(f));
@@ -993,7 +987,59 @@ fn pieces(
     // a face turned through the chain's end is not also turned into a gap
     let through = &out.through;
     out.faces.retain(|f| !through.iter().any(|(g, _)| g == f));
+    // nor is a ball placed about another axis turned about its own
+    out.poles.retain(|(f, _)| !apart.contains(f));
+    let poles = &out.poles;
+    out.faces.retain(|f| !poles.iter().any(|(g, _)| g == f));
     Ok(out)
+}
+
+/// Each ball beside chain edge `e`, placed about the axis through its centre square to the plane
+/// of `e`, its seam through the middle of `e` ([`sphere_placed`]; of two balls, the second's a
+/// quarter along it).
+///
+/// How near a pole lies is not asked: past a pole on the ball's face the contact line cannot be
+/// traced, beside one off the face `e` turns sharply in the ball's parameters, and a shallow
+/// blend's corner fails with one farther off still. Only a refused blend is built once more, on
+/// the same ball. A ball whose axis is square to that plane already (within the kernel's angular
+/// tolerance) is left, its poles as far from `e` as they can be. So is one with a procedural
+/// definition, and any beside an `e` whose plane cannot be read (its middle on the line through
+/// two other points of it).
+///
+/// # Errors
+/// Those of the topology walk, the curve evaluation and of placing the ball.
+fn poles_off_rim(k: &Kernel, b: &Brep, e: EdgeId) -> Result<Vec<(FaceId, Surface)>> {
+    let mut found = Vec::new();
+    for f in edge::faces(b, e, None)? {
+        let Some(SurfaceKind::Sphere(ball)) = b.face(f)?.surface.as_ref().map(Surface::kind) else {
+            continue;
+        };
+        let ball = ball.clone();
+        let position = *ball.base.position();
+        let (Some(curve), interval) = (edge::curve(b, e)?.cloned(), b.edge(e)?.interval) else {
+            continue;
+        };
+        let defined = b.face(f)?.surface.as_ref();
+        if defined.is_some_and(|s| s.procedural_definition().is_some()) {
+            continue;
+        }
+        let at = |t| curve.evaluate_point(k, interval.evaluate(t));
+        let (first, mid, last) = (at(0.25)?, at(0.5)?, at(0.75)?);
+        let Ok(axis) = (mid - first).cross(last - mid).unitize() else {
+            continue;
+        };
+        let sine = det::sin(k.tolerances.ang_tol_deg.to_radians());
+        if axis.cross(position.z_axis()).length() <= sine {
+            continue;
+        }
+        // where both faces are balls, their seams meet `e` apart
+        let out = if found.is_empty() { mid } else { first } - position.origin();
+        let Ok(x) = (out - axis * out.dot(axis)).unitize() else {
+            continue;
+        };
+        found.push((f, sphere_placed(k, &ball, x, axis.cross(x))?));
+    }
+    Ok(found)
 }
 
 /// The seams a chamfer's end at `e`'s end `at` can run over, on the cylinders and cones of chain
@@ -1140,69 +1186,14 @@ fn seam_in_band_taken(
     if !inside {
         return Ok(false);
     }
-    Ok(taken_where_refused())
-}
-
-/// Whether a seam that a blend may be refused for is taken off its chain now
-/// ([`with_band_seams`]' second try); in the first it is noted.
-fn taken_where_refused() -> bool {
-    match BAND_SEAMS.with(std::cell::Cell::get) {
+    Ok(match second_tries().band {
         BandSeams::Taken => true,
         BandSeams::Watching(_) => {
-            BAND_SEAMS.with(|c| c.set(BandSeams::Watching(true)));
+            set_band(BandSeams::Watching(true));
             false
         }
         BandSeams::Off => false,
-    }
-}
-
-/// The closed cylinder face of the chain's edge `e` whose own seam ends at `e`'s end `at`, where
-/// the chain `edges` runs on along that face into another edge, G1 with `e` within
-/// `ang_tol_deg`, and the face across changes (module docs, "A seam at a corner of the chain");
-/// `None` where there is none. Two pieces of one edge there have the same face across, and are
-/// [`side_edgeuse_across_seam_vertex`]'s.
-///
-/// # Errors
-/// Those of the topology walks, the seam test and an evaluation's cancellation.
-fn seam_at_corner(
-    k: &Kernel,
-    b: &mut Brep,
-    e: EdgeId,
-    at: VertexId,
-    edges: &[EdgeId],
-    ang_tol_deg: f64,
-) -> Result<Option<FaceId>> {
-    let on_e = edge::faces(b, e, None)?;
-    let here = vertex::edges(b, at, None)?;
-    let along = det::cos(ang_tol_deg.to_radians());
-    for &f in &on_e {
-        if !b.face(f)?.surface.as_ref().is_some_and(is_cylinder) {
-            continue;
-        }
-        let mut seam = false;
-        for &x in &here {
-            seam |= edge::faces(b, x, None)?.as_slice() == [f] && edge::is_seam(k, b, x)?;
-        }
-        if !seam {
-            continue;
-        }
-        let Some(back) = leaving(k, b, e, at)? else {
-            continue;
-        };
-        for &n in &here {
-            if n == e || !edges.contains(&n) {
-                continue;
-            }
-            let on_n = edge::faces(b, n, None)?;
-            if !on_n.contains(&f) || on_n.iter().all(|g| on_e.contains(g)) {
-                continue;
-            }
-            if leaving(k, b, n, at)?.is_some_and(|on| back.dot(on) <= -along) {
-                return Ok(Some(f));
-            }
-        }
-    }
-    Ok(None)
+    })
 }
 
 /// Exact closed-form check whether a straight cylinder seam edge (or cylinder [`SeamSplit`] edge)
@@ -2072,8 +2063,62 @@ pub fn watching_seams_to_clear<T>(f: impl FnOnce() -> T) -> (T, bool) {
     clearing_seams(ClearSeams::Watching(false), f)
 }
 
-/// What a chain is asked of a seam that lies inside its blend's band ([`seam_inside_band`]) or
-/// stands on a corner of the chain ([`seam_at_corner`]).
+/// What is done with the balls beside a chain whose axis is not square to it ([`poles_off_rim`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BallPoles {
+    /// Left as they are.
+    Left,
+    /// Left as they are ([`watching_poles`]); `true` once one was seen.
+    Watching(bool),
+    /// Placed with their poles off the chain ([`with_poles_off`]).
+    Off,
+}
+
+/// Whether the balls beside a chain are placed with their poles off it; under [`watching_poles`]
+/// it is noted that there is one.
+fn poles_taken() -> bool {
+    let state = second_tries().poles;
+    if matches!(state, BallPoles::Watching(_)) {
+        set_poles(BallPoles::Watching(true));
+    }
+    state == BallPoles::Off
+}
+
+/// Whether [`watching_poles`] or [`with_poles_off`] is running on this thread.
+#[must_use]
+pub fn poles_asked() -> bool {
+    second_tries().poles != BallPoles::Left
+}
+
+/// `f` with [`SecondTries::poles`] at `state`, and the state it leaves.
+fn poles_at<T>(state: BallPoles, f: impl FnOnce() -> T) -> (T, BallPoles) {
+    struct Restore(BallPoles);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0;
+            set_poles(before);
+        }
+    }
+    let _restore = Restore(set_poles(state));
+    let made = f();
+    (made, second_tries().poles)
+}
+
+/// `f`, and whether a chain it blends on this thread runs beside a ball that [`with_poles_off`]
+/// would place another way. Where none does, `f` run again so does the same work to the same end.
+pub fn watching_poles<T>(f: impl FnOnce() -> T) -> (T, bool) {
+    let (made, left) = poles_at(BallPoles::Watching(false), f);
+    (made, left == BallPoles::Watching(true))
+}
+
+/// `f`, with the balls beside the chains it blends on this thread placed with their poles off
+/// them (module docs, "A ball's poles"): only for a blend refused with them left, as the seam of
+/// a ball placed so may cut the chain where the one it had did not.
+pub fn with_poles_off<T>(f: impl FnOnce() -> T) -> T {
+    poles_at(BallPoles::Off, f).0
+}
+
+/// What a chain is asked of a seam that lies inside its blend's band ([`seam_inside_band`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BandSeams {
     /// Outside [`with_band_seams`]: left where it is.
@@ -2084,20 +2129,48 @@ enum BandSeams {
     Taken,
 }
 
+/// The second tries of a refused blend running on this thread: with the seams inside its band
+/// taken off the chain ([`with_band_seams`]), and with the balls' poles off it
+/// ([`with_poles_off`]).
+#[derive(Clone, Copy, Debug)]
+struct SecondTries {
+    band: BandSeams,
+    poles: BallPoles,
+}
+
 std::thread_local! {
-    static BAND_SEAMS: std::cell::Cell<BandSeams> = const { std::cell::Cell::new(BandSeams::Off) };
+    static SECOND_TRIES: std::cell::Cell<SecondTries> = const {
+        std::cell::Cell::new(SecondTries { band: BandSeams::Off, poles: BallPoles::Left })
+    };
+}
+
+fn second_tries() -> SecondTries {
+    SECOND_TRIES.with(std::cell::Cell::get)
+}
+
+/// Sets [`SecondTries::band`], and answers what it was.
+fn set_band(band: BandSeams) -> BandSeams {
+    let before = second_tries();
+    SECOND_TRIES.with(|c| c.set(SecondTries { band, ..before }));
+    before.band
+}
+
+/// Sets [`SecondTries::poles`], and answers what it was.
+fn set_poles(poles: BallPoles) -> BallPoles {
+    let before = second_tries();
+    SECOND_TRIES.with(|c| c.set(SecondTries { poles, ..before }));
+    before.poles
 }
 
 /// Whether [`with_band_seams`] is running on this thread.
 #[must_use]
 pub fn band_seams_asked() -> bool {
-    BAND_SEAMS.with(std::cell::Cell::get) != BandSeams::Off
+    second_tries().band != BandSeams::Off
 }
 
 /// `f`, with the seams that lie inside the band of the chains it blends on this thread
-/// ([`seam_inside_band`], solidcraft#34107) or stand on a corner of them ([`seam_at_corner`],
-/// solidcraft#41015) taken off the chain where `take`, else left where they are; and whether one
-/// was left so.
+/// ([`seam_inside_band`], solidcraft#34107) taken off the chain where `take`, else left where they
+/// are; and whether one was left so.
 ///
 /// That a contact line passes such a seam by does not say that the Join at it fails: the contact
 /// may have rolled on past the seam's far end, onto the round over a pocket's rim. The pieces on
@@ -2108,7 +2181,7 @@ pub fn with_band_seams<T>(take: bool, f: impl FnOnce() -> T) -> (T, bool) {
     impl Drop for Restore {
         fn drop(&mut self) {
             let before = self.0;
-            BAND_SEAMS.with(|c| c.set(before));
+            set_band(before);
         }
     }
     let state = if take {
@@ -2116,9 +2189,9 @@ pub fn with_band_seams<T>(take: bool, f: impl FnOnce() -> T) -> (T, bool) {
     } else {
         BandSeams::Watching(false)
     };
-    let _restore = Restore(BAND_SEAMS.with(|c| c.replace(state)));
+    let _restore = Restore(set_band(state));
     let made = f();
-    let left = BAND_SEAMS.with(std::cell::Cell::get) == BandSeams::Watching(true);
+    let left = second_tries().band == BandSeams::Watching(true);
     (made, left)
 }
 

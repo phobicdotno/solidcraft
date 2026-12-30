@@ -250,6 +250,7 @@ fn flat_document(doc: &Document, bodies: &BTreeSet<&str>, left_out: &mut Vec<Str
     flat.materials.retain(|b, _| keep(b));
     flat.print_faces.retain(|b, _| keep(b));
     flat.collision_shapes.retain(|b, _| keep(b));
+    flat.body_visual_styles.retain(|b, _| keep(b));
     flat.edgeless_bodies.retain(keep);
     flat.triangle_edge_bodies.retain(keep);
     flat.massless_bodies.retain(keep);
@@ -283,6 +284,10 @@ fn flat_document(doc: &Document, bodies: &BTreeSet<&str>, left_out: &mut Vec<Str
         left_out.push(format!("{} weld symbols", doc.welds.len()));
         flat.welds.clear();
         flat.weld_sequence.clear();
+    }
+    if !doc.measurements.is_empty() {
+        left_out.push(format!("{} kept measurements: their faces and edges are named by the history", doc.measurements.len()));
+        flat.measurements.clear();
     }
     without_design_notes(&mut flat, left_out);
     if !doc.plugin_data.is_empty() {

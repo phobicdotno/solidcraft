@@ -84,7 +84,9 @@ pub fn run(app: &mut SolveApp, f: &Package) -> Result<(), String> {
 /// Make the package `params` ask for, and say how it went.
 pub(crate) fn send(app: &mut SolveApp, params: Value) {
     let path = params["path"].as_str().unwrap_or_default().to_owned();
-    if let Ok(r) = app.run("file.package", params) {
+    if let Ok(r) = app.run("file.package", params)
+        && !crate::file_load::waits_for_rebuild(&r)
+    {
         report(app, &path, &r);
     }
 }
