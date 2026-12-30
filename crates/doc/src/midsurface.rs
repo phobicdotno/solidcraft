@@ -2286,7 +2286,7 @@ fn freeform_beside_walls(look: &Look, freeform: &[usize], pairs: &[Pair]) -> Res
         if pairs.iter().any(|p| p.faces.iter().all(|f| beside.contains(f))) {
             continue;
         }
-        let (near, _) = rim_of(body, q, face, None, pairs, tol)?;
+        let (near, _) = rim_of(body, q, face, None, pairs, &[], tol)?;
         let mut offered = vec![face];
         for g in near.iter().filter_map(|i| pairs.get(*i)).flat_map(|p| p.faces) {
             if !beside.contains(&g) && !freeform.contains(&g) && !offered.contains(&g) {
@@ -9150,7 +9150,7 @@ pub(crate) mod tests {
         // Every opening of either wall leads through to the other one.
         let options = opts(5.0);
         let look = Look { body: &held, q: &q, opts: &options, tol: 1e-6, samples: &[] };
-        assert!(openings_match(&look, [outer, inner], [0.0; 3], [0.0, 0.0, 1.0]));
+        assert!(openings_match(&look, [outer, inner], [0.0; 3], [0.0, 0.0, 1.0], false));
         // Each hole is about 2 wide: a size to fill below of 0.01 fills none, 2.5 fills them.
         let filled = |below: f64| round_hole_filled(&held, outer, &Build { carry_holes: true, suppress_holes_below: below });
         assert!(!filled(0.01) && filled(2.5));
