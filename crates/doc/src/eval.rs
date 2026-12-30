@@ -47414,7 +47414,17 @@ fn split_faces_by(
     place: Option<(&Mat, &Mat)>,
 ) -> Result<(Traced, Option<String>)> {
     let FeatureKind::SplitFace {
-        face_bodies, plane, sketch, loops, wires, direction, drawn_polylines, whole_curves, swept_through, closed_loops, ..
+        face_bodies,
+        plane,
+        sketch,
+        loops,
+        wires,
+        direction,
+        drawn_polylines,
+        whole_curves,
+        swept_through,
+        closed_loops,
+        ..
     } = &f.kind
     else {
         return Err(DocError::Invalid(format!("{} is not a Split Face", f.name)));

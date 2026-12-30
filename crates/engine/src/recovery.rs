@@ -701,12 +701,7 @@ impl SavedSource {
 
 impl Saving {
     fn of(s: &Session) -> Saving {
-        Saving {
-            disk: s.disk,
-            read_only: s.read_only,
-            read_only_on_disk: s.read_only_on_disk,
-            drawings: s.drawing_disks.clone(),
-        }
+        Saving { disk: s.disk, read_only: s.read_only, read_only_on_disk: s.read_only_on_disk, drawings: s.drawing_disks.clone() }
     }
 }
 
