@@ -12683,7 +12683,9 @@ impl OffsetGeometryCreation {
                 return Err(failed(OP_MATE, OffsetFailure::TangentBranchUncertified));
             }
             // (an edge that waits is not refused before it is mated again)
-            if pending && (other_way || off_curve.as_ref().is_some_and(is_faces_apart)) {
+            if pending
+                && (other_way || other_side || off_curve.as_ref().is_some_and(is_faces_apart))
+            {
                 return Err(failed(OP_MATE, OffsetFailure::ExtendedEdgeUntrimmed));
             }
             if other_way {
