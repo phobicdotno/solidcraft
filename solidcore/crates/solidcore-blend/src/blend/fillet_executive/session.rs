@@ -1992,6 +1992,7 @@ fn end_running_on_past_end_face(
         end_face_runs_on_past_a_side_edge, END_RUNS_ON_PAST_END_FACE,
     };
     use crate::blend::fillet_executive::NoRoomReason;
+    eprintln!("DBG44976 STEP-FAIL corner={failed} (end_running_on_past_end_face) err={error:?}");
     if matches!(
         error.blend_failure(),
         Some(crate::error::blend::BlendFailure::NoRoom(_))
@@ -3532,7 +3533,9 @@ impl<'target> FilletSession<'target> {
         // it keeps the edges past a wall it is bigger than, before the corners trace it
         self.end_round_on_outline(k)?;
         // (not upstream) a round rolls over its faces' smooth far edges, the whole length
-        self.roll_over_tangent_edges(k)?;
+        self.roll_over_tangent_edges(k)
+            .inspect_err(|e| eprintln!("DBG44976 STEP-FAIL roll_over_tangent_edges err={e:?}"))?;
+        eprintln!("DBG44976 STEP roll_over_tangent_edges done, corners (trace, trim) next");
         let SessionObjects {
             target,
             solvers,
@@ -8727,7 +8730,9 @@ impl RailTrimAccess<FilletObject> for SessionObjects<'_> {
         let FilletObject::Solver(id) = solver else {
             return Err(invalid("object is not a solver"));
         };
-        self.rolled_rails_on_their_faces(k, id)
+        let dbg = self.rolled_rails_on_their_faces(k, id);
+        eprintln!("DBG44976 STEP rails_rolled_on_their_faces (proof after trace) result={dbg:?}");
+        dbg
     }
 }
 

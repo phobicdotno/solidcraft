@@ -586,7 +586,8 @@ impl FilletSession<'_> {
 
             for (rail, rollover) in rollovers.into_iter().enumerate() {
                 if let Some(rollover) = rollover {
-                    self.roll_rail_over(k, id, rail, rollover)?;
+                    eprintln!("DBG44976 ROLL rail={rail} rollover={rollover:?}");
+                    self.roll_rail_over(k, id, rail, rollover).inspect_err(|e| eprintln!("DBG44976 ROLL-FAIL rail={rail} err={e:?}"))?;
                 }
             }
             if let Some(flat) = flat {
@@ -1791,12 +1792,37 @@ fn rails_wholly_past(
     rims_together: bool,
     tangency: &mut Tangency,
 ) -> Result<([Option<Rollover>; 2], bool)> {
+    eprintln!("DBG44976 RWP-ENTER edge={:?} faces={:?} offsets={:?} alone={alone} rims_together={rims_together} edge_only={} seam_split={}", inputs.edge, inputs.faces, inputs.offsets, look == LookFor::EdgeOnly, inputs.seam_split);
+    let dbg = rails_wholly_past_dbg44976(
+        k, target, solver, inputs, joints, kept, look, alone, rims_together, tangency,
+    );
+    eprintln!("DBG44976 RWP-RETURN {dbg:?}");
+    dbg
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rails_wholly_past_dbg44976(
+    k: &Kernel,
+    target: &mut Brep,
+    solver: &mut SolverObject,
+    inputs: &Inputs,
+    joints: &[VertexId],
+    kept: &mut bool,
+    look: LookFor,
+    alone: bool,
+    rims_together: bool,
+    tangency: &mut Tangency,
+) -> Result<([Option<Rollover>; 2], bool)> {
     let none = [None, None];
     // the section solves set the solver's trace state: it is put back after the probe
     let saved = solver.base().clone();
-    let probed = ignored(sides_wholly_off(
-        k, target, solver, inputs, look, alone, tangency,
-    ));
+    let dbg_raw = sides_wholly_off(k, target, solver, inputs, look, alone, tangency);
+    match &dbg_raw {
+        Err(e) => eprintln!("DBG44976 PROBE err={e:?}"),
+        Ok(None) => eprintln!("DBG44976 PROBE none"),
+        Ok(Some(p)) => eprintln!("DBG44976 PROBE wholly_off={:?} onto={:?} past_a_wall={} sections={} candidates={:?}", p.wholly_off, p.onto, p.past_a_wall, p.ts.len(), p.candidates),
+    }
+    let probed = ignored(dbg_raw);
     *solver.base_mut() = saved.clone();
     let Some(Some(mut sides)) = probed? else {
         return Ok((none, false));
@@ -1813,6 +1839,7 @@ fn rails_wholly_past(
             ));
             *solver.base_mut() = saved.clone();
             *off_face = starts? != Some(true);
+            eprintln!("DBG44976 JOINT rail={rail} still_wholly_off={}", *off_face);
             *kept |= !*off_face;
         }
     }
@@ -1837,7 +1864,10 @@ fn rails_wholly_past(
             } else {
                 &mut *target
             };
-            if !carried(k, on, solver, inputs, &sides, trial, true)? {
+            eprintln!("DBG44976 ONE-TRY rail={rail} rollover={rollover:?}");
+            let dbg_c = carried(k, on, solver, inputs, &sides, trial, true)?;
+            eprintln!("DBG44976 ONE rail={rail} edge={:?} onto_edge={} carried={dbg_c}", rollover.edge, rollover.onto_edge);
+            if !dbg_c {
                 continue;
             }
             // a ball may lie on more than one edge of the face: on the end of a slot from beside
@@ -1845,6 +1875,7 @@ fn rails_wholly_past(
             if rollover.onto_edge
                 && reaches_over_an_edge(k, on, solver, inputs, &sides, trial, rail)?
             {
+                eprintln!("DBG44976 ONE-REACHES-OVER rail={rail} edge={:?}", rollover.edge);
                 reaches_over = reaches_over.or(Some(rollover));
                 continue;
             }
@@ -1860,6 +1891,7 @@ fn rails_wholly_past(
     // Try those pairs before leaving both sides unrolled. The same fan and section checks
     // apply, including the tangency margin for a ball carried on two edges, but for a round along
     // a lone edge that is only a hair past one of its faces ([`carried_rolled`]).
+    eprintln!("DBG44976 PAIR-GATE entered={} rims_together={rims_together} out={out:?} wholly_off={:?} edge_candidates=[{}, {}]", rims_together && out.iter().all(Option::is_none) && sides.wholly_off.iter().all(|off| *off), sides.wholly_off, sides.candidates[0].iter().filter(|r| r.onto_edge).count(), sides.candidates[1].iter().filter(|r| r.onto_edge).count());
     if rims_together && out.iter().all(Option::is_none) && sides.wholly_off.iter().all(|off| *off) {
         let [first, second] = &sides.candidates;
         for &a in first.iter().filter(|r| r.onto_edge) {
@@ -1867,7 +1899,10 @@ fn rails_wholly_past(
                 k.check_cancelled(OP)?;
                 let trial = [Some(a), Some(b)];
                 let on = copy_of(&mut copy, target)?;
-                if carried(k, on, solver, inputs, &sides, trial, true)? {
+                eprintln!("DBG44976 PAIR-TRY a={:?} b={:?}", a.edge, b.edge);
+                let dbg_c = carried(k, on, solver, inputs, &sides, trial, true)?;
+                eprintln!("DBG44976 PAIR a={:?} b={:?} carried={dbg_c}", a.edge, b.edge);
+                if dbg_c {
                     return Ok((trial, true));
                 }
             }
@@ -1914,7 +1949,9 @@ fn rails_wholly_past(
         } else {
             &mut *target
         };
-        if !carried(k, on, solver, inputs, &sides, out, true)? {
+        let dbg_c = carried(k, on, solver, inputs, &sides, out, true)?;
+        eprintln!("DBG44976 BOTH-SINGLES out={out:?} carried_together={dbg_c}");
+        if !dbg_c {
             // a side rolled onto a sharp edge beside the other side's whole face is not rolled
             // where, the other side on its own edge, the ball is back on that side's own face: a
             // foot's round a little larger than its post is high hangs past the post's top edge
@@ -1938,6 +1975,7 @@ fn rails_wholly_past(
                         rail,
                     )?;
             }
+            eprintln!("DBG44976 BACK back_on_face={back:?}");
             if back.iter().filter(|b| **b).count() == 1 {
                 for (slot, back) in out.iter_mut().zip(back) {
                     if back {
@@ -1971,6 +2009,7 @@ fn rails_wholly_past(
                     return Ok((other, past_a_wall));
                 }
             }
+            eprintln!("DBG44976 PLAIN-REFUSAL both singles not carried together, back={back:?}");
             return Ok((none, false));
         }
     }
@@ -2754,9 +2793,9 @@ fn carried(
     let saved = solver.base().offsets_data()?;
     let saved_rolled = solver.base().rolled_faces;
     let saved_edges = solver.base().rolled_edges;
-    let trial = ignored(carried_rolled(
-        k, target, solver, inputs, sides, rollovers, slight,
-    ));
+    let dbg_raw = carried_rolled(k, target, solver, inputs, sides, rollovers, slight);
+    eprintln!("DBG44976 CARRIED edges={:?} slight={slight} result={dbg_raw:?}", rollovers.map(|r| r.map(|r| (r.edge, r.onto_edge))));
+    let trial = ignored(dbg_raw);
     solver.base_mut().set_offsets_data(&saved)?;
     solver.base_mut().rolled_faces = saved_rolled;
     solver.base_mut().rolled_edges = saved_edges;
@@ -2782,8 +2821,9 @@ fn back_on_face(
     let saved = solver.base().offsets_data()?;
     let saved_rolled = solver.base().rolled_faces;
     let saved_edges = solver.base().rolled_edges;
-    let trial = ignored((|| {
+    let dbg_raw: Result<bool> = (|| {
         if !carried_rolled(k, target, solver, inputs, sides, other, true)? {
+            eprintln!("DBG44976 BOF rail={rail} other side alone not carried");
             return Ok(false);
         }
         // (`carried_rolled` leaves the solver rolled)
@@ -2808,14 +2848,18 @@ fn back_on_face(
             return Ok(false);
         };
         let tolerance = target.tolerance();
-        for ball in &balls {
+        for (dbg_i, ball) in balls.iter().enumerate() {
             let uv = ball.uv_pos(side_of(rail));
-            if off(classify(k, target, face, uv, tolerance)?) {
+            let dbg_class = classify(k, target, face, uv, tolerance)?;
+            eprintln!("DBG44976 BOF-SEC rail={rail} section={dbg_i} own_face={face:?} uv={uv:?} class={dbg_class:?} off={} tol={tolerance:e}", off(dbg_class));
+            if off(dbg_class) {
                 return Ok(false);
             }
         }
         Ok(true)
-    })());
+    })();
+    eprintln!("DBG44976 BOF rail={rail} other={:?} result={dbg_raw:?}", other.map(|r| r.map(|r| r.edge)));
+    let trial = ignored(dbg_raw);
     solver.base_mut().set_offsets_data(&saved)?;
     solver.base_mut().rolled_faces = saved_rolled;
     solver.base_mut().rolled_edges = saved_edges;
@@ -3086,6 +3130,7 @@ fn carried_rolled(
             let Some((surface, axis, rolled, swept)) =
                 onto_edge_roll(k, target, inputs, rail, *rollover)?
             else {
+                eprintln!("DBG44976 CR-FALSE site=1");
                 return Ok(false);
             };
             *rollover = rolled;
@@ -3101,7 +3146,8 @@ fn carried_rolled(
             continue;
         }
         let Some(surface) = crate::topology::face::p2::surface(target, rollover.face)? else {
-            return Ok(false);
+            eprintln!("DBG44976 CR-FALSE site=2");
+                return Ok(false);
         };
         let surface = surface.clone_for_evaluation()?;
         roll_solver_surface(k, solver.base_mut(), rail, &surface, *rollover, None)?;
@@ -3129,7 +3175,8 @@ fn carried_rolled(
         inputs.seam_split,
     )?
     else {
-        return Ok(false);
+        eprintln!("DBG44976 CR-FALSE site=3");
+                return Ok(false);
     };
     let tolerance = target.tolerance();
     // How far inside the fan the ball must lie (#24374). For a round with one side rolled onto a
@@ -3194,6 +3241,7 @@ fn carried_rolled(
         inputs.tangency
     };
     let last = rolled.len().saturating_sub(1);
+    eprintln!("DBG44976 CR-ENTER sections={} one_edge={one_edge} edge_only={edge_only} both_edges={both_edges} off_its_face={off_its_face} past_its_face={past_its_face} slight={slight} fan_margin={fan_margin:e} tangency={:e} tol={tolerance:e} no_ledge={NO_LEDGE:e}", rolled.len(), inputs.tangency);
     // of a ball on both edges: whether it has lain within both fans' margins so far, whether each
     // edge has held it by the one-edge rule, and of which face it has been a hair past throughout
     let (mut pair_within, mut pair_on_edges, mut pair_hair) = (true, true, [true; 2]);
@@ -3210,7 +3258,8 @@ fn carried_rolled(
                 let Some((fan_surface, axis, lo, hi, swept)) =
                     fans.get(rail).and_then(Option::as_ref)
                 else {
-                    return Ok(false);
+                    eprintln!("DBG44976 CR-FALSE site=4");
+                return Ok(false);
                 };
                 // the fan's end directions: the support's normals at the ends of its fan
                 // parameter, at this section's other parameter. Evaluate the underlying pipe
@@ -3245,7 +3294,8 @@ fn carried_rolled(
                     }
                 }
                 let Some(slot) = solver.base().surface(rail)? else {
-                    return Ok(false);
+                    eprintln!("DBG44976 CR-FALSE site=5");
+                return Ok(false);
                 };
                 let contact = slot.surface.surface.base_point_extending_for_call(k, uv)?;
                 // a swept pipe's fan is the faces' at the edge's middle carried along it, so
@@ -3258,7 +3308,8 @@ fn carried_rolled(
                     };
                     let n1 = outward_normal_near(k, target, rollover.face, contact)?;
                     let (Some(n0), Some(n1)) = (n0, n1) else {
-                        return Ok(false);
+                        eprintln!("DBG44976 CR-FALSE site=6");
+                return Ok(false);
                     };
                     (n0, n1)
                 } else {
@@ -3283,21 +3334,28 @@ fn carried_rolled(
                         let to = centre - contact;
                         let on_edge = in_fan(to, off, beyond, [0.0, fan_margin])?
                             && held_by_edge(centre, contact, off, beyond, tolerance)?;
+                        eprintln!("DBG44976 SEC index={index} rail={rail} to_len={:e} dip_off={:e} dip_beyond={:e} dip_n0={:e} dip_n1={:e} in_fan_one={:?} held_by_edge={:?} on_edge={on_edge} in_fan_pair={:?} swept={} to={to:?} off={off:?} beyond={beyond:?} contact={contact:?} centre={centre:?}", to.length(), to.length() - to.dot(off), to.length() - to.dot(beyond), to.length() - to.dot(n0), to.length() - to.dot(n1), in_fan(to, off, beyond, [0.0, fan_margin]), held_by_edge(centre, contact, off, beyond, tolerance), in_fan(to, n0, n1, [fan_margin; 2]), *swept);
                         if both_edges {
                             pair_within &= in_fan(to, n0, n1, [fan_margin; 2])?;
                             pair_on_edges &= on_edge;
                             if let Some(hair) = pair_hair.get_mut(rail) {
                                 *hair &= to.length() - to.dot(off) <= NO_LEDGE;
                             }
+                            eprintln!("DBG44976 SECPAIR index={index} rail={rail} pair_within={pair_within} pair_on_edges={pair_on_edges} pair_hair={pair_hair:?} held={}", pair_within || pair_on_edges);
                             pair_within || pair_on_edges
                         } else {
                             on_edge
                         }
                     }
-                    None => in_fan(centre - contact, n0, n1, [fan_margin; 2])?,
+                    None => {
+                        let dbg_in = in_fan(centre - contact, n0, n1, [fan_margin; 2])?;
+                        eprintln!("DBG44976 SEC-NOOFF index={index} rail={rail} off_its_face={off_its_face} in_fan_margins={dbg_in} to_len={:e}", (centre - contact).length());
+                        dbg_in
+                    }
                 };
                 if !held {
-                    return Ok(false);
+                    eprintln!("DBG44976 CR-FALSE site=7");
+                return Ok(false);
                 }
                 continue;
             }
@@ -3307,16 +3365,20 @@ fn carried_rolled(
                     .transpose()?
                     .unwrap_or(false)
             {
+                eprintln!("DBG44976 CR-FALSE site=8");
                 return Ok(false);
             }
         }
     }
+    eprintln!("DBG44976 PAIR-END both_edges={both_edges} pair_within={pair_within} pair_on_edges={pair_on_edges} pair_hair={pair_hair:?} refused={}", both_edges && !pair_within && !(pair_on_edges && pair_hair.contains(&true)));
     if both_edges && !pair_within && !(pair_on_edges && pair_hair.contains(&true)) {
-        return Ok(false);
+        eprintln!("DBG44976 CR-FALSE site=9");
+                return Ok(false);
     }
     // the face beyond's offset by the ball, proved not to fold over the whole face
     let Some(first) = rolled.first() else {
-        return Ok(false);
+        eprintln!("DBG44976 CR-FALSE site=10");
+                return Ok(false);
     };
     for (rail, rollover) in rollovers.iter().enumerate() {
         let (Some(rollover), Some(&offset)) = (rollover, inputs.offsets.get(rail)) else {
@@ -3332,7 +3394,8 @@ fn carried_rolled(
         }
         let uv = first.uv_pos(side_of(rail));
         if !offset_proved_regular(k, target, rollover.face, offset_beyond, uv)? {
-            return Ok(false);
+            eprintln!("DBG44976 CR-FALSE site=11");
+                return Ok(false);
         }
     }
     Ok(true)
@@ -4074,6 +4137,7 @@ impl SessionObjects<'_> {
                 base.seam_split,
             )
         };
+        eprintln!("DBG44976 PROOF-ENTER rolled_faces={rolled:?} rolled_edges={:?} closed_form={} fit={fit:e}", rolled_edges.map(|r| r.map(|r| r.edge)), proof == RolloverProof::ClosedForm);
         if proof == RolloverProof::ClosedForm || rolled.iter().all(Option::is_none) {
             return Ok(true);
         }
@@ -4083,6 +4147,7 @@ impl SessionObjects<'_> {
                     continue;
                 };
                 let Some(rail) = self.pseudo.geom(g)?.rail(which) else {
+                    eprintln!("DBG44976 PROOF-FAIL rail={which} the traced geometry has no such rail");
                     return Ok(false);
                 };
                 let orig_face = match edgeuses.get(which).copied().flatten() {
@@ -4105,11 +4170,13 @@ impl SessionObjects<'_> {
                         seam_split,
                     ),
                 };
+                eprintln!("DBG44976 PROOF rail={which} on_edge={} within={within:?}", rolled_edges.get(which).copied().flatten().is_some());
                 if ignored(within)? != Some(true) {
                     return Ok(false);
                 }
             }
         }
+        eprintln!("DBG44976 PROOF-OK");
         Ok(true)
     }
 }

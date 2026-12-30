@@ -265,6 +265,7 @@ pub(super) fn untraced_round_leaves_its_face(
     executive: &mut FilletExecutive<FilletObject>,
     error: SolidError,
 ) -> Result<SolidError> {
+    eprintln!("DBG44976 STEP-FAIL untraced_round_leaves_its_face no_trace_points={} rolled_faces={:?} rolled_edges={:?} err={error:?}", matches!(error.root_cause().blend_failure(), Some(BlendFailure::Solver(SolverFailure::NoTracePoints))), solver.base().rolled_faces, solver.base().rolled_edges.map(|r| r.map(|r| r.edge)));
     if !matches!(
         error.root_cause().blend_failure(),
         Some(BlendFailure::Solver(SolverFailure::NoTracePoints))
@@ -408,6 +409,7 @@ pub(super) fn untraced_round_leaves_its_face(
         FilletErrorType::NoRoom,
         Some(UNTRACED_LEAVES_FACE),
     );
+    eprintln!("DBG44976 REFUSE untraced round: RailLeavesFace, first_off_face={first_face:?} contact={contact:?} fit={:?} every_side_sized={every_side_sized}", fit.as_ref().map(|f| f.0));
     executive.error.no_room = Some(NoRoomReason::RailLeavesFace);
     executive.error.side_face = Some(FilletObject::Topology(
         FilletBody::Target,
