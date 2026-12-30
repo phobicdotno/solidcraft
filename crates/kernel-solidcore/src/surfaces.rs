@@ -6391,7 +6391,7 @@ mod imp {
         // stitch raised the body's tolerance over them. Which edges lack one follows the order of
         // the faces, so the same body kept a tolerance its edges passed, or not, by the order its
         // edges were picked in (#39292).
-        if cover {
+        if !matches!(sew, Sew::Uncovered) {
             sewn.cover_trims().map_err(sm("stitch"))?;
         }
         let (record, kept) = sewn.to_native_ordered().map_err(|e| failed(format!("SMLib stitch: {e}")))?;

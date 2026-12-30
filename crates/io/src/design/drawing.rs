@@ -107,7 +107,7 @@ pub fn read_drawing_file(path: &str) -> Result<Drawing> {
 pub fn read_drawing_file_stamped(path: &str) -> Result<(Drawing, Option<FileStamp>)> {
     let mut source = super::open_regular_file(path)?;
     #[cfg(not(target_arch = "wasm32"))]
-    let disk = FileStamp::from_file(&source);
+    let disk = FileStamp::from_file(&source.0);
     #[cfg(target_arch = "wasm32")]
     let disk: Option<FileStamp> = None;
     let drawing = if super::is_container_source(&mut source)? {
@@ -118,7 +118,7 @@ pub fn read_drawing_file_stamped(path: &str) -> Result<(Drawing, Option<FileStam
         read_drawing(&bytes)?
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let disk = disk.map(|stamp| stamp.with_file_digest(&mut source));
+    let disk = disk.map(|stamp| stamp.with_file_digest(&mut source.0));
     Ok((drawing, disk))
 }
 
