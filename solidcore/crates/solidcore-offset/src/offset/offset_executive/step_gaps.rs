@@ -1265,6 +1265,35 @@ impl OffsetExecutive {
             return Ok(None);
         }
 
+        // (solidcraft#42828) At a corner of a thickened sheet's rim, the edge ends on the side
+        // wall of the face beside it where that wall crosses it.
+        let gap_end = match self.crossed_by_side_beside(
+            kernel,
+            original,
+            b,
+            u,
+            original_vertex,
+            (&curve, at_curve_start),
+            [vertex_point, gap_end],
+            tol,
+        )? {
+            Some(at) => {
+                let mut keep = if at_curve_start {
+                    Extent1d::from_min_max(at, ivl.max())
+                } else {
+                    Extent1d::from_min_max(ivl.min(), at)
+                };
+                curve.trim(kernel, &mut keep, TrimMode::Notify)?;
+                let kept = curve.natural_interval();
+                curve.evaluate_point(if at_curve_start {
+                    kept.min()
+                } else {
+                    kept.max()
+                })?
+            }
+            None => gap_end,
+        };
+
         // The straight segment must lie on the face's surface (as extended for the offset:
         // the face's own surface ends at its old boundary). Its far end is no farther past
         // the face than its length.
@@ -1278,7 +1307,12 @@ impl OffsetExecutive {
         let ext_domain = ext.natural_uv_domain_with_nurb(kernel)?;
         let chord = BSplineCurve::create_line_segment(3, vertex_point, gap_end)?;
         let exact = self.create_offset_solid();
-        let straight = chord_on_surface(kernel, &ext, &ext_domain, &chord, tol, exact)?;
+        // At a corner a local operation opened beside a crossing tangent edge
+        // (solidcraft#38166) the segment is the edge two of the four faces meet along, one of
+        // them curved: a plane holds the chord, the other face does not, and closes its gap with
+        // their section. Both take the section.
+        let opened = original_vertex.is_some_and(|v| self.opened_corners.contains(&v));
+        let straight = !opened && chord_on_surface(kernel, &ext, &ext_domain, &chord, tol, exact)?;
 
         // The segment, from the vertex to the gap end, joined at the gap end: the face's
         // section by the offset face that holds both ends (#21215), straight where the chord
@@ -1431,8 +1465,12 @@ impl OffsetExecutive {
         output.vertex.ok_or_else(|| null("split without vertex"))?;
         // (#29124) the split keeps `e` for one part: where that is the segment (its end at the
         // vertex), the original edge uses `e`'s uses are the offset of go to the other part,
-        // the offset edge a sheet's side wall is built on (a thickened sheet only)
-        if let Some([kept, rest]) = output.edges.filter(|_| self.create_offset_solid()) {
+        // the offset edge a sheet's side wall is built on (a thickened sheet, and an opened
+        // corner: the edge's other end can be one too, found by the edge it is the offset of)
+        if let Some([kept, rest]) = output
+            .edges
+            .filter(|_| opened || self.create_offset_solid())
+        {
             let mut kept_is_segment = false;
             for x in edge::vertices(b, kept, None)?.into_iter().flatten() {
                 kept_is_segment |= b.vertex(x)?.point.distance(vertex_point) <= tol;
@@ -2045,6 +2083,120 @@ impl OffsetExecutive {
         }
     }
 
+    /// Not in the fork (solidcraft#42828): where the side wall of the face beside it crosses the
+    /// offset of a thickened sheet's rim edge, as the parameter on that offset's `curve`. `u` is
+    /// its edge use, whose end (at the curve's start or not) lies at the second of `ends`, off
+    /// the vertex at the first.
+    ///
+    /// At a corner of the rim where two faces meet along a crease, one face runs on past the
+    /// crease's end and the other stops there. On the side the two faces' offsets lean into each
+    /// other, the material of the one that stops covers a part of the other's side wall: where
+    /// its own side leans over the rim that runs on, all of it up to a line from the corner. The
+    /// rim's offset starts straight above the corner, in that material; begun on the line
+    /// instead, the two sides meet along it, and the triangle [`Self::cap_vertex_gaps`] closes
+    /// the corner with lies in the side of the face that stops, as it does where that side stands
+    /// square to the rim.
+    ///
+    /// Only for a flat face beside it with a straight rim edge, whose side wall is a plane, and a
+    /// straight `curve`. `None` where the corner is no such corner, the offsets lean apart, or
+    /// the plane does not cross the curve between its ends.
+    ///
+    /// # Errors
+    ///
+    /// Those of the topology queries, the evaluations and the closest point solve.
+    #[allow(clippy::too_many_arguments)]
+    fn crossed_by_side_beside(
+        &self,
+        kernel: &Kernel,
+        original: &Brep,
+        b: &Brep,
+        u: EdgeuseId,
+        original_vertex: Option<VertexId>,
+        (curve, at_curve_start): (&BSplineCurve, bool),
+        [vertex_point, gap_end]: [Point3; 2],
+        tol: f64,
+    ) -> Result<Option<f64>> {
+        let Some(v) = original_vertex.filter(|_| self.create_offset_solid()) else {
+            return Ok(None);
+        };
+        let edges = crate::topology::vertex::edges(original, v, None)?;
+        let (Some(corner), Some(own)) = (
+            rim_corner(original, v)?,
+            self.original_edge(original, b, u)?,
+        ) else {
+            return Ok(None);
+        };
+        // the two lamina edges and one crease between them
+        if edges.len() != 3 || !edges.contains(&own) || !eu::edge_is_lamina(original, own)? {
+            return Ok(None);
+        }
+        let (mut beside, mut crease) = (None, None);
+        for e in edges {
+            if e != own && eu::edge_is_lamina(original, e)? {
+                beside = Some(e);
+            } else if e != own {
+                crease = Some(e);
+            }
+        }
+        let (Some(beside), Some(crease)) = (beside, crease) else {
+            return Ok(None);
+        };
+        // The edge runs on straight past the crease's end: a step. Two rims that meet at one height
+        // end each other where they cross, a hair off this line at a gentle bend.
+        let (Some(on), Some(back)) = (
+            edge_turn::leaving(kernel, original, own, v)?,
+            edge_turn::leaving(kernel, original, crease, v)?,
+        ) else {
+            return Ok(None);
+        };
+        let (aside, reach) = (on.cross(back), corner.distance(gap_end));
+        if on.dot(back) >= 0.0 || aside.dot(aside) * reach * reach > tol * tol {
+            return Ok(None);
+        }
+        let [face] = edge::faces(original, beside, None)?[..] else {
+            return Ok(None);
+        };
+        let Some(SurfaceKind::Plane(plane)) =
+            original.face(face)?.surface.as_ref().map(Surface::kind)
+        else {
+            return Ok(None);
+        };
+        let straight = |c: &BSplineCurve| Ok::<_, SolidError>(c.is_line(5, tol)?.is_some());
+        let Some(rim) = edge::create_trimmed_nurbs_curve(kernel, original, beside)? else {
+            return Ok(None);
+        };
+        let CurveKind::BSpline(rim) = rim.kind() else {
+            return Ok(None);
+        };
+        if !straight(rim)? || !straight(curve)? {
+            return Ok(None);
+        }
+        let Some(along) = edge_turn::leaving(kernel, original, beside, v)? else {
+            return Ok(None);
+        };
+        // (the offsets lean apart: the material beside the corner is on the other side)
+        let leans_in = (gap_end - corner).dot(along) > tol;
+        let (_, normal, _) = plane.is_planar();
+        let Ok(across) = normal.cross(along).unitize() else {
+            return Ok(None);
+        };
+        let off = |p: Point3| (p - corner).dot(across);
+        if !leans_in || off(vertex_point).abs() > tol {
+            return Ok(None);
+        }
+        let ivl = curve.natural_interval();
+        let far = curve.evaluate_point(if at_curve_start { ivl.max() } else { ivl.min() })?;
+        let (near_off, far_off) = (off(gap_end), off(far));
+        let crosses = near_off.abs() > tol && far_off.abs() > tol && near_off * far_off < 0.0;
+        if !crosses {
+            return Ok(None);
+        }
+        let at = gap_end + (far - gap_end) * (near_off / (near_off - far_off));
+        Ok(closest_on(kernel, curve, &ivl, at, tol)?
+            .filter(|(_, away)| *away <= tol)
+            .map(|(at, _)| at))
+    }
+
     /// `CloseLoopGap`'s closed edge (fork ccbf77a): when the edge's other vertex is at
     /// `vertex_point`, the edge is squeezed into the vertex at the gap and noted with
     /// `face`, and the original edge and the original face across it. A trim can
@@ -2282,13 +2434,15 @@ impl OffsetExecutive {
     pub(super) fn split_edges_at_step_corners(
         &mut self,
         kernel: &mut Kernel,
+        original: &Brep,
         gap_ends: &[Point3],
         notifications: &mut OffsetNotifications<'_>,
     ) -> Result<()> {
         let mut b = self
             .take_offset_brep()
             .ok_or_else(|| null("no offset B-rep"))?;
-        let r = self.split_edges_at_step_corners_in(kernel, &mut b, gap_ends, notifications);
+        let r =
+            self.split_edges_at_step_corners_in(kernel, original, &mut b, gap_ends, notifications);
         self.set_offset_brep(b);
         r
     }
@@ -2296,6 +2450,7 @@ impl OffsetExecutive {
     fn split_edges_at_step_corners_in(
         &mut self,
         kernel: &mut Kernel,
+        original: &Brep,
         b: &mut Brep,
         gap_ends: &[Point3],
         notifications: &mut OffsetNotifications<'_>,
@@ -2366,6 +2521,15 @@ impl OffsetExecutive {
                         },
                         Site::point(p),
                     ));
+                }
+                // The old uses now belong to just one piece. Restoring their
+                // source would give that piece the whole edge's interval again.
+                for &u in &b.edge(e)?.edgeuses {
+                    for source in self.edgeuse_to_edgeuses.firsts(u) {
+                        if let Some(orig_e) = eu::edge(original, source)? {
+                            self.unkeep_original_edge(original, orig_e)?;
+                        }
+                    }
                 }
             }
         }
@@ -4521,6 +4685,10 @@ impl OffsetExecutive {
             if self.keeps_vertex(original, v0)? {
                 continue;
             }
+            // (solidcraft#38166) the mates of its edges ended them at its two new corners
+            if self.opened_corners.contains(&v0) {
+                continue;
+            }
             if let Some(split) = corner_split(original, b, v0, &sheet_of, tol)? {
                 corners.insert(v0, split);
             } else if let Some(split) =
@@ -5414,13 +5582,39 @@ mod tests {
             merge_identities: None,
         };
         let mut exec = OffsetExecutive::new(OffsetOperation::LocalOperation, -0.2, b.tolerance());
+        // Only one use on the copy needs to identify the stationary source.
+        // A skipped split keeps it whole. An interior split disqualifies every use.
+        let original = b.clone_for_trial().unwrap();
+        let uses = edge::edgeuses(&original, e, None, None).unwrap();
+        exec.kept_edges.insert(e);
+        exec.kept_edgeuses.extend(uses.iter().copied());
+        exec.relate_edgeuses(uses[1], uses[1]);
         exec.split_edges_at_step_corners_in(
             &mut kernel,
+            &original,
             &mut b,
-            &[near_end, inner],
+            &[near_end],
             &mut notifications,
         )
         .unwrap();
+        assert!(exec.kept_edges.contains(&e));
+        assert!(uses.iter().all(|&u| exec.keeps_edgeuse(u)));
+
+        exec.split_edges_at_step_corners_in(
+            &mut kernel,
+            &original,
+            &mut b,
+            &[inner],
+            &mut notifications,
+        )
+        .unwrap();
+        assert!(!exec.kept_edges.contains(&e));
+        assert!(uses.iter().all(|&u| !exec.keeps_edgeuse(u)));
+        let piece = edge::interval(&b, e).unwrap();
+        assert_ne!(piece, edge::interval(&original, e).unwrap());
+        exec.restore_kept_edges_in(&mut kernel, &original, &mut b, &mut notifications)
+            .unwrap();
+        assert_eq!(edge::interval(&b, e).unwrap(), piece);
         assert_eq!(bp1::edges(&b, None).unwrap().len(), edges.len() + 1);
         assert!(bp1::vertices(&b, None)
             .unwrap()

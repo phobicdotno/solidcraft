@@ -71,12 +71,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod band;
 mod crossing;
+mod deep_corner;
 mod net;
 mod opening;
 mod opening_sides;
 mod quadric;
 mod turns;
 
+pub(in crate::offset) use deep_corner::walls_past_deep_corners;
 pub(in crate::offset) use opening::{opening_crossing, smooth_openings, Held};
 
 const OP: &str = "offset::offset_executive::reach::extension_reach";
@@ -6580,8 +6582,8 @@ pub fn local_extension_reach(
         bounds,
         &Rounds::ALL,
         false,
-        &BTreeSet::new(),
         false,
+        &BTreeSet::new(),
     )
 }
 
@@ -6591,10 +6593,10 @@ pub fn local_extension_reach(
 /// directly once the band is gone (solidcraft#19904). `round`: the tori and other revolved arcs
 /// the operation carries on round their tubes ([`carries_round`]). `tori`: whether a face held as
 /// a net that is a torus, or another revolved arc, is read as that ([`exact_class_reading`]).
-/// `not_followed`: the edges where a wall may not be built to the meeting found on its net
-/// ([`walls_not_followed`]).
 /// `turned_over`: whether a face is turned by a right angle or more, so that how the faces crossed
 /// before tells nothing.
+/// `not_followed`: the edges where a wall may not be built to the meeting found on its net
+/// ([`walls_not_followed`]).
 ///
 /// # Errors
 ///
@@ -6611,8 +6613,8 @@ pub fn local_extension_reach_across(
     bounds: &mut EdgeBounds,
     round: &Rounds,
     tori: bool,
-    not_followed: &BTreeSet<crate::topology::EdgeId>,
     turned_over: bool,
+    not_followed: &BTreeSet<crate::topology::EdgeId>,
 ) -> Result<Option<LocalReach>> {
     let tangent_sine = det::sin(tangency_tol_radians.abs().min(crate::math::PI / 2.0));
     let tolerance = b.tolerance();
@@ -7268,6 +7270,7 @@ pub fn local_extension_reach_across(
                     let guess = std::cell::Cell::new(None);
                     let boundary_sides = std::cell::Cell::new(None);
                     let piece = |over: (Dv, Dv), mid: (Dv, Dv), dt: Ivl| {
+                        k.work_counters.add_reach_net_section();
                         quadric_net_piece(over, mid, dt, q, n, &guess, &boundary_sides)
                     };
                     // recorded under the quadric's bits and the net's ([`net::Net::bits`]),
