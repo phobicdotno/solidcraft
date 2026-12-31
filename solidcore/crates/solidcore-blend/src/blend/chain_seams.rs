@@ -900,6 +900,16 @@ pub fn seam_turns_out_of_band(
     }
     let mut walls: Vec<FaceId> = Vec::new();
     for near in seams_near(k, b, picked, size)? {
+        eprintln!(
+            "DIAG2 seam_turns_out_of_band: wall {:?} foot {:?} seam {:?} off {} size {size} at_band_edge {} is_seam {:?} foot concave {:?}",
+            near.wall,
+            near.foot,
+            near.seam,
+            near.off,
+            near.at_band_edge(size),
+            edge::is_seam(k, b, near.seam),
+            is_concave_edge(k, b, near.foot)
+        );
         if !walls.contains(&near.wall)
             && near.at_band_edge(size)
             && edge::is_seam(k, b, near.seam)?
@@ -1007,6 +1017,13 @@ fn seams_near(k: &Kernel, b: &Brep, picked: &[EdgeId], size: f64) -> Result<Vec<
                 }
                 let (start, end) = edge::start_end_vertices(b, foot)?;
                 for v in [start, end].into_iter().flatten() {
+                    eprintln!(
+                        "DIAG2 seams_near: wall {wall:?} on face {f:?}, foot {foot:?} (closed: {}) vertex {v:?} at {:?}, {} from the picked edges, {} edges there (band {near})",
+                        start == end,
+                        vertex::point(b, v)?,
+                        distance(k, b, picked, vertex::point(b, v)?)?,
+                        vertex::edges(b, v, None)?.len()
+                    );
                     for seam in vertex::edges(b, v, None)? {
                         if edge::faces(b, seam, None)?.as_slice() != [wall] {
                             continue;
