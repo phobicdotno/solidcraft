@@ -10245,10 +10245,18 @@ impl OffsetGeometryCreation {
             ) {
                 (false, true) => (first, second, first_after, second_after),
                 (true, false) => (second, first, second_after, first_after),
-                _ => return Ok(None),
+                _ => {
+                    eprintln!(
+                        "DIAG way: None, moved faces are {} and {} (need exactly one)",
+                        executive.moves_face_surface(first_face),
+                        executive.moves_face_surface(second_face)
+                    );
+                    return Ok(None);
+                }
             };
             let flat = |s: &Surface| matches!(s.kind(), SurfaceKind::Plane(_));
             if !flat(surface_of(brep, plane)?) || flat(surface_of(brep, surface)?) {
+                eprintln!("DIAG way: None, not a kept plane beside a moved curved face");
                 return Ok(None);
             }
             let at = edgeuse_normalized_evaluate(k, brep, kept, 0.5, false, false, true)?;
@@ -10256,22 +10264,31 @@ impl OffsetGeometryCreation {
             let new = surface_of(brep, surface)?;
             let on = new.drop_point::<NoObject>(k, at, domain, &options)?;
             if !on.success {
+                eprintln!("DIAG way: None, the edge's middle does not drop on the new surface");
                 return Ok(None);
             }
             let step = new.evaluate_point(k, on.result_uv)? - at;
             let size = step.length();
             let tolerance = brep.edge_tolerance(edge)?.max(brep.brep_tolerance(edge)?);
             if size.is_nan() || size <= tolerance {
+                eprintln!("DIAG way: None, step {size} within tolerance {tolerance}");
                 return Ok(None);
             }
             let into_moved = brep.edgeuse_middle_binormal(k, moved)?;
             let into_kept = brep.edgeuse_middle_binormal(k, kept)?;
             let (along, side) = (step.dot(into_moved) / size, step.dot(into_kept) / size);
+            eprintln!(
+                "DIAG way: at {at:?} step {step:?} size {size} along {along} side {side} sine {sine} into_kept {into_kept:?} -> {}",
+                if along.abs() <= sine && side.abs() > sine { "Some" } else { "None" }
+            );
             Ok((along.abs() <= sine && side.abs() > sine).then(|| (at, into_kept * side.signum())))
         };
         match read() {
             Err(e) if e.is_unported_or_cancelled() => Err(e),
-            Err(_) => Ok(None),
+            Err(_) => {
+                eprintln!("DIAG way: None, a step failed");
+                Ok(None)
+            }
             found => found,
         }
     }
@@ -10299,15 +10316,28 @@ impl OffsetGeometryCreation {
         let whole = curve.natural_interval();
         let on = curve.drop_point(k, &whole, at, None, tol, None, SolverOperation::Minimize)?;
         if !on.success {
+            eprintln!("DIAG other way: false, no nearest point");
             return Ok(false);
         }
         let point = curve.evaluate_point(k, on.parameter)?;
+        eprintln!(
+            "DIAG other way: curve [{}, {}] nearest {point:?} at parameter {}, {} from the edge's middle, {} along the way; old edge over [{}, {}]",
+            whole.min(),
+            whole.max(),
+            on.parameter,
+            distance(point, at),
+            (point - at).dot(way),
+            old_interval.min(),
+            old_interval.max()
+        );
         if (point - at).dot(way) >= -tol {
+            eprintln!("DIAG other way: false, on the way's side");
             return Ok(false);
         }
         if !curve.is_closed(k, &whole, tol)? {
             for end in [whole.min(), whole.max()] {
                 if distance(curve.evaluate_point(k, end)?, point) <= tol {
+                    eprintln!("DIAG other way: false, nearest point is an open curve's end");
                     return Ok(false);
                 }
             }
@@ -10338,9 +10368,15 @@ impl OffsetGeometryCreation {
             Ok(first)
         };
         let Some(met) = first(curve, &whole)? else {
+            eprintln!("DIAG other way: true, the curve does not meet the half-line ahead");
             return Ok(true);
         };
-        Ok(first(old, old_interval)?.is_some_and(|again| again <= met))
+        let again = first(old, old_interval)?;
+        eprintln!(
+            "DIAG other way: curve meets the half-line {met} ahead, old edge again at {again:?} -> {}",
+            again.is_some_and(|again| again <= met)
+        );
+        Ok(again.is_some_and(|again| again <= met))
     }
 
     /// `MateEdges(ctx, exec, pEdgeuse, pOtherEdgeuse, pOffsetEdgeuse,
@@ -10542,6 +10578,10 @@ impl OffsetGeometryCreation {
                 det::sin(self.tangency_tol_radians().abs().min(PI / 2.0)),
             )?
         };
+        eprintln!(
+            "DIAG mate: crossing_tangent {crossing_tangent} local {} way {way:?}",
+            executive.is_local_operation()
+        );
 
         // locals for surf/surf intersection
         let ssi_tol = brep.brep_tolerance(edge)? / 4.0;
@@ -10842,6 +10882,11 @@ impl OffsetGeometryCreation {
                 }
                 (my_trim, _) => my_trim,
             };
+            eprintln!(
+                "DIAG mate: curve {ii} of {}: trimmed {} before the side rule",
+                curves_3d.len(),
+                my_trim.is_some()
+            );
             let my_trim = match (my_trim, way) {
                 (Some(_), Some(way))
                     if Self::lies_the_other_way(
@@ -10859,6 +10904,7 @@ impl OffsetGeometryCreation {
                         ssi_tol,
                     )? =>
                 {
+                    eprintln!("DIAG mate: curve {ii} left out, on the wrong side");
                     other_side = true;
                     None
                 }
@@ -10952,6 +10998,9 @@ impl OffsetGeometryCreation {
                         };
 
                     let dist = distance(sample_pnt, orig_mid);
+                    eprintln!(
+                        "DIAG mate: curve {ii} candidate, sample {sample_pnt:?}, {dist} from the old middle {orig_mid:?} (least so far {min_dist})"
+                    );
 
                     // Not upstream: a curve the neighbours' offsets bound at more of its ends
                     // comes first. An end no neighbour bounds is the base vertex dropped onto
