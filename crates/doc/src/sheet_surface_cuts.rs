@@ -2211,6 +2211,21 @@ pub(crate) fn cut(
     let built = out.build().map_err(|e| e.to_string())?;
     kept_bends(&read.stretches, now, &built, &out.regions)?;
     let moved = bends_off(sk, &out, read.bend_gone);
+    eprintln!(
+        "DIAG5 cut: walls {} claimed {} shadowed {} gave_back {} bend_gone {} joined {} moved {moved:.6} cuts {} -> {} loose {} -> {} built {:?} now {:?}",
+        walls.len(),
+        walls.iter().filter(|f| read.claimed.contains(f)).count(),
+        read.shadowed,
+        read.gave_back,
+        read.bend_gone,
+        read.joined,
+        sk.sheet.cuts.len(),
+        out.sheet.cuts.len(),
+        sk.loose.len(),
+        out.loose.len(),
+        solidcraft_kernel::measure_mass(&built).map(|m| m.volume).ok(),
+        solidcraft_kernel::measure_mass(now).map(|m| m.volume).ok()
+    );
     // A change that gave material back, or that left the sheet as it was though it made walls, is
     // weighed always: it must never be dropped without a word (#37307).
     let unread =
@@ -3276,6 +3291,7 @@ fn onto_panels(
             // the two a rounding reads them in: the panels' own reading takes them, and whether
             // the cut took the bend is read below.
             if !sk.unfolded && ends_bends(&qb, &folded, &dev, &pieces, (group.as_slice(), &reach), sag, tol * 10.0) {
+                eprintln!("DIAG5 walls {group:?} reaching pieces {reach:?} end a bend: left to the panels' own reading");
                 taken.shadowed = true;
                 continue;
             }
@@ -3715,7 +3731,18 @@ fn onto_panels(
                 [] => Ok(Left::Kept(region.clone(), origins.clone(), Vec::new())),
                 own => left(&region, origins.clone(), own, &holders, &on_joint, tol),
             };
+            let (area_own, area_slotted) = (area(&own), area(&slotted));
             let (own, left) = joined_best(own, slotted, cut, |pieces| each_has_metal(pieces, p, &dev, tol))?;
+            eprintln!(
+                "DIAG5 panel {p} {}: through {area_own:.6} mm2, with slots {area_slotted:.6}, taken {:.6}, left {}",
+                panel.name,
+                area(&own),
+                match &left {
+                    Left::Kept(kept, _, parted) =>
+                        format!("kept {:.6} parted {:?}", kept.area(), parted.iter().map(Region2::area).collect::<Vec<_>>()),
+                    Left::Apart => "apart".to_string(),
+                }
+            );
             match left {
                 Left::Kept(kept, origins, parted) => {
                     out.set_panel_region(p, kept, origins).map_err(|e| e.to_string())?;
@@ -3815,11 +3842,17 @@ fn onto_panels(
             }
             let anchor = holder(pieces, region).ok_or("leaves no panel of the sheet any material: not supported yet")?;
             let back = dev.placements.get(anchor).copied().flatten().ok_or("a panel of the sheet has no place in the flat")?.inverse();
+            eprintln!("DIAG5 piece {k} {piece:?} gone with no wall on it: a cut of {:.6} mm2", region.area());
             out.sheet.cuts.push(Cut { panel: anchor, region: back.region(region) });
             taken.bend_gone = true;
         }
     }
     out.sheet.cuts = cuts_with_slots(&out.sheet.cuts, known, &slots, &from_panels, &dev, tol)?;
+    eprintln!(
+        "DIAG5 slots (panel, region, outline, past mm2) {:?}; sheet cuts mm2 {:?}",
+        slots.slots.iter().map(|s| (s.panel, s.region.area(), area(&s.outline), area(&s.past))).collect::<Vec<_>>(),
+        out.sheet.cuts.iter().map(|c| (c.panel, c.region.area())).collect::<Vec<_>>()
+    );
     if strict {
         keep_overhangs(sk, &mut out, tol).map_err(|e| e.to_string())?;
     }
@@ -4029,6 +4062,7 @@ pub(crate) fn keep_overhangs(
         left.overhangs.into_iter().filter(|end| !before.overhangs.contains(end)).map(|end| (end, true)).collect();
     // An end with no slot before the cut stays as it was: trimmed, or its slivers kept already.
     marks.extend(left.narrow.into_iter().filter_map(|end| Some((end, lost_slot(sk, &before, out, end, tol)?))));
+    eprintln!("DIAG5 keep_overhangs (joint, side, end), keep: {marks:?}");
     for ((joint, side, end), keep) in marks {
         let Some(JointKind::Bend(bend)) = out.sheet.joints.get_mut(joint).map(|j| &mut j.kind) else { continue };
         if let Some(keeps) = bend.keeps_overhang.get_mut(side).and_then(|ends| ends.get_mut(end)) {
