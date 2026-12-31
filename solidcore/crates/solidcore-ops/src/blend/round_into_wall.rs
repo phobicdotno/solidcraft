@@ -532,7 +532,11 @@ fn seams_out_of_the_band(
     options: BlendOptions,
 ) -> Result<Option<SeamsAway>> {
     let (note, failed) = (crate::session::note(), crate::session::failed_so_far());
-    match turned_away(body, order, edges, size, options) {
+    let away = turned_away(body, order, edges, size, options);
+    if let Err(e) = &away {
+        eprintln!("DIAG2 seams_out_of_the_band: turned_away Err({e:?})");
+    }
+    match away {
         Ok(Some(away)) => Ok(Some(away)),
         Err(e) if stops(&e) => Err(e),
         Ok(None) | Err(_) => {
@@ -566,6 +570,7 @@ fn turned_away(
             None => Ok(false),
         }
     })?;
+    eprintln!("DIAG2 turned_away: seam_may_end_in_band = {any} (size {size})");
     if !any {
         return Ok(None);
     }
@@ -583,6 +588,7 @@ fn turned_away(
             return Ok(Ok::<_, Error>(None));
         };
         let turns = seam_turns_out_of_band(k, b, &picked, size)?;
+        eprintln!("DIAG2 turned_away: {} turns planned", turns.len());
         if turns.is_empty() {
             return Ok(Ok(None));
         }
@@ -592,6 +598,7 @@ fn turned_away(
         // a wall narrower than the band has no place for its seam out of it: the part is taken
         // as it is
         if seam_ends_in_band(k, b, &picked, size, &walls)? {
+            eprintln!("DIAG2 turned_away: a turned seam still ends in the band, no turn");
             return Ok(Ok(None));
         }
         let now: Option<Vec<usize>> = picked
@@ -670,6 +677,54 @@ pub(super) fn blend_into_walls(
     last: LastWalls,
     pieces: Pieces<'_>,
 ) -> Result<Option<IntoWalls>> {
+    let last_is = match last {
+        LastWalls::No => "No",
+        LastWalls::SquareRuns { only: true } => "SquareRuns(only)",
+        LastWalls::SquareRuns { only: false } => "SquareRuns",
+        LastWalls::Round => "Round",
+    };
+    let pieces_are = match pieces {
+        Pieces::WhereSharp(_) => "WhereSharp",
+        Pieces::All => "All",
+        Pieces::Either => "Either",
+    };
+    let tag = format!("last={last_is} pieces={pieces_are} no_room={no_room}");
+    eprintln!(
+        "DIAG2 blend_into_walls ENTER {tag} edges={edges:?} each={each:?} order={}",
+        order.is_some()
+    );
+    let r = blend_into_walls_inner(
+        body, order, kind, edges, each, options, no_room, split, last, pieces,
+    );
+    eprintln!("DIAG2 blend_into_walls EXIT {tag} -> {}", diag2_result(&r));
+    r
+}
+
+/// DIAG2: a result in words.
+fn diag2_result(r: &Result<Option<IntoWalls>>) -> String {
+    match r {
+        Ok(None) => "Ok(None)".to_string(),
+        Ok(Some(IntoWalls::Made(m))) => format!("Ok(Made, {} faces)", m.len()),
+        Ok(Some(IntoWalls::TooLarge { at, why })) => {
+            format!("Ok(TooLarge at {at:?}, why given: {})", why.is_some())
+        }
+        Ok(Some(IntoWalls::Failed(e))) => format!("Ok(Failed({e:?}))"),
+        Err(e) => format!("Err({e:?})"),
+    }
+}
+
+fn blend_into_walls_inner(
+    body: &Body,
+    order: Option<&crate::Order>,
+    kind: Blend,
+    edges: &[usize],
+    each: &[f64],
+    options: BlendOptions,
+    no_room: bool,
+    split: SplitEnds,
+    last: LastWalls,
+    pieces: Pieces<'_>,
+) -> Result<Option<IntoWalls>> {
     let Some(&size) = each.first() else {
         return Ok(None);
     };
@@ -677,16 +732,22 @@ pub(super) fn blend_into_walls(
         return Ok(None);
     }
     let Some(away) = seams_out_of_the_band(body, order, edges, size, options)? else {
+        eprintln!("DIAG2 blend_into_walls: NO turn, the part as it is (main's path)");
         return on_the_part(
             body, order, kind, edges, size, options, no_room, split, last, pieces,
         );
     };
+    eprintln!(
+        "DIAG2 blend_into_walls: TURNED copy made, {} seams turned, edges on it {:?}; turned try begins",
+        away.turned.len(),
+        away.edges
+    );
     // the result is judged once, with the seams back ([`with_seams_back`])
     let unjudged = BlendOptions {
         judge: None,
         ..options
     };
-    let made = match on_the_part(
+    let turned_try = on_the_part(
         &away.body,
         None,
         kind,
@@ -697,12 +758,25 @@ pub(super) fn blend_into_walls(
         split,
         last,
         pieces,
-    )? {
+    );
+    eprintln!(
+        "DIAG2 blend_into_walls: turned try -> {}",
+        diag2_result(&turned_try)
+    );
+    let made = match turned_try? {
         Some(IntoWalls::Made(made)) => made,
         nothing => return Ok(nothing),
     };
     let (note, failed) = (crate::session::note(), crate::session::failed_so_far());
-    match with_seams_back(&away, &made, options) {
+    let back = with_seams_back(&away, &made, options);
+    eprintln!(
+        "DIAG2 blend_into_walls: seams back -> {}",
+        match &back {
+            Ok(m) => format!("Ok({} faces)", m.len()),
+            Err(e) => format!("Err({e:?})"),
+        }
+    );
+    match back {
         Ok(made) => {
             if body.take_from_unchanged(&away.body, away.seen) {
                 Ok(Some(IntoWalls::Made(made)))
@@ -735,6 +809,11 @@ fn on_the_part(
     last: LastWalls,
     pieces: Pieces<'_>,
 ) -> Result<Option<IntoWalls>> {
+    eprintln!(
+        "DIAG2 on_the_part ENTER edges={edges:?} size={size} order={} edits_now={}",
+        order.is_some(),
+        body.edits_now()
+    );
     let square_runs = matches!(last, LastWalls::SquareRuns { .. });
     let square_only = last == LastWalls::SquareRuns { only: true };
     let round_walls = last == LastWalls::Round;
@@ -840,13 +919,36 @@ fn on_the_part(
         ))))
     })??;
     let Some((columns, spheres, picked, mids, order, ends, expect)) = planned else {
+        eprintln!("DIAG2 on_the_part: nothing planned -> Ok(None)");
         return Ok(None);
     };
+    eprintln!(
+        "DIAG2 on_the_part: planned {} columns ({} with a foot left open, {} open, {} round), {} spheres, {} picked, mids {:?}, turns: {}",
+        columns.len(),
+        columns.iter().filter(|c| c.open_ends.is_some()).count(),
+        columns.iter().filter(|c| c.open()).count(),
+        columns.iter().filter(|c| c.round()).count(),
+        spheres.len(),
+        picked.len(),
+        mids,
+        match &order {
+            Some(o) => format!(
+                "before {:?} first {:?} second {:?}",
+                o.before, o.first, o.second
+            ),
+            None => "none".to_string(),
+        }
+    );
     let ends = ends.as_deref();
     let take = |out: &Body, made: Vec<usize>| {
         if body.take_from_unchanged(out, seen) {
+            eprintln!("DIAG2 on_the_part: result taken (seen {seen})");
             Ok(Some(IntoWalls::Made(made)))
         } else {
+            eprintln!(
+                "DIAG2 on_the_part: result NOT taken, seen {seen}, edits now {} -> ChangedMeanwhile",
+                body.edits_now()
+            );
             Err(Error::ChangedMeanwhile)
         }
     };
@@ -928,6 +1030,16 @@ fn on_the_part(
         let second = through(&order.second);
         if let Some(&at) = first.iter().flat_map(|set| &set.mids).next() {
             let built = build(&snapshot, &columns, &[], &first, &second, steps);
+            eprintln!(
+                "DIAG2 on_the_part: build with the columns -> {} (stepped {stepped})",
+                match &built {
+                    Ok(None) => "Ok(None)".to_string(),
+                    Ok(Some(Built::Made(_, m))) => format!("Ok(Made, {} faces)", m.len()),
+                    Ok(Some(Built::TooLarge { at, why })) =>
+                        format!("Ok(TooLarge at {at:?}, why given: {})", why.is_some()),
+                    Err(e) => format!("Err({e:?})"),
+                }
+            );
             // another opening within the columns' outlines (the next window, a thin wall
             // away), or another feature within one carried on past a leaning wall: once more
             // with the outlines close beside the walls, where the first gave nothing
