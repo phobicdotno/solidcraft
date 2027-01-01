@@ -17627,7 +17627,7 @@ mod tests {
                     let BisectOutcome::Proved(whole) = whole else {
                         panic!("{whole:?}");
                     };
-                    let pasts = [whole, next_down(whole), enough, 0.6, 2.0];
+                    let pasts = [whole, whole.next_down(), enough, 0.6, 2.0];
                     for past in pasts.into_iter().chain(found) {
                         for look_first in [false, true] {
                             let (got, pieces) =
