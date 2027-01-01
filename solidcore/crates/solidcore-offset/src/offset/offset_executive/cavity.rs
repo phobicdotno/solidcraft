@@ -657,7 +657,7 @@ pub(super) fn reaches_into_a_wall(
                 hollow_there.push((side, void, material));
             }
             eprintln!(
-                "DIAG13 into_a_wall: hollow face {f:?}: its two sides (region, is_void, hollow) {hollow_there:?}, infinite region {:?}, regions {:?}: bounds_no_hollow {} (skipped if true)",
+                "DIAG13 into_a_wall: hollow face {f:?}: its two sides (region, is_void, hollow) {hollow_there:?}, infinite region {:?}, regions {:?}: bounds_no_hollow {} (DIAG only: no longer a rule)",
                 cavity.infinite_region(),
                 bp1::regions(cavity, None)?,
                 bounds_no_hollow(cavity, f)?
@@ -678,9 +678,6 @@ pub(super) fn reaches_into_a_wall(
                     );
                 }
             }
-        }
-        if bounds_no_hollow(cavity, f)? {
-            continue;
         }
         let Some(p) = ignored(face::calculate_an_internal_point(kernel, &mut hollow, f))? else {
             continue;

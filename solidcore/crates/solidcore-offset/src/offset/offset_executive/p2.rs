@@ -3567,10 +3567,14 @@ impl OffsetExecutive {
                 let behind = super::cavity::hollow_lost_behind_a_piece(
                     kernel, original, open, wall, fit, &result, &left_out,
                 )?;
-                let into = !behind
+                // (DIAG: asked also where the fix does not ask it, to show its answer)
+                let would = !behind
                     && super::cavity::reaches_into_a_wall(kernel, original, open, wall, &result)?;
+                let into = !self.walls_put_back && would;
                 eprintln!(
-                    "DIAG10 shell checks: wall {wall} open {open:?}: hollow_lost_behind_a_piece {behind}, reaches_into_a_wall {into} (not asked after the first fires)"
+                    "DIAG14 shell checks: wall {wall} open {open:?}: cavity made for lost_bores to repair {}: hollow_lost_behind_a_piece {behind}, reaches_into_a_wall {would} (not asked after the first fires), refused {}",
+                    self.walls_put_back,
+                    behind || into
                 );
                 if behind || into {
                     let what = crate::error::offset::Unsoundness::NotManifoldSolid;

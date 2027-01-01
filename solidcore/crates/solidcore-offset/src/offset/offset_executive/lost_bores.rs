@@ -30,6 +30,11 @@
 //!
 //! The step's own upright side lies within the offset hole, so it leaves no face.
 //!
+//! The cavity made first is the one with the wall lost, so the offset does not refuse it for
+//! running into a wall (`cavity::reaches_into_a_wall`), as it does any other shell's: it would
+//! end this repair before it began. What is handed on has the wall everywhere ([`wall_kept`]),
+//! or nothing is, and the ordinary offset answers, refused there where it runs into the wall.
+//!
 //! **Where it declines** (`None`: the ordinary offset stands, as it was). No hole is found;
 //! the cavity is refused, or has the wall; a cut is refused, does not leave a solid, leaves the
 //! offset hole still without a face, or leaves a face at an end of the cut, inside the body; or
@@ -399,8 +404,17 @@ pub(super) fn cavity(
 ) -> Result<Option<Brep>> {
     match put_back(k, source, open, options, recharted_shell_triangles, gaps) {
         // what one step cannot answer, the ordinary offset is asked
-        Err(e) if !e.is_cancelled() => Ok(None),
-        made => made,
+        Err(e) if !e.is_cancelled() => {
+            eprintln!("DIAG14 lost_bores: a step was refused, the ordinary offset is asked: {e:?}");
+            Ok(None)
+        }
+        made => {
+            eprintln!(
+                "DIAG14 lost_bores: answer {:?} (true: repaired cavity handed on; false: declined, the ordinary offset is asked)",
+                made.as_ref().map(Option::is_some).ok()
+            );
+            made
+        }
     }
 }
 
@@ -420,13 +434,20 @@ fn put_back(
     let mut apart = source.clone_standing_for_self_keeping_definitions()?;
     let mut made = as_it_came(k, |k| {
         let triangles = recharted_shell_triangles;
-        isolated::private_cavity(k, &mut apart, options, open, triangles, gaps)
+        isolated::private_cavity_to_repair(k, &mut apart, options, open, triangles, gaps)
     })?;
     made.refresh_cached_topology();
     if !is_manifold_solid(&made)? {
+        eprintln!("DIAG14 lost_bores: wall {wall}: the first cavity is no solid");
         return Ok(None);
     }
-    if wall_kept(k, source, &made, open, wall)? {
+    let kept = wall_kept(k, source, &made, open, wall)?;
+    eprintln!(
+        "DIAG14 lost_bores: wall {wall}: {} holes part the opening's plane; first cavity built with {} faces, wall_kept {kept}",
+        bores.len(),
+        bp1::faces(&made, None)?.len()
+    );
+    if kept {
         return Ok(None);
     }
     let size = brep_bounding_box(k, source, false)?;
@@ -434,6 +455,7 @@ fn put_back(
     for bore in &bores {
         k.check_cancelled(OP)?;
         let Some(stepped) = cut_step(k, made, bore, p, wall, size)? else {
+            eprintln!("DIAG14 lost_bores: the step's cut leaves no solid");
             return Ok(None);
         };
         made = stepped;
@@ -441,9 +463,17 @@ fn put_back(
     for bore in &bores {
         k.check_cancelled(OP)?;
         let Some(cut) = cut_bore(k, source, made, bore, p.normal, wall)? else {
+            eprintln!(
+                "DIAG14 lost_bores: the offset hole's cut leaves no solid, no side or an end face"
+            );
             return Ok(None);
         };
         made = cut;
     }
-    Ok(wall_kept(k, source, &made, open, wall)?.then_some(made))
+    let kept = wall_kept(k, source, &made, open, wall)?;
+    eprintln!(
+        "DIAG14 lost_bores: wall {wall}: after the cuts {} faces, wall_kept {kept}",
+        bp1::faces(&made, None)?.len()
+    );
+    Ok(kept.then_some(made))
 }
