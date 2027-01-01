@@ -1177,13 +1177,69 @@ pub fn seams_back(k: &mut Kernel, b: &mut Brep, turned: &[TurnedSeam]) -> Result
                 on.push((f, uv_exchanged(now) != uv_exchanged(&t.turned)));
             }
         }
+        eprintln!(
+            "DIAG3 seams_back: {} faces on the turned cylinder: {on:?} (face, surface reversed)",
+            on.len()
+        );
         for (f, reversed) in on {
             let mut was = t.was.clone();
             if reversed {
                 was.swap_uv(k)?;
             }
-            turn_seam(k, b, f, was)?;
+            diag3_face(k, b, f, "BEFORE the seam goes back")?;
+            let put = turn_seam(k, b, f, was);
+            eprintln!(
+                "DIAG3 seams_back: turn_seam on {f:?} -> {}",
+                match &put {
+                    Ok(()) => "Ok".to_string(),
+                    Err(e) => format!("Err({e:?})"),
+                }
+            );
+            put?;
+            diag3_face(k, b, f, "AFTER the seam went back")?;
         }
+    }
+    Ok(())
+}
+
+/// DIAG3: the body's counts and every edge of face `f`, one line each.
+fn diag3_face(k: &Kernel, b: &mut Brep, f: FaceId, when: &str) -> Result<()> {
+    if !b.face_list().contains(&f) {
+        eprintln!("DIAG3 face {f:?} {when}: NOT in the body any more");
+        return Ok(());
+    }
+    let edges = face4::edges(b, f, None, false, None)?;
+    eprintln!(
+        "DIAG3 face {f:?} {when}: {} edges; body has {} faces, {} edges, {} vertices",
+        edges.len(),
+        b.face_list().len(),
+        b.edge_list().len(),
+        b.vertex_list().len()
+    );
+    for e in edges {
+        let faces = edge::faces(b, e, None)?;
+        let seam = edge::is_seam(k, b, e);
+        let (start, end) = edge::start_end_vertices(b, e)?;
+        let mut ends = Vec::new();
+        for v in [start, end].into_iter().flatten() {
+            ends.push(format!(
+                "{v:?} at {:?} ({} edges there)",
+                vertex::point(b, v)?,
+                vertex::edges(b, v, None)?.len()
+            ));
+        }
+        let middle = match edge::curve(b, e)? {
+            Some(curve) => {
+                let on = b.edge(e)?.interval;
+                format!("{:?}", curve.evaluate_point(k, on.evaluate(0.5)))
+            }
+            None => "no curve".to_string(),
+        };
+        eprintln!(
+            "DIAG3   edge {e:?} faces {faces:?} is_seam {seam:?} closed {} ends [{}] middle {middle}",
+            start == end,
+            ends.join(", ")
+        );
     }
     Ok(())
 }

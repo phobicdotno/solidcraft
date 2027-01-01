@@ -624,7 +624,17 @@ fn turned_away(
 fn with_seams_back(away: &SeamsAway, made: &[usize], options: BlendOptions) -> Result<Vec<usize>> {
     with_body("blend_into_walls", &away.body, |k, b| {
         let faces = b.face_list().to_vec();
-        seams_back(k, b, &away.turned)?;
+        diag3_level2(k, b, "BEFORE seams_back (the turned, blended body)")?;
+        let back = seams_back(k, b, &away.turned);
+        eprintln!(
+            "DIAG3 with_seams_back: seams_back -> {}",
+            match &back {
+                Ok(()) => "Ok".to_string(),
+                Err(e) => format!("Err({e:?})"),
+            }
+        );
+        back?;
+        diag3_level2(k, b, "AFTER seams_back, before done")?;
         if let Err(e) = done(k, b, away.expect, options.contract)? {
             return Ok(Err(e));
         }
@@ -637,6 +647,35 @@ fn with_seams_back(away: &SeamsAway, made: &[usize], options: BlendOptions) -> R
             .collect();
         Ok(made.ok_or(Error::Exception))
     })?
+}
+
+/// DIAG3: the level-2 check of `b`, its verdict and one line per finding.
+fn diag3_level2(
+    k: &mut solidcore::Kernel,
+    b: &mut solidcore::Brep,
+    when: &str,
+) -> solidcore::Result<()> {
+    match crate::body::level2(k, b) {
+        Ok(Some(c)) => {
+            let lines = c.lines();
+            eprintln!(
+                "DIAG3 level2 {when}: valid {} pointers passed {} assert_valid ran {} findings {}; body has {} faces, {} edges, {} vertices",
+                c.is_valid(),
+                c.pointers.is_passed(),
+                c.assert_valid.is_some(),
+                lines.len(),
+                b.face_list().len(),
+                b.edge_list().len(),
+                b.vertex_list().len()
+            );
+            for line in lines {
+                eprintln!("DIAG3   finding {when}: {line}");
+            }
+        }
+        Ok(None) => eprintln!("DIAG3 level2 {when}: cannot be run on this body"),
+        Err(e) => eprintln!("DIAG3 level2 {when}: Err({e:?})"),
+    }
+    Ok(())
 }
 
 /// The convex blend `kind` of `each` (one size) on the edges at `edges` of `body` (through
