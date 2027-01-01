@@ -542,6 +542,29 @@ pub(super) fn hollow_lost_behind_a_piece(
                     "DIAG10 behind_a_piece: FIRES at {p:?}: wall face {g:?} nearest {near:?}"
                 );
             }
+            let aside = Vec3::new(0.61, 0.47, 0.64) * (0.5 * margin);
+            let mut answers = Vec::new();
+            for q in [p, p + aside, p - aside] {
+                let hollow = material_at(kernel, &mut in_cavity, cavity_zone, q)?;
+                let material = material_at(kernel, &mut in_body, body_zone, q)?;
+                answers.push((q, hollow, material));
+            }
+            eprintln!(
+                "DIAG16 behind_a_piece: FIRES at {p:?}, wall {wall} part {part} step {step} margin {margin}, zones hollow {cavity_zone} body {body_zone}: (point, in hollow, in body) at it and beside {answers:?}"
+            );
+            for &o in open {
+                let near = nearest(kernel, &mut read, o, p)?;
+                eprintln!(
+                    "DIAG16 behind_a_piece: FIRES at {p:?}: open face {o:?} nearest {near:?}"
+                );
+            }
+            let mut hollow16 = cavity.clone_standing_for_self()?;
+            for f in bp1::faces(cavity, None)? {
+                let near = nearest(kernel, &mut hollow16, f, p)?;
+                eprintln!(
+                    "DIAG16 behind_a_piece: FIRES at {p:?}: hollow face {f:?} nearest {near:?}"
+                );
+            }
         }
         if !kept.is_empty() {
             return Ok(true);
@@ -775,6 +798,26 @@ pub(super) fn reaches_into_a_wall(
                 if at_rim { "" } else { ": FIRES" }
             );
             if !at_rim {
+                let own = nearest(kernel, &mut hollow, f, p)?;
+                eprintln!(
+                    "DIAG16 into_a_wall: FIRES, wall {wall}: hollow face {f:?} point {p:?}: nearest point of its own trimmed face {own:?}; wall face {g:?} distance {distance} limit {near} foot {foot:?}"
+                );
+                for &o in open {
+                    let at = nearest(kernel, &mut read, o, p)?;
+                    eprintln!(
+                        "DIAG16 into_a_wall: FIRES: open face {o:?} nearest to the point {at:?}"
+                    );
+                }
+                for other in bp1::faces(cavity, None)? {
+                    let at = nearest(kernel, &mut hollow, other, p)?;
+                    eprintln!("DIAG16 into_a_wall: FIRES: hollow face {other:?} nearest to the point {at:?}");
+                }
+                for &w in &walls {
+                    let at = nearest(kernel, &mut read, w, p)?;
+                    eprintln!(
+                        "DIAG16 into_a_wall: FIRES: wall face {w:?} nearest to the point {at:?}"
+                    );
+                }
                 return Ok(true);
             }
         }
