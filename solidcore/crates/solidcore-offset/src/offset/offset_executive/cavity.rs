@@ -634,6 +634,17 @@ pub(super) fn reaches_into_a_wall(
     let mut hollow = cavity.clone_standing_for_self()?;
     for f in bp1::faces(cavity, None)? {
         kernel.check_cancelled(OP_SOLID)?;
+        {
+            let mut uses = Vec::new();
+            for e in face_edges(cavity, f)? {
+                let n = edge::edgeuses(cavity, e, None, None)?.len();
+                uses.push((e, n, eu::edge_is_lamina(cavity, e)?));
+            }
+            eprintln!(
+                "DIAG12 into_a_wall: hollow face {f:?}: free sheet {} (skipped if true); its edges (edge, edge uses, used by this face alone) {uses:?}",
+                free_sheet(cavity, f)?
+            );
+        }
         if free_sheet(cavity, f)? {
             continue;
         }
