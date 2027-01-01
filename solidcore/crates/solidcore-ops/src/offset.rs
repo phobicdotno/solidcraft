@@ -353,6 +353,7 @@ pub fn diagnostic(e: &SolidError) -> Diagnostic {
 /// could not be built" over a vertex moved past an edge's end, #27107: it read as a bare
 /// status); `None` for any other error.
 fn typed(e: &SolidError, index: &dyn Fn(EntityRef) -> Option<RecordEntity>) -> Option<Error> {
+    eprintln!("DIAG9 ops typed: {e:?}");
     if let Some(Reason::Offset(o)) = e.failure().map(|f| &f.reason) {
         return Some(offset_refused(*o, e.entity(), index));
     }

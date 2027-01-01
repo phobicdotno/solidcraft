@@ -685,6 +685,7 @@ fn meets_elsewhere<O: ClassObject>(
     edgeuse: O,
     operation: &'static str,
 ) -> Result<SolidError> {
+    eprintln!("DIAG9 meets_elsewhere refusal in {operation}");
     let face = brep
         .edgeuse_face(edgeuse)?
         .and_then(|face| brep.topology_entity(face));
@@ -8925,6 +8926,7 @@ impl OffsetGeometryCreation {
             // Not upstream (#39008): a curve whose only cuts are other corners does not reach
             // this one. The vertex's drop onto it is no end either.
             if solutions.is_empty() && other_corner {
+                eprintln!("DIAG9 trim_extended_edge: end {i}: only other corners cut the curve");
                 let refusal = meets_elsewhere(brep, base_edgeuse, OP_TRIM)?;
                 if i == 1 {
                     return Err(refusal);
@@ -12336,6 +12338,7 @@ impl OffsetGeometryCreation {
             let (Some(first_face), Some(second_face)) =
                 (brep.edgeuse_face(first)?, brep.edgeuse_face(second)?)
             else {
+                eprintln!("DIAG9 way: None at return #14");
                 return Ok(None);
             };
             let [first_after, second_after] = after;
@@ -12360,32 +12363,47 @@ impl OffsetGeometryCreation {
                     Err(_) => Ok(false),
                 }
             };
+            eprintln!(
+                "DIAG9 way: kept extended surface kind Plane={} flat={:?}; moved extended kind Plane={}",
+                matches!(surface_of(brep, plane)?.kind(), SurfaceKind::Plane(_)),
+                flat(surface_of(brep, plane)?),
+                matches!(surface_of(brep, surface)?.kind(), SurfaceKind::Plane(_))
+            );
             if !flat(surface_of(brep, plane)?)?
                 || matches!(surface_of(brep, surface)?.kind(), SurfaceKind::Plane(_))
             {
+                eprintln!("DIAG9 way: None at return #41");
                 return Ok(None);
             }
             let at = edgeuse_normalized_evaluate(k, brep, kept, 0.5, false, false, true)?;
             let options = DropPointOptions::default();
             let new = surface_of(brep, surface)?;
             let on = new.drop_point::<NoObject>(k, at, domain, &options)?;
+            eprintln!("DIAG9 way: at={at:?} drop success={}", on.success);
             if !on.success {
+                eprintln!("DIAG9 way: None at return #48");
                 return Ok(None);
             }
             let step = new.evaluate_point(k, on.result_uv)? - at;
             let size = step.length();
             let tolerance = brep.edge_tolerance(edge)?.max(brep.brep_tolerance(edge)?);
+            eprintln!("DIAG9 way: step={step:?} size={size} tolerance={tolerance}");
             if size.is_nan() || size <= tolerance {
+                eprintln!("DIAG9 way: None at return #54");
                 return Ok(None);
             }
             let into_moved = brep.edgeuse_middle_binormal(k, moved)?;
             let into_kept = brep.edgeuse_middle_binormal(k, kept)?;
             let (along, side) = (step.dot(into_moved) / size, step.dot(into_kept) / size);
+            eprintln!("DIAG9 way: along={along} side={side} sine={sine} into_kept={into_kept:?} into_moved={into_moved:?}");
             Ok((along.abs() <= sine && side.abs() > sine).then(|| (at, into_kept * side.signum())))
         };
         match read() {
             Err(e) if e.is_unported_or_cancelled() => Err(e),
-            Err(_) => Ok(None),
+            Err(e) => {
+                eprintln!("DIAG9 way: None, a step failed: {e:?}");
+                Ok(None)
+            }
             found => found,
         }
     }
@@ -12413,15 +12431,23 @@ impl OffsetGeometryCreation {
         let whole = curve.natural_interval();
         let on = curve.drop_point(k, &whole, at, None, tol, None, SolverOperation::Minimize)?;
         if !on.success {
+            eprintln!("DIAG9 lies: drop failed -> kept");
             return Ok(false);
         }
         let point = curve.evaluate_point(k, on.parameter)?;
+        eprintln!(
+            "DIAG9 lies: nearest point={point:?} at={at:?} way={way:?} dot={} tol={tol} dist={}",
+            (point - at).dot(way),
+            distance(point, at)
+        );
         if (point - at).dot(way) >= -tol {
+            eprintln!("DIAG9 lies: on the right side -> kept");
             return Ok(false);
         }
         if !curve.is_closed(k, &whole, tol)? {
             for end in [whole.min(), whole.max()] {
                 if distance(curve.evaluate_point(k, end)?, point) <= tol {
+                    eprintln!("DIAG9 lies: nearest point is an open curve's end -> kept");
                     return Ok(false);
                 }
             }
@@ -12452,9 +12478,15 @@ impl OffsetGeometryCreation {
             Ok(first)
         };
         let Some(met) = first(curve, &whole)? else {
+            eprintln!("DIAG9 lies: wrong side, never meets the half-line -> LEFT OUT");
             return Ok(true);
         };
-        Ok(first(old, old_interval)?.is_some_and(|again| again <= met))
+        let again = first(old, old_interval)?;
+        eprintln!(
+            "DIAG9 lies: wrong side, meets the half-line at {met}, old edge again at {again:?} -> {}",
+            if again.is_some_and(|again| again <= met) { "LEFT OUT" } else { "kept (runs round)" }
+        );
+        Ok(again.is_some_and(|again| again <= met))
     }
 
     /// `MateEdges(ctx, exec, pEdgeuse, pOtherEdgeuse, pOffsetEdgeuse,
@@ -12667,6 +12699,7 @@ impl OffsetGeometryCreation {
             )?
         };
 
+        eprintln!("DIAG9 mate: edge middle {:?}, crossing_tangent={crossing_tangent}, way={way:?}, curved_side={}", edgeuse_normalized_evaluate(k, brep, edgeuse, 0.5, false, false, true).ok(), curved_side.is_some());
         // locals for surf/surf intersection
         let ssi_tol = brep.brep_tolerance(edge)? / 4.0;
         let mut march_tol = ssi_tol;
@@ -12884,6 +12917,7 @@ impl OffsetGeometryCreation {
         executive.forget_closed_in_inset(edgeuse);
 
         // for every intersection solution
+        eprintln!("DIAG9 mate: {} intersection curves", curves_3d.len());
         for ii in 0..curves_3d.len() {
             let c3 = *curves_3d.get(ii).ok_or(dangling("curve index"))?;
 
@@ -12897,6 +12931,7 @@ impl OffsetGeometryCreation {
                 let from_edge = brep
                     .edge_closest_point(k, edge, at)?
                     .map_or(0.0, |nearest| nearest.distance);
+                eprintln!("DIAG9 mate curve {ii}: no length, at {at:?}, {from_edge} from the old edge -> skipped");
                 no_length_dist = min2(no_length_dist, from_edge);
                 continue;
             }
@@ -12921,6 +12956,7 @@ impl OffsetGeometryCreation {
                 .flatten()
                 .ok_or_else(missing_uv)?;
             if !is_b_spline_kind(curve_of(brep, uv1)?) || !is_b_spline_kind(curve_of(brep, uv2)?) {
+                eprintln!("DIAG9 mate: refusal exit #73 (line of the region), other_side={other_side} other_way={other_way} other_branch={other_branch}");
                 return Err(defect(OP_MATE, SSI_UV_CURVE_KIND, SM_ERR_NULL_POINTER));
             }
 
@@ -12941,11 +12977,24 @@ impl OffsetGeometryCreation {
                 mark,
             ) {
                 Err(e) if is_tangent_end_off_curve(&e) || is_faces_apart(&e) => {
+                    eprintln!("DIAG9 mate curve {ii}: trim refused: {e:?}");
                     off_curve = Some(e);
                     None
                 }
                 r => r?,
             };
+            eprintln!(
+                "DIAG9 mate curve {ii} after trim at ends: kept={}",
+                my_trim.is_some()
+            );
+            if let Some(t) = &my_trim {
+                eprintln!(
+                    "DIAG9 mate curve {ii}: trimmed [{}, {}] of natural [{}, {}], dropped={} inverted={} unreached={} across_seam={} periodic_ends={}",
+                    t.interval.min(), t.interval.max(),
+                    curve_of(brep, c3)?.natural_interval().min(), curve_of(brep, c3)?.natural_interval().max(),
+                    t.dropped, t.inverted, t.unreached, t.across_seam, t.periodic_ends.len()
+                );
+            }
             // (not upstream) a closed section that runs across a surface's seam is found cut
             // there: its longest piece is open and can hold both trim points with the arc
             // the edge does not run on between them, while the edge's own arc crosses the
@@ -12960,6 +13009,10 @@ impl OffsetGeometryCreation {
                 t => t,
             };
 
+            eprintln!(
+                "DIAG9 mate curve {ii} after other-arc rule: kept={}",
+                my_trim.is_some()
+            );
             // (not upstream) a cut on the curved surface's continuation is no candidate
             // (#29694) an arc across the seam of the closed curve: the three curves started
             // again in the middle of the other arc, where its interval is theirs; the arc is
@@ -12981,6 +13034,16 @@ impl OffsetGeometryCreation {
                 }
                 t => (t, (c3, uv1, uv2)),
             };
+            eprintln!(
+                "DIAG9 mate curve {ii} after seam restart: kept={}",
+                my_trim.is_some()
+            );
+            if let Some(t) = &my_trim {
+                eprintln!(
+                    "DIAG9 mate curve {ii}: sample and distance to the old middle {:?}",
+                    nearest_old_middle(k, brep, edgeuse, c3, &t.interval, ssi_tol).ok()
+                );
+            }
             let my_trim = match (my_trim, curved_side) {
                 (Some(my_trim), Some((orig_mid, into_curved))) => {
                     let curve = curve_of(brep, c3)?;
@@ -13006,6 +13069,10 @@ impl OffsetGeometryCreation {
                 }
                 (my_trim, _) => my_trim,
             };
+            eprintln!(
+                "DIAG9 mate curve {ii} after curved-side rule: kept={}",
+                my_trim.is_some()
+            );
             let my_trim = match (my_trim, way) {
                 (Some(_), Some(way))
                     if Self::lies_the_other_way(
@@ -13028,6 +13095,10 @@ impl OffsetGeometryCreation {
                 }
                 (my_trim, _) => my_trim,
             };
+            eprintln!(
+                "DIAG9 mate curve {ii} after SIDE rule (way_across_kept_plane): kept={}",
+                my_trim.is_some()
+            );
             // (#36869) Where the ends at nodes are drawn so that branches crossing there can be
             // joined, nor is a piece that was not joined there and leaves an end of the edge
             // unreached (what closes the gap knows no branch), nor a curve that bends the other
@@ -13059,6 +13130,10 @@ impl OffsetGeometryCreation {
                 t => t,
             };
 
+            eprintln!(
+                "DIAG9 mate curve {ii} after other-branch rule: kept={}",
+                my_trim.is_some()
+            );
             // (#39008) nor is a curve along which the new surfaces cross the other way than the
             // edge's faces do
             let my_trim = match my_trim {
@@ -13089,6 +13164,10 @@ impl OffsetGeometryCreation {
                 t => t,
             };
 
+            eprintln!(
+                "DIAG9 mate curve {ii} after crosses-the-other-way rule: kept={}",
+                my_trim.is_some()
+            );
             // when intersection was successfully trimmed
             if let Some(TrimmedEdge {
                 interval: my_trim,
@@ -13113,6 +13192,7 @@ impl OffsetGeometryCreation {
                         ends: my_periodic_ends,
                         corner: my_periodic_corner,
                     });
+                    eprintln!("DIAG9 mate curve {ii}: periodic claim");
                     periodic_curve = Some(ii);
                     continue;
                 }
@@ -13132,6 +13212,7 @@ impl OffsetGeometryCreation {
                     // by a periodic chart's seam, past the neighbours' offsets), so it is not
                     // the edge's offset, however near its middle lies. The midpoint decides
                     // between curves bounded alike, as upstream.
+                    eprintln!("DIAG9 mate curve {ii}: candidate at {at:?} dist={dist} dropped={my_dropped}; least so far dist={min_dist} dropped={min_dropped}");
                     if (my_dropped, dist) < (min_dropped, min_dist) {
                         min_curve = Some((c3, uv1, uv2));
                         min_dropped = my_dropped;
@@ -13157,6 +13238,7 @@ impl OffsetGeometryCreation {
             }
         } // end iter every extended Surf/Surf intersection
 
+        eprintln!("DIAG9 mate: after the loop chosen={} min_dist={min_dist} min_at={min_at:?} min_dropped={min_dropped} other_side={other_side} other_way={other_way} other_branch={other_branch} off_curve={} no_length_dist={no_length_dist} other_way_at={other_way_at:?} periodic_claims={}", min_curve.is_some(), off_curve.is_some(), periodic_claims.len());
         // (not upstream, solidcraft#44991) Where a curve left out because the surfaces cross the
         // other way along it lies between the old edge and the curve chosen, and the intersection
         // also gave a piece of no length nearer the old edge than the curve chosen, the edge is
@@ -13182,6 +13264,7 @@ impl OffsetGeometryCreation {
                     .any(|&(at, dist)| dist < min_dist && distance(at, chosen) < min_dist)
             })
         {
+            eprintln!("DIAG9 mate: the chosen curve dropped: a left-out curve lies between and a piece of no length is nearer");
             min_curve = None;
         }
 
@@ -13213,6 +13296,7 @@ impl OffsetGeometryCreation {
             {
                 executive.take_periodic_pending();
                 executive.note_pending_periodic_mate(edgeuse, other_edgeuse);
+                eprintln!("DIAG9 mate: refusal exit #392 (line of the region), other_side={other_side} other_way={other_way} other_branch={other_branch}");
                 return Err(failed(OP_MATE, OffsetFailure::ExtendedEdgeUntrimmed));
             }
             1 => periodic_claims.pop(),
@@ -13231,9 +13315,11 @@ impl OffsetGeometryCreation {
                     // cleared)
                     executive.take_periodic_pending();
                     executive.note_pending_periodic_mate(edgeuse, other_edgeuse);
+                    eprintln!("DIAG9 mate: refusal exit #410 (line of the region), other_side={other_side} other_way={other_way} other_branch={other_branch}");
                     return Err(failed(OP_MATE, OffsetFailure::ExtendedEdgeUntrimmed));
                 }
                 if at_corner.len() != 1 {
+                    eprintln!("DIAG9 mate: refusal exit #413 (line of the region), other_side={other_side} other_way={other_way} other_branch={other_branch}");
                     return Err(SolidError::offset(
                         OP_MATE,
                         OffsetFailure::PeriodicBranchAmbiguous,
@@ -13273,6 +13359,7 @@ impl OffsetGeometryCreation {
                 _ => false,
             };
             if !nearer {
+                eprintln!("DIAG9 mate: refusal exit #452 (line of the region), other_side={other_side} other_way={other_way} other_branch={other_branch}");
                 return Err(failed(OP_MATE, OffsetFailure::ExtendedEdgeUntrimmed));
             }
             executive.forget_closed_in_inset(edgeuse);
@@ -13281,6 +13368,7 @@ impl OffsetGeometryCreation {
         // Error Exit - no XSectCurve found: no curve was cut at the edge's ends
         let Some((curve_3d_found, uv_curve1_found, uv_curve2_found)) = min_curve else {
             if other_branch {
+                eprintln!("DIAG9 mate: refusal exit #460 (line of the region), other_side={other_side} other_way={other_way} other_branch={other_branch}");
                 return Err(failed(OP_MATE, OffsetFailure::TangentBranchUncertified));
             }
             // (#45104) the edge closed to a point on one curve: that is where it went, whatever
@@ -13289,10 +13377,12 @@ impl OffsetGeometryCreation {
             if executive.closes_to_a_point(edgeuse)
                 && (other_way || off_curve.as_ref().is_some_and(is_faces_apart))
             {
+                eprintln!("DIAG9 mate: refusal exit #468 (line of the region), other_side={other_side} other_way={other_way} other_branch={other_branch}");
                 return Err(failed(OP_MATE, OffsetFailure::ExtendedEdgeUntrimmed));
             }
             // (an edge that waits is not refused before it is mated again)
             if pending && (other_way || off_curve.as_ref().is_some_and(is_faces_apart)) {
+                eprintln!("DIAG9 mate: refusal exit #472 (line of the region), other_side={other_side} other_way={other_way} other_branch={other_branch}");
                 return Err(failed(OP_MATE, OffsetFailure::ExtendedEdgeUntrimmed));
             }
             // (solidcraft#40027) every curve left lies on the side of the old edge the edge cannot
@@ -13302,12 +13392,15 @@ impl OffsetGeometryCreation {
                 if let Some((_, EntityRef::Face(face))) =
                     face.and_then(|face| brep.topology_entity(face))
                 {
+                    eprintln!("DIAG9 mate: refusal exit #481 (line of the region), other_side={other_side} other_way={other_way} other_branch={other_branch}");
                     return Err(failed(OP_MATE, OffsetFailure::FacesApart { face }));
                 }
             }
             if other_way {
+                eprintln!("DIAG9 mate: refusal exit #485 (line of the region), other_side={other_side} other_way={other_way} other_branch={other_branch}");
                 return Err(meets_elsewhere(brep, edgeuse, OP_MATE)?);
             }
+            eprintln!("DIAG9 mate: refusal exit #487 (line of the region), other_side={other_side} other_way={other_way} other_branch={other_branch}");
             return Err(
                 off_curve.unwrap_or_else(|| failed(OP_MATE, OffsetFailure::ExtendedEdgeUntrimmed))
             );
