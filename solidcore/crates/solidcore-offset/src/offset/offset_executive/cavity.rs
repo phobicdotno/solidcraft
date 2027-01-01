@@ -613,9 +613,9 @@ pub(super) fn hollow_lost_behind_a_piece(
 /// it, the hollow ends on the opening before it reaches that wall, as at the tip two leaning
 /// openings cut an inset to, beside a wall that runs on past them.
 ///
-/// Nor is a face measured that bounds no hollow ([`bounds_no_hollow`]): the inset of a wall that
-/// is cut off whole by its neighbours' insets can stay in `cavity` as a membrane inside a wall,
-/// with the same on both of its sides, and is gone once the hollow is taken out of the body.
+/// The point of a face is one its trimmed face holds ([`point_on_face`]): the kernel's point
+/// inside a face can lie on the face's surface past its edges, inside a wall, where the face has
+/// a narrow place; it is then passed over for the next one that lies on the face.
 ///
 /// Nor is a point measured that the hollow's own face does not hold ([`off_its_face`]): it says
 /// nothing about the hollow. Whether a face is an inset is read from the whole surfaces of
@@ -702,7 +702,7 @@ pub(super) fn reaches_into_a_wall(
                 }
             }
         }
-        let Some(p) = ignored(face::calculate_an_internal_point(kernel, &mut hollow, f))? else {
+        let Some(p) = point_on_face(kernel, &mut hollow, f, margin)? else {
             continue;
         };
         {
@@ -903,6 +903,54 @@ fn bounds_no_hollow(b: &Brep, f: FaceId) -> Result<bool> {
     }
     let hollow = ignored(region_material(b, one))?.zip(ignored(region_material(b, other))?);
     Ok(hollow.is_some_and(|(here, there)| here == there))
+}
+
+/// A point inside face `f` of `b` that lies on the face as it is trimmed, to `within`: the
+/// kernel's own ([`face::calculate_an_internal_point`]) where the nearest point of the face to it
+/// ([`nearest`]) is no farther, else the first of the points it could have taken
+/// ([`face::interior_line_samples`], one in every stretch its lines cross the face in) that is.
+/// `None` where the face gives none.
+///
+/// That point is read from the face's loops along a line over its surface, and where the face has
+/// a place narrower than the tolerance a stretch outside the loops can read as inside: the point
+/// then lies on the surface, far from the face. The nearest point is solved on the trimmed face
+/// itself, so a point that is none of the face's is known by its distance. `within` is the
+/// clearance the measuring uses for "on" throughout, ten times the largest tolerance of the two
+/// bodies: more than the solve's own error, and far less than any part of a wall that is judged.
+fn point_on_face(
+    kernel: &mut Kernel,
+    b: &mut Brep,
+    f: FaceId,
+    within: f64,
+) -> Result<Option<Point3>> {
+    let Some(first) = ignored(face::calculate_an_internal_point(kernel, b, f))? else {
+        return Ok(None);
+    };
+    let own = nearest(kernel, b, f, first)?;
+    eprintln!(
+        "DIAG17 point_on_face: hollow face {f:?}: the kernel's point {first:?}, nearest of its trimmed face {own:?}, limit {within}: {}",
+        if own.is_some_and(|(distance, _)| distance <= within) { "kept" } else { "rejected" }
+    );
+    if nearest(kernel, b, f, first)?.is_some_and(|(distance, _)| distance <= within) {
+        return Ok(Some(first));
+    }
+    let others = ignored(face::interior_line_samples(kernel, b, f, 0.45))?.unwrap_or_default();
+    eprintln!(
+        "DIAG17 point_on_face: hollow face {f:?}: {} line points to choose from",
+        others.len()
+    );
+    for p in others {
+        let own = nearest(kernel, b, f, p)?;
+        if own.is_some_and(|(distance, _)| distance <= within) {
+            eprintln!("DIAG17 point_on_face: hollow face {f:?}: replaced by {p:?}, nearest of its trimmed face {own:?}");
+            return Ok(Some(p));
+        }
+        eprintln!("DIAG17 point_on_face: hollow face {f:?}: line point {p:?} passed over, nearest of its trimmed face {own:?}");
+    }
+    eprintln!(
+        "DIAG17 point_on_face: hollow face {f:?}: no point on the face, the face is not measured"
+    );
+    Ok(None)
 }
 
 /// Whether `p`, given as a point inside face `f` of `b`, is known not to lie inside it: its
