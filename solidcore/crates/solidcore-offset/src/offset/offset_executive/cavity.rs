@@ -478,10 +478,17 @@ pub(super) fn hollow_lost_behind_a_piece(
     let body_zone = brep_zone_tol_3d(kernel, body, SmallTopoType::NormalSize);
     let mut in_cavity = BrepClassifier::of_brep(cavity);
     let mut in_body = BrepClassifier::of_brep(body);
+    eprintln!(
+        "DIAG10 behind_a_piece: wall {wall} fit {fit} least {least} dropped {} walls {walls:?} open {open:?}",
+        dropped.len()
+    );
     for part in BEHIND_A_PIECE {
         let step = part * wall;
         let margin = 0.5 * step;
         if !least.is_finite() || margin < least {
+            eprintln!(
+                "DIAG10 behind_a_piece: part {part} margin {margin} under least {least}: stop"
+            );
             break;
         }
         let mut solid = Vec::new();
@@ -495,7 +502,24 @@ pub(super) fn hollow_lost_behind_a_piece(
                     continue;
                 };
                 let p = on_piece - outward * step;
-                if past_whole_walls(&whole, p, wall + margin, margin)
+                let past = past_whole_walls(&whole, p, wall + margin, margin);
+                if past {
+                    let hollow = material_at(kernel, &mut in_cavity, cavity_zone, p)?;
+                    let beside = solid_beside(kernel, &mut in_cavity, cavity_zone, p, margin)?;
+                    let material = material_at(kernel, &mut in_body, body_zone, p)?;
+                    let behind: Vec<f64> = whole
+                        .iter()
+                        .map(|(w, o)| -o * w.signed_distance(p))
+                        .collect();
+                    if hollow != Some(true) {
+                        eprintln!(
+                            "DIAG10 behind_a_piece: part {part} step {step} piece point {on_piece:?} behind wall surface {:?} -> p {p:?}: in hollow {hollow:?}, solid beside {beside}, in body {material:?}, behind whole walls {behind:?} (limit {})",
+                            whole.iter().position(|w| std::ptr::eq(&w.0, on)),
+                            wall + margin
+                        );
+                    }
+                }
+                if past
                     && material_at(kernel, &mut in_cavity, cavity_zone, p)? == Some(false)
                     && solid_beside(kernel, &mut in_cavity, cavity_zone, p, margin)?
                     && material_at(kernel, &mut in_body, body_zone, p)? == Some(true)
@@ -505,7 +529,21 @@ pub(super) fn hollow_lost_behind_a_piece(
             }
         }
         let clear = wall + margin;
-        if !clear_of_walls(kernel, &mut read, &walls, &[], solid, clear, margin)?.is_empty() {
+        let tried = solid.len();
+        let kept = clear_of_walls(kernel, &mut read, &walls, &[], solid, clear, margin)?;
+        eprintln!(
+            "DIAG10 behind_a_piece: part {part} step {step}: {tried} solid points, {} at least {clear} from every trimmed wall: {kept:?}",
+            kept.len()
+        );
+        for &p in &kept {
+            for &g in &walls {
+                let near = nearest(kernel, &mut read, g, p)?;
+                eprintln!(
+                    "DIAG10 behind_a_piece: FIRES at {p:?}: wall face {g:?} nearest {near:?}"
+                );
+            }
+        }
+        if !kept.is_empty() {
             return Ok(true);
         }
     }
@@ -595,6 +633,18 @@ pub(super) fn reaches_into_a_wall(
         let Some(p) = ignored(face::calculate_an_internal_point(kernel, &mut hollow, f))? else {
             continue;
         };
+        {
+            let inset = on_an_inset(&whole, p, wall, margin);
+            let opening = on_an_opening(kernel, &mut read, open, &run_on, p, margin)?;
+            let off = off_its_face(kernel, &mut hollow, f, p, margin)?;
+            let behind: Vec<f64> = whole
+                .iter()
+                .map(|(w, o)| -o * w.signed_distance(p))
+                .collect();
+            eprintln!(
+                "DIAG10 into_a_wall: hollow face {f:?} point {p:?}: on_an_inset {inset}, on_an_opening {opening}, off_its_face {off}, wall {wall} near {near} margin {margin}, behind whole walls {walls:?} = {behind:?}"
+            );
+        }
         if !on_an_inset(&whole, p, wall, margin)
             || on_an_opening(kernel, &mut read, open, &run_on, p, margin)?
             || off_its_face(kernel, &mut hollow, f, p, margin)?
@@ -621,6 +671,10 @@ pub(super) fn reaches_into_a_wall(
             let Some((distance, foot)) = nearest(kernel, &mut read, g, p)? else {
                 continue;
             };
+            eprintln!(
+                "DIAG10 into_a_wall: hollow face {f:?} point {p:?} wall face {g:?}: distance {distance} (limit {near}) foot {foot:?}, past_an_opening {}",
+                past_an_opening(&openings, p, foot, margin)
+            );
             if distance >= near || past_an_opening(&openings, p, foot, margin) {
                 continue;
             }
@@ -637,6 +691,10 @@ pub(super) fn reaches_into_a_wall(
                 ))?
                 .is_none_or(|rim| rim.distance <= margin)
             };
+            eprintln!(
+                "DIAG10 into_a_wall: hollow face {f:?} wall face {g:?}: rim edges {shared:?}, at_rim {at_rim}{}",
+                if at_rim { "" } else { ": FIRES" }
+            );
             if !at_rim {
                 return Ok(true);
             }

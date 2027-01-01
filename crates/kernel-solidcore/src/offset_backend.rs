@@ -455,9 +455,15 @@ pub(crate) fn shell_with_walls(b: &Body, open: &[Vec3], thickness: f64) -> Resul
     // A refusal comes with the kernel's own, where the shell itself was refused.
     let once_open_at = |opened: &[usize], t: f64, rules: ShellRules| {
         crate::validation::validating(crate::Validation::EachStep, || {
-            let (result, walls) =
-                tagged.shell_faces_with_walls(opened, -t, rules).map_err(|e| Box::new((refused("shell", Some(t), e.clone()), Some(e))))?;
-            finish_run("shell", b, &sb, order.clone(), result).map(|made| (made, walls)).map_err(|e| Box::new((e, None)))
+            let (result, walls) = tagged.shell_faces_with_walls(opened, -t, rules).map_err(|e| {
+                eprintln!("DIAG10 shell try: wall {t} rules {rules:?} open {opened:?}: refused {e:?}");
+                Box::new((refused("shell", Some(t), e.clone()), Some(e)))
+            })?;
+            eprintln!("DIAG10 shell try: wall {t} rules {rules:?} open {opened:?}: built");
+            finish_run("shell", b, &sb, order.clone(), result).map(|made| (made, walls)).map_err(|e| {
+                eprintln!("DIAG10 shell try: wall {t}: the built shell is refused by the check: {e:?}");
+                Box::new((e, None))
+            })
         })
         .0
     };
@@ -571,6 +577,7 @@ pub(crate) fn shell_with_walls(b: &Body, open: &[Vec3], thickness: f64) -> Resul
         Ok(done) => done,
         Err(refusal) => {
             let (first, failure) = *refusal;
+            eprintln!("DIAG10 shell reported: wall {thickness}: error {first:?}; kernel refusal {failure:?}");
             let code = crate::failure::code_for(&first);
             // A thinner wall can close them where a proof decides, so a certified run goes first.
             if !rest.0.is_empty() && !rest.1 && !crate::rigor::certified_retry_follows() {

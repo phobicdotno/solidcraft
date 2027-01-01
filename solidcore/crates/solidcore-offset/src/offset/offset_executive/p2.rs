@@ -3564,10 +3564,15 @@ impl OffsetExecutive {
             {
                 let (open, wall) = (self.shell_faces(), self.offset_distance().abs());
                 let fit = self.approximation_tol_3d();
-                if super::cavity::hollow_lost_behind_a_piece(
+                let behind = super::cavity::hollow_lost_behind_a_piece(
                     kernel, original, open, wall, fit, &result, &left_out,
-                )? || super::cavity::reaches_into_a_wall(kernel, original, open, wall, &result)?
-                {
+                )?;
+                let into = !behind
+                    && super::cavity::reaches_into_a_wall(kernel, original, open, wall, &result)?;
+                eprintln!(
+                    "DIAG10 shell checks: wall {wall} open {open:?}: hollow_lost_behind_a_piece {behind}, reaches_into_a_wall {into} (not asked after the first fires)"
+                );
+                if behind || into {
                     let what = crate::error::offset::Unsoundness::NotManifoldSolid;
                     return Err(
                         Failure::new(OP_EXTENDED, OffsetFailure::Unsound { what }).into_error()
