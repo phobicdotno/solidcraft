@@ -1221,6 +1221,7 @@ impl OffsetExecutive {
                     let input_edge = self.original_edge(original, b, u).ok().flatten();
                     return Err(self.edge_vanishes(original, f, input_edge));
                 }
+                eprintln!("DIAG15 gap closed by TRIM: the vertex lies on the edge's curve, {value} off it (tol {tol})");
                 curve.trim(kernel, &mut keep, TrimMode::Notify)?;
                 let new_ivl = curve.natural_interval();
                 set_edge_curve(kernel, b, e, curve, notifications)?;
@@ -1375,8 +1376,16 @@ impl OffsetExecutive {
         eprintln!("DIAG13 gap: section bridge found={}", section.is_some());
         let (mut segment, bridge) = 'bridge: {
             match section {
-                Some(c) => (c.clone(), Some(c)),
-                None if straight => (chord, None),
+                Some(c) => {
+                    eprintln!("DIAG15 gap closed by SECTION bridge (chord proved on the surface={straight})");
+                    (c.clone(), Some(c))
+                }
+                None if straight => {
+                    eprintln!(
+                        "DIAG15 gap closed by CHORD proved on the extended surface within {tol}"
+                    );
+                    (chord, None)
+                }
                 // a face's outline touches itself at the vertex: refused as it stands
                 None if pinched => {
                     eprintln!("DIAG13 gap: REFUSED: pinched vertex, no straight chord");
@@ -1393,6 +1402,9 @@ impl OffsetExecutive {
                     // the straight segment once more, by points of the surface along it
                     // (#37063): the face carried past its own edge beside a corner where it
                     // runs to a point, where the bound above encloses nothing
+                    eprintln!(
+                        "DIAG15 gap closed by CHORD covered by points of the surface within {tol}"
+                    );
                     (chord, None)
                 }
                 None => {
@@ -1407,6 +1419,7 @@ impl OffsetExecutive {
                         [vertex_point, gap_end],
                         tol,
                     )? {
+                        eprintln!("DIAG15 gap closed by RIM CORNER bridge");
                         break 'bridge (c.clone(), Some(c));
                     }
                     // The bridge could not be established within tolerance. Refuse here,
