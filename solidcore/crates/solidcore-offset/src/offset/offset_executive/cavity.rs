@@ -639,6 +639,36 @@ pub(super) fn reaches_into_a_wall(
             let inset = on_an_inset(&whole, p, wall, margin);
             let opening = on_an_opening(kernel, &mut read, open, &run_on, p, margin)?;
             let off = off_its_face(kernel, &mut hollow, f, p, margin)?;
+            let bx = ignored(face_bounding_box(kernel, &hollow, f, false))?;
+            eprintln!(
+                "DIAG11 into_a_wall: hollow face {f:?} point {p:?}: box of its edges {:?}",
+                bx.map(|bx| (bx.min(), bx.max()))
+            );
+            for e in bp1::edges(&hollow, None)? {
+                for u in edge::edgeuses(&hollow, e, None, None)? {
+                    if eu::face(&hollow, u)? != Some(f) {
+                        continue;
+                    }
+                    let span = edge::interval(&hollow, e)?;
+                    let mut ends = Vec::new();
+                    for part in [0.0, 0.5, 1.0] {
+                        let options = BinormalOptions::default();
+                        let t = span.evaluate(part);
+                        let at = ignored(evaluate_binormal(
+                            kernel,
+                            &mut hollow,
+                            u,
+                            t,
+                            false,
+                            &options,
+                        ))?;
+                        ends.push(at.map(|at| at.point));
+                    }
+                    eprintln!(
+                        "DIAG11 into_a_wall: hollow face {f:?} edge {e:?} use {u:?}: start, middle, end {ends:?}"
+                    );
+                }
+            }
             let behind: Vec<f64> = whole
                 .iter()
                 .map(|(w, o)| -o * w.signed_distance(p))
