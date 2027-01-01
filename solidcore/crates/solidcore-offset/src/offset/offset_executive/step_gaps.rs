@@ -1169,10 +1169,22 @@ impl OffsetExecutive {
         };
         let ivl = curve.natural_interval();
         let gap_end = curve.evaluate_point(if at_curve_start { ivl.min() } else { ivl.max() })?;
+        eprintln!(
+            "DIAG13 gap: offset face {f:?} (original {:?}), its surface of kind Plane={}; edge {e:?} closed={:?} seam={:?}; edge use at_start={at_start} same={same}; curve from {:?} to {:?}; vertex {v:?} at {vertex_point:?}; gap end {gap_end:?}; gap={} tol={tol} pinched={pinched} original_vertex={} local={close_edges}",
+            self.original_face(original, f),
+            matches!(surface.kind(), SurfaceKind::Plane(_)),
+            edge::start_vertex(b, e).ok().zip(edge::end_vertex(b, e).ok()).map(|(s, t)| s == t),
+            eu::radial(b, u).ok().flatten().map(|r| eu::face(b, r).ok().flatten() == eu::face(b, u).ok().flatten()),
+            curve.evaluate_point(ivl.min()).ok(),
+            curve.evaluate_point(ivl.max()).ok(),
+            vertex_point.distance(gap_end),
+            original_vertex.is_some()
+        );
 
         // A vertex that moved along the edge into it (a step down): the edge is trimmed to
         // it.
         if let Some((at, value)) = closest_on(kernel, &curve, &ivl, vertex_point, tol)? {
+            eprintln!("DIAG13 gap: the vertex from the edge's curve: {value} at parameter {at} of [{}, {}]", ivl.min(), ivl.max());
             if value <= tol {
                 let mut keep = if at_curve_start {
                     Extent1d::from_min_max(at, ivl.max())
@@ -1313,6 +1325,12 @@ impl OffsetExecutive {
         // their section. Both take the section.
         let opened = original_vertex.is_some_and(|v| self.opened_corners.contains(&v));
         let straight = !opened && chord_on_surface(kernel, &ext, &ext_domain, &chord, tol, exact)?;
+        eprintln!(
+            "DIAG13 gap: margin asked {margin} (the face's reach {}), extended surface of kind Plane={}, chord from {vertex_point:?} to {gap_end:?} (after the side-wall rule), opened={opened}, chord on the extended surface={straight}, farthest quarter point off it {:?}",
+            self.offset_extension_margin(f),
+            matches!(ext.kind(), SurfaceKind::Plane(_)),
+            farthest_quarter(kernel, &ext, &ext_domain, &chord, tol).ok()
+        );
 
         // The segment, from the vertex to the gap end, joined at the gap end: the face's
         // section by the offset face that holds both ends (#21215), straight where the chord
@@ -1347,15 +1365,23 @@ impl OffsetExecutive {
                 // a section that cannot be made is no reason against a segment proved on this
                 // face: the result is judged with it. A defect is, and is passed on.
                 Err(e) if straight && !e.is_cancelled() && !e.is_defect() => None,
-                made => made?,
+                Err(e) => {
+                    eprintln!("DIAG13 gap: the section bridge failed: {e:?}");
+                    return Err(e);
+                }
+                Ok(made) => made,
             }
         };
+        eprintln!("DIAG13 gap: section bridge found={}", section.is_some());
         let (mut segment, bridge) = 'bridge: {
             match section {
                 Some(c) => (c.clone(), Some(c)),
                 None if straight => (chord, None),
                 // a face's outline touches itself at the vertex: refused as it stands
-                None if pinched => return Err(self.loop_gap_uncertified(original, f)),
+                None if pinched => {
+                    eprintln!("DIAG13 gap: REFUSED: pinched vertex, no straight chord");
+                    return Err(self.loop_gap_uncertified(original, f));
+                }
                 None if crate::query::curve_surface_gap::offset_surface_points_cover_curve(
                     kernel,
                     &ext,
@@ -1406,6 +1432,7 @@ impl OffsetExecutive {
                             return Err(Failure::new(OP, why).into_error());
                         }
                     }
+                    eprintln!("DIAG13 gap: REFUSED: chord not proved on the extended surface, no section, the surface's points do not cover the chord, no rim corner bridge");
                     return Err(self.loop_gap_uncertified(original, f));
                 }
             }
