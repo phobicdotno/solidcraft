@@ -147,6 +147,16 @@ struct Watched {
     bored: bool,
 }
 
+/// DIAG6: a probe in words.
+fn diag6_watched(w: &Watched) -> (BandFeatureKind, &'static str, bool, [f64; 3]) {
+    let part = match w.part {
+        Part::Whole => "whole",
+        Part::Piece => "piece",
+        Part::Bore => "bore",
+    };
+    (w.kind, part, w.bored, [w.at.x, w.at.y, w.at.z])
+}
+
 /// The probes of the islands in the bands.
 struct Watch {
     probes: Vec<Watched>,
@@ -532,9 +542,18 @@ pub(super) fn round_over(
     };
     // each island watched by its probes: a hole's in its void, a boss's in its material
     let chamfer_fill = kind == super::Blend::Chamfer;
+    eprintln!(
+        "DIAG6 band round_over: chamfer_fill {chamfer_fill} all_concave {all_concave} islands {}",
+        islands.len()
+    );
     let Some(watch) = watch(&copy, islands, all_concave || chamfer_fill, chamfer_fill)? else {
+        eprintln!("DIAG6 band round_over: nothing watched, blended as before");
         return Ok(None);
     };
+    eprintln!(
+        "DIAG6 band watch: {:?}",
+        watch.probes.iter().map(diag6_watched).collect::<Vec<_>>()
+    );
     // the round as before, on a fresh copy (the search above may have built trims on its own),
     // and how often the body had been opened to change when it was taken
     let (plain, plain_order, seen) = body.copy_counted_with_order(&order)?;
@@ -542,7 +561,15 @@ pub(super) fn round_over(
     if seen != searched {
         return Err(Error::ChangedMeanwhile);
     }
-    let mut made = normal(&plain, &plain_order)?;
+    let made = normal(&plain, &plain_order);
+    eprintln!(
+        "DIAG6 band plain blend: {}",
+        match &made {
+            Ok(_) => "built".to_string(),
+            Err(e) => format!("refused: {e:?}"),
+        }
+    );
+    let mut made = made?;
     let plain = resolve_lost(
         body,
         &order,
@@ -587,6 +614,10 @@ fn resolve_lost(
         at: [w.at.x, w.at.y, w.at.z],
     };
     let mut gone = lost(&plain, watch)?;
+    eprintln!(
+        "DIAG6 band lost after the plain blend: chamfer_fill {chamfer_fill} can_give_back {can_give_back} {:?}",
+        gone.iter().map(diag6_watched).collect::<Vec<_>>()
+    );
     let whole_boss_given_back =
         |w: &Watched| chamfer_fill && can_give_back && w.kind == BandFeatureKind::Boss && !w.bored;
     if let Some(w) = gone
@@ -608,6 +639,7 @@ fn resolve_lost(
         if bores_unread {
             return Err(refused(&w));
         }
+        eprintln!("DIAG6 band: blended once more with the features kept in its fill");
         let (kept, kept_order, kept_seen) = body.copy_counted_with_order(order)?;
         if kept_seen != searched {
             return Err(Error::ChangedMeanwhile);
@@ -621,6 +653,10 @@ fn resolve_lost(
             Err(_) => return Err(refused(&w)),
         };
         gone = lost(&kept, watch)?;
+        eprintln!(
+            "DIAG6 band lost with the features kept: {:?}",
+            gone.iter().map(diag6_watched).collect::<Vec<_>>()
+        );
         if gone
             .iter()
             .any(|w| w.part != Part::Piece && !whole_boss_given_back(w))
@@ -631,6 +667,14 @@ fn resolve_lost(
     }
     // a boss that lost a piece (or a whole unbored boss under an all-concave chamfer) gets it
     // back when all edges are concave, or the blend is refused
+    eprintln!(
+        "DIAG6 band end: {}",
+        if gone.is_empty() {
+            "kept as blended"
+        } else {
+            "joined to the body as it was, or refused"
+        }
+    );
     match gone.first() {
         None => Ok(plain),
         Some(w) if !can_give_back => Err(refused(w)),

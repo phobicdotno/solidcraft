@@ -1671,6 +1671,25 @@ pub fn raised(
     };
     let depth = c.reach * BORE_BELOW;
     let deep = holes_down_to(b, depth)?;
+    let diag6 = |hole: &Loop2| {
+        let m = middle(hole);
+        (m.x, m.y, half_width(hole), hole.segs.len())
+    };
+    eprintln!(
+        "DIAG6 raised: down_to_the_face {down_to_the_face} faces {} feet {} mouths {} reach {} depth {depth} tol {tol} origin {:?} up {:?}",
+        faces.len(),
+        feet.len(),
+        mouths.len(),
+        c.reach,
+        c.origin,
+        up
+    );
+    for (i, foot) in feet.iter().enumerate() {
+        eprintln!(
+            "DIAG6 foot {i}: (x, y, half width, sides) {:?}",
+            diag6(foot)
+        );
+    }
     // most of its corners: one may lie within a sampled outline's own error of the foot
     let in_a_foot = |hole: &Loop2| {
         feet.iter().any(|foot| {
@@ -1686,21 +1705,42 @@ pub fn raised(
     // bore that reaches the face is as it leaves it, and comes out of the pin or not. Where that cannot
     // be read, the holes below.
     let slanted_below = deep.iter().any(|(hole, square)| !square && in_a_foot(hole));
+    for (hole, square) in &deep {
+        eprintln!(
+            "DIAG6 deep hole {:?}: square {square} in_a_foot {}",
+            diag6(hole),
+            in_a_foot(hole)
+        );
+    }
     let above = if feet.is_empty() {
         None
     } else {
         let read = first_end(k, b, c, &feet, [4.0 * tol, depth]).and_then(|end| {
+            eprintln!("DIAG6 first_end: {end:?}");
             let high = 0.5 * end.unwrap_or(depth);
             Ok((high, holes_down_to(b, -high)?))
         });
         crate::error::ignored(read)?
     };
     let known = above.is_some();
+    eprintln!("DIAG6 above known: {known}");
     let above = if let Some((high, holes)) = above {
         let outside = outside_faces(k, b, c, &out.rims, 4.0 * tol)?;
+        eprintln!(
+            "DIAG6 above at {high}: {} holes, {} outside faces from {} rims",
+            holes.len(),
+            outside.len(),
+            out.rims.len()
+        );
         let mut open = Vec::new();
         for (hole, square) in holes {
-            if in_a_foot(&hole) && comes_out(k, b, c, &hole, (high, 4.0 * tol), &outside)? {
+            let inside = in_a_foot(&hole);
+            let out_of_it = inside && comes_out(k, b, c, &hole, (high, 4.0 * tol), &outside)?;
+            eprintln!(
+                "DIAG6 above hole {:?}: square {square} in_a_foot {inside} comes_out {out_of_it}",
+                diag6(&hole)
+            );
+            if out_of_it {
                 open.push((hole, square));
             }
         }
@@ -1722,6 +1762,7 @@ pub fn raised(
     let slanted_above = above
         .iter()
         .any(|(hole, square)| !square && in_a_foot(hole));
+    eprintln!("DIAG6 slanted: below {slanted_below} beside {slanted_beside} above {slanted_above}");
     if !feet.is_empty() && (slanted_beside || (slanted_below && slanted_above)) {
         return Ok(Raised {
             faces,
@@ -1796,6 +1837,22 @@ pub fn raised(
             out.open.extend(open.into_iter().flatten());
             continue;
         }
+        for (h, square) in &under_mouths {
+            eprintln!(
+                "DIAG6 mouth {at} {:?} (whole rim falls): under hole {:?} square {square} holds {:?} still at half the depth {}",
+                diag6(mouth),
+                diag6(h),
+                mouth.holds(middle(h)),
+                holes_at(b, 0.5 * shallow).is_ok_and(|half| half.iter().any(|o| {
+                    let (p, q) = (middle(h), middle(o));
+                    crate::math::det::hypot(p.x - q.x, p.y - q.y) <= BORE_ASIDE * shallow.abs()
+                }))
+            );
+        }
+        eprintln!(
+            "DIAG6 mouth {at}: shallow {shallow} hole_axis {:?}",
+            hole_axis(k, b, piece, &faces, rim)
+        );
         let mut under = under_mouths
             .iter()
             .filter(|(h, square)| *square && mouth.holds(middle(h)) == Some(true));
@@ -1811,6 +1868,10 @@ pub fn raised(
             None => None,
             Some(axis) => aside_outline(k, b, piece, rim, axis, tol)?,
         };
+        eprintln!(
+            "DIAG6 mouth {at}: leans {leans:?} opened aside {}",
+            outer.is_some()
+        );
         if let Some(aside) = outer {
             out.rims.extend(rim.iter().map(|&(e, _)| e));
             out.open_aside.push(aside);
@@ -1822,6 +1883,10 @@ pub fn raised(
             // wider or narrower at its mouth than further down, or more than one hole under it
             _ => mouth_outline(k, b, piece, rim, tol)?,
         };
+        eprintln!(
+            "DIAG6 mouth {at}: column into out.open {:?}",
+            column.as_ref().map(|o| diag6(o))
+        );
         out.unopened |= column.is_none();
         out.open.extend(column.map(|outer| Region2 {
             outer,
@@ -1829,6 +1894,13 @@ pub fn raised(
         }));
     }
     for (hole, square) in if down_to_the_face { &above } else { &deep } {
+        eprintln!(
+            "DIAG6 bore candidate {:?}: square {square} in_a_foot {} goes_on {} taken {}",
+            diag6(hole),
+            in_a_foot(hole),
+            goes_on(hole),
+            *square && in_a_foot(hole) && (down_to_the_face || goes_on(hole))
+        );
         if *square && in_a_foot(hole) && (down_to_the_face || goes_on(hole)) {
             out.bores.push(Region2 {
                 outer: hole.reversed(),
@@ -1885,6 +1957,17 @@ pub fn raised(
             out.lids.extend(lids);
         }
     }
+    eprintln!(
+        "DIAG6 raised out: bores {} open {} open_aside {} open_wider {} lids {} covered {} unopened {} short {}",
+        out.bores.len(),
+        out.open.len(),
+        out.open_aside.len(),
+        out.open_wider.len(),
+        out.lids.len(),
+        out.covered.len(),
+        out.unopened,
+        out.short
+    );
     for foot in feet {
         let outer = if foot.signed_area()?.sign() == Some(false) {
             foot.reversed()

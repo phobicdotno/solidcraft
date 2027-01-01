@@ -1278,6 +1278,14 @@ fn straight_over_mouths_of(
         Ok(None)
     };
     let straight = attempts::run_opt("app.blend.straight_over_mouths", || crate::validation::validating(crate::Validation::EachStep, steps).0);
+    eprintln!(
+        "DIAG6 straight_over_mouths: {}",
+        match &straight {
+            Ok(Some(_)) => "rebuilt with a face carried on".to_string(),
+            Ok(None) => "kept as made".to_string(),
+            Err(e) => format!("kept as made, after: {e}"),
+        }
+    );
     match straight {
         Ok(Some(b)) => Ok(b),
         Err(e) if crate::smlib_boolean::stopped(&e) => Err(e),
@@ -3501,7 +3509,15 @@ fn chamfer_in_one_go(body: &Body, edges: &[Vec3], distance: f64) -> Result<Body>
     let counted = solidcore_ops::square_wall_refusals();
     let one = |b: &Body| chamfer(b, edges, distance);
     let straight = |b: &Body| straight_over_mouths(b, one(b)?, edges, (Reaches::Within(distance), Beside::Unread), &one);
-    match attempts::run("app.chamfer.smlib", || straight(body)) {
+    let plain = attempts::run("app.chamfer.smlib", || straight(body));
+    eprintln!(
+        "DIAG6 chamfer_in_one_go: the plain chamfer (with straight_over_mouths) {}",
+        match &plain {
+            Ok(_) => "built".to_string(),
+            Err(e) => format!("refused: {e}"),
+        }
+    );
+    match plain {
         // Just past the largest that fits, SMLib fails the chamfer as an operation (its status
         // 1001) rather than sizing it as too large; the error kinds say no more than that.
         Err(e @ (KernelError::TooLarge(_) | KernelError::Failed(_) | KernelError::Wrapper { .. })) => or_refused(e, || {
@@ -3510,6 +3526,7 @@ fn chamfer_in_one_go(body: &Body, edges: &[Vec3], distance: f64) -> Result<Body>
                     concave_overflow_round(body, *pick, distance, PastTurn::SameSection, Beside::Unread, straight)
                 })?
             {
+                eprintln!("DIAG6 chamfer_in_one_go: built by concave_overflow_round (carry_on)");
                 return Ok(Some(b));
             }
             // (#2695) a concave chamfer whose leg stands proud of the outside surface past the
