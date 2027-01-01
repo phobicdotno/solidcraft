@@ -144,7 +144,11 @@ pub fn turn_seam(k: &mut Kernel, b: &mut Brep, f: FaceId, turned: Surface) -> Re
             p2::OldSurface::Delete,
             false,
         )?;
-        face1::complete_merged_face_seam(k, b, Some(&mut *scope.env), f)?;
+        diag4_face(k, b, f, "seam edges out, turned surface in");
+        diag4_seam_classes(k, b, f);
+        let problem = face1::complete_merged_face_seam(k, b, Some(&mut *scope.env), f)?;
+        eprintln!("DIAG4 turn_seam {f:?}: complete_merged_face_seam -> {problem:?}");
+        diag4_face(k, b, f, "seam completed");
         // the seam put in is the surface's iso curve on it, a curve on the surface: stored as
         // that iso curve exactly, a B-spline the record carries (a B-spline surface's or an
         // extrusion's seam; an analytic surface's seam is a line or a conic already)
@@ -169,9 +173,26 @@ pub fn turn_seam(k: &mut Kernel, b: &mut Brep, f: FaceId, turned: Surface) -> Re
                 left_alone = true;
             }
         }
+        diag4_face(
+            k,
+            b,
+            f,
+            "seam stored, before the old seam's ends are joined",
+        );
         join_at(k, b, scope.env, &ends)?;
+        diag4_face(k, b, f, "old seam's ends joined");
         face1::remove_uv_trim_curves_with_notifications(b, f, scope.env)?;
-        face3::create_uv_trim_curves_notified(k, b, f, true, None, Some(&mut *scope.env))?;
+        let trims =
+            face3::create_uv_trim_curves_notified(k, b, f, true, None, Some(&mut *scope.env));
+        eprintln!(
+            "DIAG4 turn_seam {f:?}: create_uv_trim_curves -> {}",
+            if trims.is_ok() { "Ok" } else { "Err" }
+        );
+        if let Err(e) = &trims {
+            eprintln!("DIAG4 turn_seam {f:?}: create_uv_trim_curves Err({e:?})");
+        }
+        trims?;
+        diag4_face(k, b, f, "UV trims made again (turn_seam's end)");
         if left_alone {
             // that seam was the face's outer loop, every other loop a hole in it: the loop the
             // new seam runs into is the outer one now
@@ -179,6 +200,181 @@ pub fn turn_seam(k: &mut Kernel, b: &mut Brep, f: FaceId, turned: Surface) -> Re
         }
         Ok(())
     })
+}
+
+/// DIAG4: the seam classifications of face `f` as the seam completion is about to read them:
+/// the seam problem, and every interval of the U and V seam curves with the class and object
+/// of its start, middle and end (an end classed `Vertex` is put on that vertex, one classed
+/// `Edge` splits that edge).
+fn diag4_seam_classes(k: &Kernel, b: &mut Brep, f: FaceId) {
+    use crate::topology::brep::p1::HealLoopHandle;
+    let check = crate::topology::face::p4::has_seam_problem_in_brep_mut::<HealLoopHandle>(
+        k,
+        b,
+        f,
+        crate::topology::face::p4::HasSeamProblemOptions::default(),
+    );
+    let check = match check {
+        Ok(check) => check,
+        Err(e) => {
+            eprintln!("DIAG4 seam classes of {f:?}: Err({e:?})");
+            return;
+        }
+    };
+    eprintln!(
+        "DIAG4 seam classes of {f:?}: has_problem {} problem {:?}",
+        check.has_problem, check.problem
+    );
+    for (name, class, curves) in [
+        ("U", &check.class_u, &check.seam_u),
+        ("V", &check.class_v, &check.seam_v),
+    ] {
+        eprintln!(
+            "DIAG4   {name} seam: {} intervals, seam curve classified here: {}",
+            class.size(),
+            curves.is_some()
+        );
+        for ivl in class.intervals() {
+            let at = |t: f64| match curves {
+                Some(c) => format!("{:?}", c.curve.evaluate_point(k, t)),
+                None => "no curve".to_string(),
+            };
+            eprintln!(
+                "DIAG4     interval [{}, {}] curve there {} .. {}",
+                ivl.interval.min(),
+                ivl.interval.max(),
+                at(ivl.interval.min()),
+                at(ivl.interval.max())
+            );
+            for (which, pc) in [("start", &ivl.start), ("mid", &ivl.mid), ("end", &ivl.end)] {
+                eprintln!(
+                    "DIAG4       {which}: class {:?} object {:?}; whole: {pc:?}",
+                    pc.point_class(),
+                    pc.object()
+                );
+            }
+        }
+    }
+}
+
+/// DIAG4: face `f` at the step `when` of [`turn_seam`]: its tolerance, and per edge the 3D
+/// curve's kind, interval and ends against the vertices (with distances), the edge's and the
+/// vertices' tolerances, and each of its uses on `f`: the UV trim's ends, those ends on the
+/// surface, and their distances from the 3D curve's ends.
+fn diag4_face(k: &Kernel, b: &mut Brep, f: FaceId, when: &str) {
+    if let Err(e) = diag4_face_lines(k, b, f, when) {
+        eprintln!("DIAG4 face {f:?} [{when}]: the print itself failed: {e:?}");
+    }
+}
+
+fn diag4_face_lines(k: &Kernel, b: &mut Brep, f: FaceId, when: &str) -> Result<()> {
+    let edges = face4::edges(b, f, None, false, None)?;
+    let face_tolerance = b.face(f)?.tolerance;
+    let domain = match b.face(f)?.surface.as_ref() {
+        Some(s) => format!("{:?}", s.natural_uv_domain_with_nurb(k)),
+        None => "no surface".to_string(),
+    };
+    eprintln!(
+        "DIAG4 face {f:?} [{when}]: tolerance {face_tolerance:e}, {} edges, surface domain {domain}; body has {} edges, {} vertices",
+        edges.len(),
+        b.edge_list().len(),
+        b.vertex_list().len()
+    );
+    let mut seen: Vec<EdgeId> = Vec::new();
+    for e in edges {
+        if seen.contains(&e) {
+            continue;
+        }
+        seen.push(e);
+        let on = b.edge(e)?.interval;
+        let tolerance = b.edge(e)?.tolerance;
+        let kind = match b
+            .edge(e)?
+            .curve
+            .as_ref()
+            .map(crate::curve::curve::Curve::kind)
+        {
+            Some(CurveKind::BSpline(_)) => "BSpline",
+            Some(CurveKind::Conic(_)) => "Conic",
+            Some(CurveKind::Line(_)) => "Line",
+            Some(CurveKind::Iso(_)) => "Iso",
+            Some(CurveKind::CrvOnSurf(_)) => "CrvOnSurf",
+            Some(CurveKind::Projected(_)) => "Projected",
+            Some(_) => "another kind",
+            None => "NO CURVE",
+        };
+        let ends3d = match b.edge(e)?.curve.as_ref() {
+            Some(c) => [
+                c.evaluate_point(k, on.min()).ok(),
+                c.evaluate_point(k, on.max()).ok(),
+            ],
+            None => [None, None],
+        };
+        let (start, end) = edge::start_end_vertices(b, e)?;
+        eprintln!(
+            "DIAG4   edge {e:?} faces {:?} is_seam {:?} tolerance {tolerance:e} curve {kind} interval [{}, {}]",
+            edge::faces(b, e, None)?,
+            edge::is_seam(k, b, e),
+            on.min(),
+            on.max()
+        );
+        for (which, v, at) in [("start", start, ends3d[0]), ("end", end, ends3d[1])] {
+            let Some(v) = v else {
+                eprintln!("DIAG4     {which}: NO VERTEX, curve there {at:?}");
+                continue;
+            };
+            let p = vertex::point(b, v)?;
+            eprintln!(
+                "DIAG4     {which}: {v:?} at {p:?} tolerance {:e} ({} edges there); curve there {at:?}, {} from the vertex",
+                b.vertex(v)?.tolerance,
+                vertex::edges(b, v, None)?.len(),
+                at.map_or(f64::NAN, |a| a.distance(p))
+            );
+        }
+        for eu in b.edge(e)?.edgeuses.clone() {
+            if crate::topology::edgeuse::p1::face(b, eu)? != Some(f) {
+                continue;
+            }
+            let (trim, holder) = crate::topology::edgeuse::p1::uv_trim_curve(b, eu)?;
+            let Some(trim) = trim else {
+                eprintln!("DIAG4     use {eu:?} on the face: no UV trim");
+                continue;
+            };
+            let Some(surface) = b.face(f)?.surface.as_ref() else {
+                continue;
+            };
+            let natural = trim.natural_interval();
+            let mut line = format!(
+                "DIAG4     use {eu:?} on the face: UV trim held by {holder:?}, its interval [{}, {}]",
+                natural.min(),
+                natural.max()
+            );
+            for (which, t, at) in [
+                ("start", on.min(), ends3d[0]),
+                ("middle", on.evaluate(0.5), None),
+                ("end", on.max(), ends3d[1]),
+            ] {
+                match trim.evaluate_point(k, t) {
+                    Ok(uv) => {
+                        let lifted = surface
+                            .evaluate_point(k, crate::math::Point2::new(uv.x, uv.y))
+                            .ok();
+                        let from_curve = match (lifted, at) {
+                            (Some(l), Some(a)) => l.distance(a),
+                            _ => f64::NAN,
+                        };
+                        line.push_str(&format!(
+                            "; {which} uv ({}, {}) on the surface {lifted:?}, {from_curve} from the 3D curve's {which}",
+                            uv.x, uv.y
+                        ));
+                    }
+                    Err(e) => line.push_str(&format!("; {which} uv Err({e:?})")),
+                }
+            }
+            eprintln!("{line}");
+        }
+    }
+    Ok(())
 }
 
 /// Each vertex of `ends` that joins only two edges between the same faces, G1 there (within
