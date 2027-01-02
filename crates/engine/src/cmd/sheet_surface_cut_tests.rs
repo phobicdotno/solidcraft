@@ -1797,6 +1797,121 @@ fn a_strip_of_a_bend_held_by_one_panel_stays_flat_with_it_as_a_tab() {
     assert!(lines.len() == 2 && (lines.iter().sum::<f64>() - (f.length - 20.3)).abs() < 1e-6, "{lines:?} of {}", f.length);
 }
 
+/// #41461, as decided there: what a cut leaves of a bend stays bent with the rest, also where only
+/// one panel still holds it, whether the cut is made in the folded part or in the unfolded sheet
+/// ("a cut takes metal away and never moves any"), and the cut says where the press can't hold
+/// the bend. Every case that fails is listed in one message.
+///
+/// The issue's part, cut folded: a 100 x 60 plate of 1 mm sheet below z = 0 (R 5, K 0.44) with a
+/// flange on y = 0 whose top is 30 above the plate's underside. The bend's axis runs along x at
+/// y = 6, z = 5, its metal 5 to 6 from it; the plate starts at y = 6 and the flange at z = 5,
+/// 24 high. Per mm of x the plate has 1 mm2 per mm of y, the bend a quarter ring, 2.75 pi, and
+/// the flange 1 mm2 per mm of z. The tool takes, square to the sheet (each fibre it goes into,
+/// whole): over x 30 to 42 everything up to y = 8, 12 (2 + 2.75 pi + 24); over x 54 to 64 the
+/// plate to y = 8, the bend and the flange up to z = 19, 10 (2 + 2.75 pi + 14); over x 42 to 54
+/// the plate to y = 8 and the bend's fibres whose outer end lies below z = 0.5, those turned less
+/// than acos(4.5 / 6) from the plate, 12 (2 + 5.5 acos 0.75). That leaves 7930.171 mm3. Laid
+/// straight in line with the flange, the piece between x = 42 and 54 weighed 0.61 mm3 less. In it,
+/// (48, 1.237, 2.25) is the middle of the bent sheet 60 deg round the bend (5.5 from the axis),
+/// and (48, 0.2, 3) lies 6.135 from the axis, outside the bend, in line with the flange. The
+/// bend's line, 45 deg round, has metal over x 0 to 30, 42 to 54 and 64 to 100: 78 mm.
+///
+/// bherbruck's part, cut unfolded: a 200 x 100 plate of 2 mm sheet (R 3, K 0.4) with a 30 high
+/// flange outside its edge y = 0, so 25 of flange past the bend. The bend is BA = pi / 2 x 3.8 =
+/// 5.969 wide in the flat and keeps 2 x 4 / 3.8 mm3 per mm2 of it; whole, the part is
+/// 40000 + 800 pi + 10000 mm3. The slot is 2 wide and leaves a strip of the bend `strip` wide on
+/// the plate over x 0 to 40; its short leg, x 40 to 42, runs 1 into the plate. It takes 42 x 2 of
+/// the flat past the strip, of the bend where that is bend and of the flange past it, the leg
+/// 2 x `strip` of the bend, and 2 x 1 of the plate. The bend's line lies BA / 2 = 2.98 into the
+/// bend: on the strips of 4 and 5.9 and the whole bend it has metal over x 0 to 40 and 42 to 200,
+/// 198 mm, on the strip of 2 only over x 42 to 200, 158 mm. With the whole bend left on the plate
+/// the slot lies in the flange alone, no rim in the bend beside the leg, and nothing is said.
+#[test]
+fn what_a_cut_leaves_of_a_bend_held_by_one_panel_stays_bent_and_the_cut_says_so() {
+    let mut off: Vec<String> = Vec::new();
+    let said = |s: &Session| s.model.results.iter().filter_map(|r| r.warning.clone()).collect::<Vec<_>>().join(" ");
+    let lines = |s: &mut Session| -> f64 {
+        let bends = run(s, "sheet.flat_pattern", json!({}))["bends"].as_array().cloned().unwrap_or_default();
+        bends.iter().filter_map(|b| b["length"].as_f64()).sum()
+    };
+
+    // The issue's part.
+    let mut s = session();
+    rule(&mut s, "R", 1.0, 0.44, 5.0, 0.5);
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "B"}));
+    run(&mut s, "sketch.rectangle.two_point", json!({"p0": [0, 0], "p1": [100, 60]}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "sheet.flange", json!({"sketch": "B", "rule": "R", "body_name": "Plate", "flip": true}));
+    run(&mut s, "sheet.flange", json!({"edges": [[50, 0, 0]], "height": "30 mm"}));
+    let first = json!({"corner": [30, -5, -10], "length": 12, "width": 13, "height": 40, "operation": "new", "body_name": "Tool"});
+    run(&mut s, "solid.box", first);
+    for (x, length, height) in [(41.0, 14.0, 10.5), (54.0, 10.0, 29.0)] {
+        let step = json!({"corner": [x, -5, -10], "length": length, "width": 13, "height": height, "operation": "join", "targets": ["Tool"]});
+        run(&mut s, "solid.box", step);
+    }
+    run(&mut s, "solid.combine", json!({"target": "Plate", "tools": ["Tool"], "operation": "cut"}));
+    let ring = 2.75 * PI;
+    let whole = 100.0 * (54.0 + ring + 24.0);
+    let want = whole - 12.0 * (2.0 + ring + 24.0) - 10.0 * (2.0 + ring + 14.0) - 12.0 * (2.0 + 5.5 * 0.75_f64.det_acos());
+    let v = exact_volume(&s);
+    if (v - want).abs() > 1e-6 * want {
+        off.push(format!("the issue's part: {v} mm3, bent {want}"));
+    }
+    let class = |s: &Session, p: [f64; 3]| {
+        s.model.state().bodies.iter().find(|b| b.name == "Plate").and_then(|b| b.body.classify_point(Vec3::new(p[0], p[1], p[2])).ok())
+    };
+    let bent = [48.0, 6.0 - 5.5 * (PI / 3.0).det_sin(), 5.0 - 5.5 * (PI / 3.0).det_cos()];
+    if class(&s, bent) != Some(solidcraft_kernel::PointClass::Inside) {
+        off.push(format!("the issue's part: no metal at {bent:?}, in the bend"));
+    }
+    if class(&s, [48.0, 0.2, 3.0]) != Some(solidcraft_kernel::PointClass::Outside) {
+        off.push("the issue's part: metal at (48, 0.2, 3), in line with the flange".to_string());
+    }
+    if !said(&s).contains("bend") {
+        off.push(format!("the issue's part: no warning of the bend: {:?}", said(&s)));
+    }
+    let line = lines(&mut s);
+    if (line - 78.0).abs() > 1e-6 {
+        off.push(format!("the issue's part: {line} mm of bend line, not 78"));
+    }
+
+    // bherbruck's part, for each strip left of the bend: its width, and the bend's line.
+    let ba = PI / 2.0 * 3.8;
+    let (in_bend, whole) = (2.0 * 4.0 / 3.8, 40000.0 + 800.0 * PI + 10000.0);
+    for (strip, line, warned) in [(2.0, 158.0, true), (4.0, 198.0, true), (5.9, 198.0, true), (ba, 198.0, false)] {
+        let mut s = session();
+        rule(&mut s, "R", 2.0, 0.4, 3.0, 0.5);
+        run(&mut s, "sketch.create", json!({"plane": "XY", "name": "B"}));
+        run(&mut s, "sketch.line", json!({"points": [[0, 0], [200, 0], [200, 100], [0, 100]], "closed": true}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "sheet.flange", json!({"sketch": "B", "name": "BF", "body_name": "Plate"}));
+        let flange = json!({"type": "edge", "edges": [[100, 0, 0]], "height": 30, "angle": "90 deg", "position": "outside", "start_setback": 0, "end_setback": 0, "name": "A"});
+        run(&mut s, "sheet.flange", flange);
+        run(&mut s, "sheet.unfold", json!({"fixed": [100, 50, 2]}));
+        run(&mut s, "sketch.create", json!({"plane": {"origin": [0, 0, 3], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}, "name": "S"}));
+        let (near, far) = (-strip, -strip - 2.0);
+        run(&mut s, "sketch.line", json!({"points": [[-1, far], [42, far], [42, 1], [40, 1], [40, near], [-1, near]], "closed": true}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.extrude", json!({"sketch": "S", "distance": 4, "direction": "negative", "operation": "cut"}));
+        run(&mut s, "sheet.refold", json!({}));
+        // The slot's 2 mm past the strip: what of it is bend, and what flange.
+        let slot_in_bend = (ba - strip).clamp(0.0, 2.0);
+        let want = whole - 42.0 * (slot_in_bend * in_bend + (2.0 - slot_in_bend) * 2.0) - 2.0 * strip * in_bend - 2.0 * 1.0 * 2.0;
+        let v = exact_volume(&s);
+        if (v - want).abs() > 1e-6 * want {
+            off.push(format!("a strip of {strip:.2}: {v} mm3, bent {want}"));
+        }
+        if said(&s).contains("bend") != warned {
+            off.push(format!("a strip of {strip:.2}: warning of the bend {}: {:?}", if warned { "missing" } else { "not expected" }, said(&s)));
+        }
+        let got = lines(&mut s);
+        if (got - line).abs() > 1e-6 {
+            off.push(format!("a strip of {strip:.2}: {got} mm of bend line, not {line}"));
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+}
+
 /// A hole across the plate's tangent line is cut from the plate and from the bend, each its
 /// share of the circle; a hole inside the bend bends with it.
 #[test]
