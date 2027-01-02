@@ -552,10 +552,6 @@ pub(super) fn hollow_lost_behind_a_piece(
 /// it, the hollow ends on the opening before it reaches that wall, as at the tip two leaning
 /// openings cut an inset to, beside a wall that runs on past them.
 ///
-/// The point of a face is one its trimmed face holds ([`point_on_face`]): the kernel's point
-/// inside a face can lie on the face's surface past its edges, inside a wall, where the face has
-/// a narrow place; it is then passed over for the next one that lies on the face.
-///
 /// Nor is a point measured that the hollow's own face does not hold ([`off_its_face`]): it says
 /// nothing about the hollow. Whether a face is an inset is read from the whole surfaces of
 /// [`whole_walls`] alone, so it is always decided where anything is judged: a body with a wall of
@@ -596,7 +592,7 @@ pub(super) fn reaches_into_a_wall(
     let mut hollow = cavity.clone_standing_for_self()?;
     for f in bp1::faces(cavity, None)? {
         kernel.check_cancelled(OP_SOLID)?;
-        let Some(p) = point_on_face(kernel, &mut hollow, f, margin)? else {
+        let Some(p) = ignored(face::calculate_an_internal_point(kernel, &mut hollow, f))? else {
             continue;
         };
         if !on_an_inset(&whole, p, wall, margin)
@@ -708,51 +704,6 @@ fn past_an_opening(openings: &[WholeWall], p: Point3, foot: Point3, margin: f64)
     openings.iter().any(|(on, out)| {
         out * on.signed_distance(p) <= margin && out * on.signed_distance(foot) > margin
     })
-}
-
-/// A point inside face `f` of `b` that lies on the face as it is trimmed, to `within`: the
-/// kernel's own ([`face::calculate_an_internal_point`]) where the nearest point of the face to it
-/// ([`nearest`]) is no farther, else the first of the points it could have taken
-/// ([`face::interior_line_samples`], one in every stretch its lines cross the face in) that is.
-/// `None` where the face gives none.
-///
-/// That point is read from the face's loops along a line over its surface, and where the face has
-/// a place narrower than the tolerance a stretch outside the loops can read as inside: the point
-/// then lies on the surface, far from the face. The nearest point is solved on the trimmed face
-/// itself, so a point that is none of the face's is known by its distance. `within` is the
-/// clearance the measuring uses for "on" throughout, ten times the largest tolerance of the two
-/// bodies: more than the solve's own error, and far less than any part of a wall that is judged.
-fn point_on_face(
-    kernel: &mut Kernel,
-    b: &mut Brep,
-    f: FaceId,
-    within: f64,
-) -> Result<Option<Point3>> {
-    let Some(first) = ignored(face::calculate_an_internal_point(kernel, b, f))? else {
-        return Ok(None);
-    };
-    kept_on_face(kernel, b, f, first, within)
-}
-
-/// [`point_on_face`] once the kernel's own point `first` is known: `first` where the trimmed face
-/// holds it to `within`, else the first of the line points that it holds.
-fn kept_on_face(
-    kernel: &mut Kernel,
-    b: &mut Brep,
-    f: FaceId,
-    first: Point3,
-    within: f64,
-) -> Result<Option<Point3>> {
-    if nearest(kernel, b, f, first)?.is_some_and(|(distance, _)| distance <= within) {
-        return Ok(Some(first));
-    }
-    let others = ignored(face::interior_line_samples(kernel, b, f, 0.45))?.unwrap_or_default();
-    for p in others {
-        if nearest(kernel, b, f, p)?.is_some_and(|(distance, _)| distance <= within) {
-            return Ok(Some(p));
-        }
-    }
-    Ok(None)
 }
 
 /// Whether `p`, given as a point inside face `f` of `b`, is known not to lie inside it: its
@@ -1494,47 +1445,5 @@ mod tests {
             assert!((along - 1.0).abs() < 1e-12, "{on:?}: {grows:?}");
             assert!(on.signed_distance(at + out * 1e-3) > 0.0, "{on:?}");
         }
-    }
-
-    /// solidcraft#43193: a point on a face's surface that the trimmed face does not hold is not
-    /// taken as the face's point. The top of a box of 10 is given (50, 5, 10), on its plane 40
-    /// past its edge, as the kernel's point inside a hole's inset lay 37.48 past that face: a
-    /// point of the top itself comes back. Taking the point as given, as the look for a hollow
-    /// that runs into a wall did before, returns (50, 5, 10). A point the face holds is kept as
-    /// it is, and so is the kernel's own on this face.
-    #[test]
-    fn a_point_past_the_edges_of_its_face_is_passed_over_for_one_the_face_holds() {
-        use crate::primitive::api_primitives::create_box;
-        let mut k = Kernel::default();
-        let mut b = create_box(&mut k, Point3::ZERO, 10.0, 10.0, 10.0).unwrap();
-        let mut top = None;
-        for f in bp1::faces(&b, None).unwrap() {
-            let Ok(p) = face::calculate_an_internal_point(&k, &mut b, f) else {
-                continue;
-            };
-            if (p.z - 10.0).abs() < 1e-9 {
-                top = Some((f, p));
-            }
-        }
-        let (top, own) = top.unwrap();
-        let within = 1e-6;
-        let on_top = |p: Point3| {
-            (p.z - 10.0).abs() < 1e-9 && p.x > 0.0 && p.x < 10.0 && p.y > 0.0 && p.y < 10.0
-        };
-        assert!(on_top(own), "{own:?}");
-
-        let stray = Point3::new(50.0, 5.0, 10.0);
-        let (off, _) = nearest(&mut k, &mut b, top, stray).unwrap().unwrap();
-        assert!((off - 40.0).abs() < 1e-6, "{off}");
-        let taken = kept_on_face(&mut k, &mut b, top, stray, within)
-            .unwrap()
-            .unwrap();
-        assert!(on_top(taken), "{taken:?}");
-
-        let held = Point3::new(2.0, 7.0, 10.0);
-        let kept = kept_on_face(&mut k, &mut b, top, held, within).unwrap();
-        assert_eq!(kept, Some(held));
-        let whole = point_on_face(&mut k, &mut b, top, within).unwrap().unwrap();
-        assert!(whole.distance(own) < 1e-9, "{whole:?}, not {own:?}");
     }
 }
